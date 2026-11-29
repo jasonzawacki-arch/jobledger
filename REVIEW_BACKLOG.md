@@ -2,6 +2,16 @@
 
 Claim board for the Wak Dev Runner lanes. Created 2026-11-28 by the coordinator to carry the WDS design action plan items as claimable work; this repo had no board file before this filing.
 
+### RB-2: Proven defect: TypeScript twin of the resume matcher is missing the PHRASES entries the Python matcher carries (phone/server parity)
+- Status: open | Owner: — | Severity: P1 | Found by: Coordinator (release census), 2026-11-29
+- Source: proven defect from testing (source 2) — the 2026-11-28 Qwen3-Coder pilot fixed the Python resume matcher end to end and was graded REQUEST CHANGES for exactly this omission: the TypeScript twin never got its phrase entries, so the phone matcher scores the pair 0.5 where the server scores a match (~/memory/people/qwen.md; named open defect in the 2026-11-29 app standards deep dive, JobLedger section). The graded pilot run is the executed reproduction.
+- Where: the TypeScript twin of the resume matcher (the PHRASES table), against the Python matcher's 2026-11-28 entries.
+- Problem: phone and server disagree on a resume match — a live parity defect in the surface the Pixel suite section H tests.
+- Acceptance:
+  - Every PHRASES entry added to the Python matcher on 2026-11-28 exists identically in the TypeScript twin.
+  - A parity test runs the same phrase pair through both matchers and asserts equal scores (a match, not 0.5), and it passes.
+  - No other matcher behavior changes; the existing matcher test suites on both sides stay green.
+
 ### RB-1: WDS Step 6: first inheritance proof, JobLedger on WDS tokens and haptics
 - Status: open | Owner: none | Severity: P2 | Filed by: Coordinator (design dive action plan filing) 2026-11-28 | Class: design system, WDS rollout step 6, JobLedger design debt fix (audit)
 - Where: JobLedger build and brief. This board is created by this filing: the jobledger repo had no REVIEW_BACKLOG.md before it.
