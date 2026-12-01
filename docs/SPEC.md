@@ -137,3 +137,32 @@ Supersedes the ship plan's gap list where they conflict (notably #6 and #11 belo
 All apps (Jason, 2026-10-22): a built-in update prompt keyed off the app's GitHub Releases feed. Updatability is a signing discipline: the same upload key signs every build of the app forever, and versionCode increases monotonically (the build pipeline owns the increment). Play-installed builds defer to Play's updater (detect installer); the in-app check serves sideload/GitHub-distributed builds: check on launch at most daily, compare against the latest GitHub Release, prompt with release notes, hand off to the system installer on tap. Fail silent when offline.
 Pattern reference (Jason, 2026-10-22): Nuvio's banner — a slim top banner inside the app: incoming version string (e.g. "0.6.3-beta") + "Update available", an info button that opens the release notes, an Update button, and a dismiss (X). Non-blocking, no modal. Dismissing snoozes that version (no re-prompt for the same version; a newer version prompts again).
 Scope clarification (Jason, 2026-10-22): Play supersedes this wherever Play distributes the build (including Play test tracks). The banner's real job is the beta channel distributed outside Play — sideloaded and GitHub-distributed builds, which have no other updater. Channel rule: beta builds follow GitHub pre-releases; stable builds follow stable releases only.
+
+## Addendum (2026-12-01) — Haptics standard (RB-1)
+
+Haptics are a portfolio-wide design standard (Jason, 2026-11-24). This section states the vocabulary as the **normative standard for JobLedger**. It is a to-be-bound standard: it binds every future build and audit, and it does **not** claim haptic calls exist in the code today (none do). A call-site binding item is owed once haptic calls land in the code.
+
+**H-1 — vocabulary.**
+1. Confirm-type feedback on primary confirms.
+2. Light ticks on steppers.
+3. No haptics on passive reading surfaces.
+
+**H-2 — primary confirm surfaces:**
+- Add an application: submit of `jobForm()` (section 4, "Add an application"), and the share-intent add (Req. 10).
+- "Contacted today" in `contactsPanel()` (A-6).
+- Saving a follow-up date in job view (section 4, "Follow-up tracking").
+- Closing a job; the delete confirmation.
+- Add interview; add prep item.
+- The final confirm of the two-step restore in `dataView()` (N-1, Req. 7).
+- Play Billing: one-time Pro purchase and restore-purchase success (Req. 4).
+
+**H-3 — stepper surfaces (light tick):**
+- The stage track in `jobView()` (section 4, "Pipeline view": `aria-pressed` stage steps).
+- The per-card Move-to menu / touch stage move on the board (A-2, Req. 9).
+- "+1 week follow-up" (A-6, `contactsPanel()`).
+
+**H-4 — passive reading surfaces (no haptics):** board and stage strip as read, empty states (section 4), job-view history/notes/match results/email draft, Pulse (`pulseView()`), People/Interviews/Prep lists as read, tab switching, scrolling, search typing.
+
+**H-5 — accessibility.** Haptics are never the only signal for an outcome; each keeps its visual/ARIA-live equivalent (U-4), and an OS-level haptics-off setting is honored.
+
+The H-2/H-3 lists are the checklist for the later call-site audit.
