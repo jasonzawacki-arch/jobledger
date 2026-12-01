@@ -110,3 +110,35 @@ Job searching is **episodic**: an active search runs roughly 2–4 months, then 
 8. Write the privacy policy page and the store listing; capture screenshots from the real build.
 9. Open the closed track; recruit testers; fix what real devices find.
 10. Production submission with the data-safety section matching the shipped build exactly.
+
+## Haptics (portfolio design standard, Jason 2026-11-24)
+
+Haptics are a portfolio-wide design standard, and this section states the vocabulary as the **normative standard for JobLedger**. It is a to-be-bound standard: it binds every future build and audit of this app. It does **not** claim that haptic calls exist in the code today (they do not); a call-site binding item follows once haptic calls land.
+
+**Vocabulary**
+- **Confirm-type feedback** on primary confirms: the action the user deliberately commits.
+- **Light ticks** on steppers: stepwise controls that move a value one notch at a time.
+- **No haptics on passive reading surfaces.**
+
+**Primary confirm surfaces (confirm-type feedback applies)**
+- Add job: submitting the inline add-job form (Board > Add job), including a job added through the share-intent add.
+- Contacted today (People panel in job view).
+- Saving a follow-up date in job view.
+- Closing a job, and the delete confirmation on a job.
+- Add interview (Interviews panel) and adding a prep item.
+- Restore from backup: the final confirm of the two-step restore on the Data tab.
+- Entering Pro: the one-time Play Billing purchase and restore-purchase success.
+
+**Stepper surfaces (light tick applies)**
+- The stage track in job view (one tick per stage step).
+- The per-card Move-to stage control on the board (touch pipeline, once built).
+- "+1 week follow-up" in job view (each press nudges the date one notch).
+
+**Passive reading surfaces (no haptics)**
+- The board and stage strip as read; column empties and the first-run empty state.
+- Job view reading content: history timeline, notes, match results, email draft preview.
+- Pulse dashboard.
+- People, Interviews and Prep lists as read.
+- Tab switching, scrolling and search typing.
+
+The surface lists above are the checklist for the later call-site audit.
