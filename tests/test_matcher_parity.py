@@ -1,11 +1,13 @@
 """The phone version of the matcher (src/engine/matcher.ts) must agree exactly with the Python one.
 Skipped when Node is not installed."""
-import json, shutil, subprocess, unittest
+import json, shutil, subprocess, sys, unittest
 from pathlib import Path
-from jobledger import matcher
-from jobledger.seed import DEMO_POSTINGS, DEMO_RESUME
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))  # the repo root, so `python3 tests/test_matcher_parity.py` runs like `unittest discover`
+from jobledger import matcher  # noqa: E402
+from jobledger.seed import DEMO_POSTINGS, DEMO_RESUME  # noqa: E402
+
 NODE = shutil.which("node")
 
 
@@ -23,6 +25,8 @@ TRICKY = [
     ("We need someone with strong SQL. You will build dashboards. Must have Tableau experience. Nice to have: Python.",
      "• Built dashboards in Power BI\n• Wrote SQL daily\r\n• Python3 scripts"),
     ("1. Delivering projects on schedule\n2) Managing a Salesforce CRM\n– Coaching agents", "- Delivered 12 projects\n- Kept the HubSpot CRM clean\n- Coached six agents"),
+    ("Requirements:\n- Knowledge base and help-center upkeep\n- Project management experience\n- Infrastructure as code with Terraform",
+     "- Ran the help desk and wrote knowledge base articles\n- Managed projects end to end\n- Set up infrastructure as code with Terraform"),
     ("", "- anything"), ("Requirements:\n- Something", ""), ("Requirements:\n- Zoë’s café naïve résumé tools", "- Résumé café work"),
 ]
 
@@ -47,6 +51,12 @@ class Parity(unittest.TestCase):
         words = sorted({w for p, r in self.cases() for w in (p + " " + r).split()})
         got = ts("terms", [[w] for w in words])
         self.assertEqual(got, [matcher.terms(w) for w in words])
+
+    def test_phrase_entries_are_identical(self):
+        """Every multi-word skill the server folds into one token must fold the same way in the twin."""
+        phrases = sorted(matcher.PHRASES)
+        got = ts("terms", [[p] for p in phrases])
+        self.assertEqual(got, [matcher.terms(p) for p in phrases])
 
 
 if __name__ == "__main__":
