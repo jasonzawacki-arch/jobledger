@@ -1,6 +1,7 @@
 """Google Drive sync in the phone app, against a stand-in for Google (sign-in and Drive are faked in the browser):
 not offered without a client ID or in the demo, turn on, jobs sync between devices both ways, deletes travel,
-records from two devices with the same id are renumbered on the first Combine, conflicting edits resolve
+records from two devices with the same id are renumbered on the first Combine, restored child records get
+distinct ids so an unrelated remote item at the same small id cannot replace them, conflicting edits resolve
 per-record last-writer-wins (ties go to the remote copy, as mergeItems() implements), and expired access shows
 a Sync button. Skipped when Playwright or the built files are missing.
 
@@ -424,6 +425,43 @@ class GoogleDriveSync(unittest.TestCase):
         self.install_idb_gate(a)
         self.gated_edit_then_restore(a, backup, mode="fail")
         self.assertEqual(a.evaluate("localStorage.getItem('jobledger.data.mt')"), "{}")
+        self.assertEqual(self.errors, [])
+
+    def test_restore_keeps_restored_child_records_distinct_from_remote_ids(self):
+        # Issue #43: B restores a backup whose events overlap A's remote ids, then syncs.
+        # The restored event must survive even when A's Drive copy has an unrelated event
+        # at the same small key (from before unique ids switched on).
+        PIN1, PIN2 = 2000000000000, 2000000060000
+        a = self.device(pin=PIN1)
+        self.add(a, "Acme")
+        self.turn_on(a)
+        a.wait_for_timeout(1500)
+        self.assertEqual(self.drive.items()["events:1"]["v"]["text"], "Saved the posting.")
+        a.click("[data-view=data]")
+        with a.expect_download() as dl:
+            a.click("[data-backup]")
+        backup = Path(dl.value.path())
+
+        b = self.device(pin=PIN2)
+        self.turn_on(b)
+        b.wait_for_timeout(1500)  # B first sync downloads A's data
+
+        # A's remote events:1 becomes a different record (an old note, after ids stopped matching).
+        unrelated = dict(self.drive.items()["events:1"]["v"])
+        unrelated["text"] = "an unrelated legacy event from A"
+        self.set_remote("events:1", PIN1, unrelated)
+
+        # B restores the backup (child records renumber to fresh ids with sync on) and syncs.
+        b.click("[data-view=data]")
+        b.set_input_files("[data-restore-file]", str(backup))
+        b.click("[data-restore-yes]")
+        b.wait_for_selector("#toast >> text=Restored")
+        self.sync_now(b)
+
+        # The restored event survived: Acme's timeline still shows the original created note.
+        b.click("[data-view=board]")
+        b.click(".card >> text=Acme")
+        self.assertIn("Saved the posting.", b.inner_text(".tl"))
         self.assertEqual(self.errors, [])
 
     def test_conflicting_edits_resolve_per_record_lww_tie_goes_remote(self):
