@@ -1,10 +1,8 @@
-"""The phone engine (src/engine/local.ts) reimplements every rule in jobledger/service.py by hand.
+"""The phone engine (src/engine/local.ts) must answer exactly as the server does.
 
-This runs one scripted sequence of API operations through both the Python server (its ASGI app) and
-the TypeScript Engine, on a fixed clock, and compares each response field by field — status, JSON
-bodies, and the exact text of downloads — so drift in validation, stage moves, follow-up logic, CSV
-import, restore or routing (including method enforcement) shows up here. Skipped without Node, like
-tests/test_matcher_parity.py.
+Every request in the scripted sequences below is sent twice: once through the real Starlette app (its
+router, its status codes, its error messages) and once through the phone engine, both on the same fixed
+clock. Any difference in status or body fails the test. Skipped when Node is not installed.
 """
 import asyncio
 import datetime as dt
@@ -15,162 +13,183 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
-from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))  # the repo root, so `python3 tests/test_service_parity.py` runs like `unittest discover`
 from jobledger.api import make_app  # noqa: E402
 
 NODE = shutil.which("node")
-T0 = 1_800_000_000.0  # 2027-01-15 08:00 UTC, the fixed start tests/test_service.py uses
+T0 = 1_800_000_000.0  # 2027-01-15T08:00:00Z, a Friday
+DAY = 86400
 
 
 class Clock:
-    def __init__(self, t=T0):
-        self.t = t
+    def __init__(self):
+        self.t = T0
 
     def __call__(self):
         return self.t
 
 
-def asgi_call(app, method, path, body=None):
-    """One request through the Starlette app with no network: returns {status, headers, body}."""
-    parts = urlsplit(path)
-    raw = b"" if body is None else json.dumps(body).encode()
-    scope = {
-        "type": "http", "http_version": "1.1", "method": method, "scheme": "http",
-        "path": parts.path, "raw_path": parts.path.encode(), "query_string": parts.query.encode(),
-        "root_path": "",
-        "headers": [(b"host", b"localhost"), (b"content-type", b"application/json"),
-                    (b"content-length", str(len(raw)).encode())],
-        "server": ("localhost", 80), "client": ("127.0.0.1", 12345),
-    }
+def call(app, op):
+    """One request through the app, in process, exactly as uvicorn would dispatch it."""
+    method, path = op["method"], op["path"]
+    raw = b"" if op.get("body") is None else json.dumps(op["body"]).encode()
+    headers = [(b"host", b"localhost")]
+    if raw:
+        headers.append((b"content-type", b"application/json"))
+    scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"}, "http_version": "1.1",
+             "method": method, "scheme": "http", "path": path, "raw_path": path.encode(),
+             "query_string": op.get("query", "").encode(), "root_path": "", "headers": headers,
+             "client": ("127.0.0.1", 40000), "server": ("localhost", 8000)}
+    sent = []
 
-    async def call():
-        res = {"status": 0, "headers": [], "body": b""}
-        state = {"sent": False}
+    async def receive():
+        return {"type": "http.request", "body": raw, "more_body": False}
 
-        async def receive():
-            if not state["sent"]:
-                state["sent"] = True
-                return {"type": "http.request", "body": raw, "more_body": False}
-            return {"type": "http.disconnect"}
+    async def send(message):
+        sent.append(message)
 
-        async def send(message):
-            if message["type"] == "http.response.start":
-                res["status"] = message["status"]
-                res["headers"] = message.get("headers", [])
-            elif message["type"] == "http.response.body":
-                res["body"] += message.get("body", b"")
-
-        await app(scope, receive, send)
-        return res
-
-    return asyncio.run(call())
+    asyncio.run(app(scope, receive, send))
+    start = next(m for m in sent if m["type"] == "http.response.start")
+    payload = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
+    ctype = dict(start.get("headers", [])).get(b"content-type", b"").decode("latin-1")
+    if not payload:
+        body = None
+    elif ctype.startswith("application/json"):
+        body = json.loads(payload)
+    else:
+        body = payload.decode("utf-8")
+    return {"status": start["status"], "body": body}
 
 
-def response_value(res):
-    """(status, parsed JSON or text) — the same shape the TS harness reports."""
-    ctype = ""
-    for key, value in res["headers"]:
-        if key == b"content-type":
-            ctype = value.decode().lower()
-    if "application/json" in ctype:
-        return res["status"], json.loads(res["body"] or b"null")
-    return res["status"], res["body"].decode()
+def script():
+    """One working session: add, patch, move, close, reopen, notes, contacts, prep, interviews,
+    pulse, import, calendar, export, backup, plus the errors along the way."""
+    t3, t4, t5, t15 = T0 + 3 * DAY, T0 + 4 * DAY, T0 + 5 * DAY, T0 + 15 * DAY
+    return [
+        {"method": "POST", "path": "/api/jobs", "body": {
+            "company": "Acme, Inc.", "title": "Data Analyst", "location": "Boston", "pay": "$90,000",
+            "url": "https://example.com/jobs/1", "posted_on": "2027-01-10",
+            "description": "Requirements:\n- SQL\n- Tableau", "source": "LinkedIn"}},
+        {"method": "POST", "path": "/api/jobs", "body": {"company": "Globex", "title": "Analyst", "stage": 1, "source": "Referral"}},
+        {"method": "POST", "path": "/api/jobs", "body": {"company": "", "title": "x"}},
+        {"method": "POST", "path": "/api/jobs", "body": {"company": "A", "title": "x", "stage": 2}},
+        {"method": "GET", "path": "/api/jobs"},
+        {"method": "GET", "path": "/api/jobs/1/move"},  # the server answers 405 here, and so must the phone
+        {"method": "PUT", "path": "/api/jobs/2"},
+        {"method": "DELETE", "path": "/api/jobs/2/notes"},
+        {"method": "POST", "path": "/api/pulse"},
+        {"method": "PATCH", "path": "/api/jobs/2", "body": {"stage": 2, "follow_up_on": "2027-02-01"}},
+        {"method": "PATCH", "path": "/api/jobs/2", "body": {"follow_up_on": "soon"}},
+        {"method": "POST", "path": "/api/jobs/2/notes", "body": {"text": "  emailed recruiter  "}},
+        {"method": "POST", "path": "/api/jobs/2/notes", "body": {"text": "   "}},
+        {"method": "POST", "path": "/api/jobs/2/move", "body": {"stage": 3}, "at": t3},
+        {"method": "POST", "path": "/api/jobs/2/close", "body": {"reason": "rejected"}, "at": t4},
+        {"method": "POST", "path": "/api/jobs/2/reopen", "at": t5},
+        {"method": "GET", "path": "/api/jobs/2", "at": t5},
+        {"method": "POST", "path": "/api/jobs/2/contacts", "at": t5, "body": {
+            "name": "Dana Ruiz", "role": "Recruiter", "email": "dana@globex.example", "last_contacted_on": "2027-01-12"}},
+        {"method": "PATCH", "path": "/api/jobs/2/contacts/1", "body": {"role": "Talent"}, "at": t5},
+        {"method": "POST", "path": "/api/jobs/2/contacts", "body": {"name": "Bad", "email": "nope"}, "at": t5},
+        {"method": "POST", "path": "/api/jobs/2/prep", "body": {"text": "Bring references"}, "at": t5},
+        {"method": "POST", "path": "/api/jobs/2/prep/defaults", "at": t5},
+        {"method": "PATCH", "path": "/api/jobs/2/prep/2", "body": {"done": True}, "at": t5},
+        {"method": "POST", "path": "/api/jobs/2/interviews", "at": t5, "body": {
+            "starts_at": "2027-01-20T14:30", "minutes": 45, "label": "Phone screen", "place": "Room 4, 1 Main St"}},
+        {"method": "PATCH", "path": "/api/jobs/2/interviews/1", "body": {"starts_at": "2027-01-21T09:00"}, "at": t5},
+        {"method": "GET", "path": "/api/pulse", "at": t15},
+        {"method": "POST", "path": "/api/import", "at": t15, "body": {
+            "csv": "company,title,stage,status\nImport Co,Analyst,Screen,active\nImport Two,PM,,\n"}},
+        {"method": "POST", "path": "/api/import", "at": t15, "body": {"csv": "company,title\nGood,Row\n,Bad\n"}},
+        {"method": "GET", "path": "/api/jobs", "query": "closed=1", "at": t15},
+        {"method": "GET", "path": "/api/jobs/2/calendar.ics", "at": t15},
+        {"method": "GET", "path": "/api/calendar.ics", "at": t15},
+        {"method": "GET", "path": "/api/export.csv", "at": t15},
+        {"method": "GET", "path": "/api/backup", "at": t15},
+        {"method": "GET", "path": "/api/jobs/999"},
+    ]
 
 
-OPS = [
-    {"method": "POST", "path": "/api/jobs",
-     "body": {"company": "Northwind Analytics", "title": "Data Analyst", "stage": 1, "source": "LinkedIn",
-              "location": "Remote", "url": "https://example.com/j1"}},
-    {"method": "POST", "path": "/api/jobs", "body": {"company": "Fabrikam Logistics", "title": "Operations Analyst"}},
-    {"method": "PATCH", "path": "/api/jobs/1", "body": {"pay": "$85-100k", "follow_up_on": "2027-02-01"}},
-    {"method": "POST", "path": "/api/jobs/1/move", "body": {"stage": 2}},
-    {"method": "POST", "path": "/api/jobs/1/notes", "body": {"text": "Spoke with the recruiter"}},
-    {"method": "POST", "path": "/api/jobs/1/contacts",
-     "body": {"name": "Dana Lee", "role": "Recruiter", "email": "dana@example.com"}},
-    {"method": "PATCH", "path": "/api/jobs/1/contacts/1", "body": {"last_contacted_on": "2027-01-10"}},
-    {"method": "POST", "path": "/api/jobs/1/prep/defaults"},
-    {"method": "POST", "path": "/api/jobs/1/prep", "body": {"text": "Bring references"}},
-    {"method": "PATCH", "path": "/api/jobs/1/prep/1", "body": {"done": True}},
-    {"method": "POST", "path": "/api/jobs/1/interviews",
-     "body": {"starts_at": "2027-02-20T10:00", "label": "Panel", "place": "Room 4"}},
-    {"method": "POST", "path": "/api/jobs/2/close", "body": {"reason": "rejected"}},
-    {"method": "POST", "path": "/api/jobs/2/reopen"},
-    {"method": "POST", "path": "/api/import",
-     "body": {"csv": "company,title,stage,status\nContoso Health,BI Developer,Screen,active\n"}},
-    {"method": "GET", "path": "/api/jobs/1"},
-    {"method": "GET", "path": "/api/jobs?closed=1"},
-    {"method": "GET", "path": "/api/pulse"},
-    {"method": "GET", "path": "/api/jobs/1/calendar.ics"},
-    {"method": "GET", "path": "/api/calendar.ics"},
-    {"method": "GET", "path": "/api/export.csv"},
-    {"method": "GET", "path": "/api/backup"},
-    # The router must refuse a method the path does not allow, exactly like Starlette (405), without mutating.
-    {"method": "GET", "path": "/api/jobs/1/move"},
-    {"method": "GET", "path": "/api/import"},
-    {"method": "POST", "path": "/api/pulse"},
-    {"method": "DELETE", "path": "/api/jobs/1/notes"},
-    {"method": "PUT", "path": "/api/jobs/1"},
-    {"method": "GET", "path": "/api/jobs/1"},
-]
+def restore_script():
+    """A backup restored into a fresh store: every kind of record, then the whole state read back."""
+    job = {"id": 7, "company": "Restored Co", "title": "Engineer", "location": "Remote", "pay": "",
+           "url": "", "posted_on": "", "description": "- Python", "stage": 2, "max_stage": 3,
+           "closed_reason": None, "follow_up_on": "2027-02-05", "stage_changed_at": T0 - 3 * DAY,
+           "created_at": T0 - 5 * DAY, "updated_at": T0 - 3 * DAY, "source": "Referral"}
+    backup = {"app": "jobledger", "version": 1, "exported_at": T0 - DAY,
+              "jobs": [job],
+              "events": [{"id": 1, "job_id": 7, "at": T0 - 5 * DAY, "kind": "created", "text": "Applied."},
+                         {"id": 2, "job_id": 7, "at": T0 - 3 * DAY, "kind": "stage", "text": "Moved from Applied to Screen."}],
+              "contacts": [{"id": 1, "job_id": 7, "name": "Dana", "role": "Recruiter", "email": "d@example.com",
+                            "last_contacted_on": "2027-01-10"}],
+              "prep": [{"id": 1, "job_id": 7, "text": "Read the posting", "done": 0, "position": 1}],
+              "interviews": [{"id": 1, "job_id": 7, "starts_at": "2027-02-05T10:00", "minutes": 30, "label": "Panel", "place": ""}],
+              "resume": "- Python\n- SQL\n"}
+    bad = json.loads(json.dumps(backup))
+    del bad["jobs"][0]["title"]
+    return [
+        {"method": "POST", "path": "/api/restore", "body": backup},
+        {"method": "GET", "path": "/api/jobs/7"},
+        {"method": "GET", "path": "/api/jobs", "query": "closed=1"},
+        {"method": "GET", "path": "/api/backup"},
+        {"method": "GET", "path": "/api/jobs/7/calendar.ics"},
+        {"method": "POST", "path": "/api/restore", "body": {"app": "other", "version": 1}},
+        {"method": "POST", "path": "/api/restore", "body": bad},
+        {"method": "GET", "path": "/api/jobs/7"},
+    ]
 
 
 @unittest.skipUnless(NODE, "needs node")
-class ServiceParity(unittest.TestCase):
-    def python_responses(self, ops):
-        app = make_app(clock=Clock(), tz=dt.timezone.utc)
+class Parity(unittest.TestCase):
+    def server(self, ops):
+        clock = Clock()
+        app = make_app(clock=clock, tz=dt.timezone.utc)
+        out = []
         try:
-            return [response_value(asgi_call(app, op["method"], op["path"], op.get("body"))) for op in ops]
+            for op in ops:
+                if "at" in op:
+                    clock.t = op["at"]
+                out.append(call(app, op))
         finally:
             app.state.db.close()
+        return out
 
-    def ts_responses(self, ops):
-        spec = json.dumps({"clock": T0, "ops": ops})
-        out = subprocess.run([NODE, str(ROOT / "tools/ts_eval.mjs"), str(ROOT / "src/engine/local.ts"), "__engine__"],
-                             input=spec, capture_output=True, text=True, timeout=120, cwd=ROOT,
-                             env={**os.environ, "TZ": "UTC"})
+    def engine(self, ops):
+        # ts_eval.mjs takes a list of argument lists, so wrap the one input object in a one-element call.
+        out = subprocess.run([NODE, str(ROOT / "tools/ts_eval.mjs"), str(ROOT / "src/engine/parity_harness.ts"), "run"],
+                             input=json.dumps([[{"start": T0, "ops": ops}]]), capture_output=True, text=True,
+                             timeout=180, cwd=ROOT, env={**os.environ, "TZ": "UTC"})
         if out.returncode:
             raise AssertionError(out.stderr)
-        return json.loads(out.stdout)["responses"]
+        return json.loads(out.stdout)[0]
 
-    def assert_parity(self, ops):
-        py, ts = self.python_responses(ops), self.ts_responses(ops)
-        self.assertEqual(len(py), len(ts))
-        for op, (pstatus, pvalue), t in zip(ops, py, ts):
-            where = f"{op['method']} {op['path']}"
-            self.assertEqual(t["status"], pstatus, f"{where}: status")
-            tvalue = t["json"] if t["json"] is not None else t["text"]
-            self.assertEqual(tvalue, pvalue, f"{where}: response")
-        return py, ts
+    def compare(self, ops):
+        want = self.server(ops)
+        got = self.engine(ops)
+        self.assertEqual(len(got), len(want))
+        for n, (op, a, b) in enumerate(zip(ops, want, got), start=1):
+            with self.subTest(step=n, method=op["method"], path=op["path"]):
+                self.assertEqual(b, a)
 
-    def test_operations_agree(self):
-        py, _ = self.assert_parity(OPS)
-        # The 405 refusals in the middle must not have changed anything: the last read equals the first get.
-        reads = [i for i, op in enumerate(OPS) if op["method"] == "GET" and op["path"] == "/api/jobs/1"]
-        self.assertEqual(len(reads), 2)
-        self.assertEqual(py[reads[0]][1], py[reads[-1]][1])
+    def test_scripted_session(self):
+        self.compare(script())
 
-    def test_backup_and_restore_agree(self):
-        setup = [
-            {"method": "POST", "path": "/api/jobs",
-             "body": {"company": "Northwind Analytics", "title": "Data Analyst", "stage": 1, "source": "LinkedIn"}},
-            {"method": "POST", "path": "/api/jobs/1/move", "body": {"stage": 3}},
-            {"method": "POST", "path": "/api/jobs/1/notes", "body": {"text": "Called back"}},
-        ]
-        app = make_app(clock=Clock(), tz=dt.timezone.utc)
-        try:
-            for op in setup:
-                asgi_call(app, op["method"], op["path"], op.get("body"))
-            status, backup = response_value(asgi_call(app, "GET", "/api/backup"))
-        finally:
-            app.state.db.close()
-        self.assertEqual(status, 200)
-        # Both sides restore the same backup and then must report the same jobs back.
-        self.assert_parity(setup + [
-            {"method": "POST", "path": "/api/restore", "body": backup},
-            {"method": "GET", "path": "/api/jobs?closed=1"},
+    def test_restore_into_a_fresh_store(self):
+        self.compare(restore_script())
+
+    def test_wrong_methods_are_refused(self):
+        """A wrong method on a route the server restricts is a 405 from both, before any handler runs —
+        never silently run as GET. Routes the server leaves open (no methods=) accept any method, so they
+        are not in this list."""
+        self.compare([
+            {"method": "GET", "path": "/api/jobs/1/move"},
+            {"method": "PUT", "path": "/api/jobs"},
+            {"method": "GET", "path": "/api/import"},
+            {"method": "PATCH", "path": "/api/jobs/1/notes"},
+            {"method": "POST", "path": "/api/resume"},
+            {"method": "DELETE", "path": "/api/posting"},
+            {"method": "GET", "path": "/api/jobs/1/contacts"},
         ])
 
 
