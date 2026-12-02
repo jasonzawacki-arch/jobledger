@@ -13,7 +13,7 @@ Status: DRAFT for Jason's review. Codifies the interface that exists (liquid-gla
 - **Type.** Display face `Avenir Next` / `Segoe UI Variable Display` / system sans for headings (negative letter-spacing, balanced wrap); body system sans 15px; `--mono` (`JetBrains Mono` or system mono) 11.5px uppercase for eyebrow labels.
 - **Shape.** Panels and columns 14 px radius, tabs and inputs 9 to 12 px, logo tile 9 px. Max content width 1200 px. Board is five columns of at least 220 px with horizontal scroll.
 - **Focus.** `:focus-visible` 2 px accent outline with 2 px offset on buttons, links, inputs.
-- **Haptics.** Normative vocabulary in `docs/SPEC.md` (confirm-type feedback is the canonical `confirm`, light ticks are the canonical `tick`, none on passive reading; `toggle` and `warn` per the portfolio vocabulary, Decision log 2026-12-02; no haptic on ordinary taps). Per that addendum, no haptic calls exist yet; binding is owed.
+- **Haptics.** Normative vocabulary in `docs/SPEC.md` (confirm-type on primary confirms, light ticks on steppers, none on passive reading). These map to the portfolio vocabulary `confirmSuccess` and `selectionTick`; `warn` and `toggle` are available where needed (Decision log 2026-12-02). Per that addendum, no haptic calls exist yet; binding is owed.
 
 ## 2. UX quality bar
 
@@ -89,7 +89,7 @@ No JobLedger-specific wow or visual-style document was found anywhere; the visua
 5. Does every control have a `:focus-visible` outline, a label and a correct ARIA role or state?
 6. Is a stage, due or error state conveyed by more than colour (name, icon, position or text)?
 7. Does it have designed empty, error and no-results states with a next action?
-8. If it adds a confirm or stepper, does it follow the haptics addendum surface lists using only canonical `confirm`, `tick`, `toggle`, `warn`, with no haptic on ordinary taps or passive surfaces?
+8. If it adds a confirm or stepper, does it follow the haptics addendum surface lists using only the portfolio vocabulary (`tapLight`, `confirmSuccess`, `selectionTick`, `warn`, `toggle`), with no haptic on passive surfaces?
 9. Does the copy avoid inflated matching claims and "AI-powered" language?
 10. Does the PR show phone-width and desktop screenshots (light and dark), or name what was not run?
 
@@ -109,5 +109,5 @@ Every design or UX decision goes here, dated, with who decided it and where it i
 |---|---|---|---|---|
 | 2026-10-22 | Desktop capture companion (bookmarklet to own-device handoff) is in v1 scope; production appId com.jasonzawacki.jobledger is permanent | Jason | docs/SPEC.md decisions added 2026-10-22 | - |
 | 2026-11-24 | Haptics are a portfolio-wide design standard: confirm-type on primary confirms, light ticks on steppers, none on passive reading | Jason | BRIEF.md Haptics section; docs/SPEC.md addendum H-1 to H-5 | - |
-| 2026-12-02 | SPEC and BRIEF haptic wording now names the canonical confirm and tick | ops seat, per the canonical haptics decision confirmed by Jason the same day | ops-seat sweep 2026-12-02 (BRIEF.md, docs/SPEC.md H-1) | supersedes the unnamed confirm-type and light-tick wording |
-| 2026-12-02 | Canonical haptics: confirm/tick/toggle/warn -> Android CONFIRM/SEGMENT_TICK/TOGGLE_ON\|OFF/REJECT; confirmSuccess->confirm, selectionTick->tick, tapLight removed (no haptic on ordinary taps) | Jason (ops-seat chat 2026-12-02) | ops-seat chat 2026-12-02 | supersedes the Wow-spec names |
+| 2026-12-02 | SUPERSEDED: canonical haptics confirm/tick/toggle/warn (Android CONFIRM/SEGMENT_TICK/TOGGLE_ON\|OFF/REJECT) | Jason (ops-seat chat 2026-12-02) | ops-seat chat 2026-12-02 | superseded by the revised haptic vocabulary row below |
+| 2026-12-02 | Haptic vocabulary: tapLight/confirmSuccess/selectionTick canonical + warn + toggle added | Jason | ops-seat chat 2026-12-02 | supersedes the earlier confirm/tick/toggle/warn row and the "nothing outside these three tokens ships" line (Wow Substrate Spec v1.2 W-HAPTIC; file: goals/post-beta-app-portfolio-queue/files/wow-substrate-spec.md, being imported from Maren's export) |
