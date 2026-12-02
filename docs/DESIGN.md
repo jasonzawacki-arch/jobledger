@@ -1,126 +1,126 @@
-# JobLedger — Phone-First Design Brief and UI Checklist
+# JobLedger — Design (phone-first)
 
-Issue #32, step 2 of 3. Written 2026-12-02. Every rule cites `docs/REFERENCE-STUDY.md` (R-n) or the portfolio ethos (E-n, defined there). A rule with no trace does not belong here. Builders read this before any UI work; the review grades UI PRs against section 7.
+Canonical design entry point. Issue #32, step 2 of 3. Dated 2026-12-02. Every rule carries `Traces:` to a pattern in `docs/REFERENCE-STUDY.md` (`P-n`, `F-n`) or a portfolio-ethos rule (`E-n`, defined there in §1). A rule without a trace is invalid and must be removed, not defended. Implementation ships as the build after the Capacitor vc001 wrap of the current UI.
 
-Design target: **phone portrait**. Folded Fold follows the same rules. Unfolded may show two stages side by side (R-15).
-Implementation ships in the build after the Capacitor vc001 wrap of the current UI. This document changes no code.
+**Status of the traces:** `P-` rows marked `[recalled]` in the study were not live-verified (web access was denied this session). Tick them before build; a struck pattern strikes its rules.
 
-## 1. What is wrong today (from the code)
+**Design target:** phone portrait (compact width, ~360–412 dp). Fold: folded cover screen follows the phone rules exactly; unfolded may show two stages side by side (§4.7).
 
-| Finding | Where | Rule that fixes it |
-|---|---|---|
-| Five 220 px columns scroll sideways. | `board()` / `boardResults()` in `src/app.ts`, `.board` in `src/style.css` | R-1, R-2 |
-| Drag is the primary move on non-touch; touch gets a small ⇄ menu. | `card()` | R-3 |
-| Aurora orbs and a gradient sit behind content. | `.orbs` in `src/index.template.html`, `src/style.css:43,176-181` | R-8 |
-| Stage counts appear in the strip, in every column header, and as Pulse tiles. | `renderStrip()`, `boardResults()`, `pulseView()` | R-7 |
-| Due follow-ups live on Pulse, a secondary tab. Home is the board. | `pulseView()`, `renderTabs()` | R-6 |
-| Top tabs, with "Job" as a tab that is empty until a job is picked. | `renderTabs()` | R-5 |
-| Primary chrome text drops to 10.5 px at 560 px and below. | `src/style.css:142` | R-14 |
+## 1. Visual style
 
-## 2. Navigation (R-5)
+- **D-1 Flat calm background.** One solid `--bg` behind all content, light and dark. The `.orbs` element and its CSS are removed; `backdrop-filter` glass is removed from cards, nav and chips (cards use solid `--panel` with the existing 1 px `--line` border). Traces: E-1, F-3; satisfies AC (c).
+- **D-2 One accent, stage colors only as small markers.** `--accent` for the primary action and selected state; the five `--st0…4` colors appear only as a 8 px dot or 3 px edge marker, never as fills behind text. Status pills (`warn`, `good`) stay as today. Traces: E-1 (nothing competes with information), existing tokens in `src/style.css:1-30`.
+- **D-3 Type and spacing floor.** Labels ≥12 px, hints ≥13 px, body ≥15 px; 16 px screen gutters; card gap 8 px. Respect system font scale. Traces: E-5, P-6.
+- **D-4 Elevation is minimal.** Cards use border + the existing light `--shadow`; no layered glow. Traces: E-1.
+- **D-5 Dark and light both first-class; reduced-motion honored for every animation in §3.** Traces: E-6, P-6.
 
-Bottom navigation bar, four labeled destinations, icon plus label, active one clearly marked:
+## 2. UX quality bar
 
-1. **Today** (home, opens here)
-2. **Board**
-3. **Pulse**
-4. **Data**
+- **D-6 Primary targets ≥44 px**; the nav items, segments, card quick actions and form buttons. Spacing between adjacent targets ≥8 px. Traces: E-5, P-2.
+- **D-7 Bottom navigation, four destinations: Today, Board, Pulse, Data.** Label + icon, selected item marked by color *and* a pill indicator (never color alone). "Job" is not a destination; it is a detail screen pushed over Board/Today with back returning to where the user came from. Traces: P-1, P-7, P-5, F-6, E-3; satisfies AC (e).
+- **D-8 One owner per count.**
+  - Stage counts live only on the stage switcher segments (one number per segment).
+  - The follow-up count lives only in the Today headline and as the badge on the Today nav item (same `dueNudges()` value; nothing else renders it).
+  - Board column headers, the top stat strip and the Pulse "Follow-ups due" and "Active" tiles are removed. Pulse's "How far applications get" is a *different measure* (ever reached a stage) and stays, titled so it cannot be read as current counts.
+  - Counts are computed by one function each (`stageCounts()`, `dueNudges()`), and a test asserts the rendered numbers equal them. Traces: P-14, F-4, E-1; satisfies AC (d).
+- **D-9 Moves are taps.** Moving a job to another stage = at most two taps from the board card: tap the stage chip on the card → pick stage in a bottom sheet (large rows, current stage marked, ≥48 px). From job view, the existing stage track stays (one tap). Drag-and-drop is removed from the phone build and remains desktop-only, secondary. Traces: P-13, P-2, F-2, `docs/SPEC.md` A-2 (≤2 taps requirement, Req. 9); satisfies AC (a).
+- **D-10 Primary actions at the bottom.** "Add job" is a bottom-anchored button (above the nav) on Today and Board, not a top-bar button. Traces: P-5, E-3.
+- **D-11 Row-level quick actions on nudges.** Each nudge row carries *Contacted today* and *+1 week* directly on the row; opening the job is secondary. Traces: P-13, `docs/SPEC.md` A-6, E-3.
+- **D-12 Sheets and forms.** Add job opens as a dedicated full-screen sheet (not inline above the board), Company and Title required, paste-from-clipboard on the posting field. Traces: `docs/SPEC.md` §4 "Add an application", A-4, F-1, E-3.
+- **D-13 System back is predictable:** closes sheet → job → returns to the originating destination with scroll position and selected stage kept. Traces: P-7.
+- **D-14 Accessibility parity.** TalkBack announces stage segments as a tab group with selected state and count ("Applied, 4 jobs, selected"); live-region toast for every move; focus returns to the moved card's new position. Haptics follow `BRIEF.md` (confirm on committed moves; tick on stage step; none on reading surfaces) and are never the only signal. Traces: E-6, E-7, P-6.
 
-"Job" stops being a tab. A job opens as a full screen pushed over the current destination, with a back control; the bar stays visible. Add job is a single floating action button on Today and Board, reachable by thumb (R-17). Unfolded/expanded widths swap the bar for a rail (R-5, R-15).
+## 3. Wow criteria
 
-## 3. Screens
+Three named moments; each earns its place by doing a job (E-4). Each is skipped under reduced-motion, leaving the state change itself (§3 "reduced-motion form").
 
-### 3.1 Today (home) — R-6, R-7, R-9, R-10, E-2
+- **W-1 The stage-move settle (confirms the commit).** On a deliberate stage move, the card leaves the current list with a short slide-and-fade (≤250 ms), the destination segment's count ticks up with a brief highlight, and a confirm haptic fires. A move *into Offer* gets a one-time slightly richer version (accent glow on the Offer segment, ≤600 ms). The job it does: proves the tap registered and tells the user *where the job went* without making them hunt. Traces: P-15, E-4, E-7, P-6. Reduced-motion form: instant move + toast "Moved to Interview" (live region).
+- **W-2 Weekly momentum in Pulse (rewards a real habit).** A weekly-streak ring at the top of Pulse: consecutive weeks with at least one application or follow-up completed, plus this week's progress toward a user-set weekly target (default 5 applications, stored locally). A missed week resets gently: copy never scolds, and the previous best is kept. The unit is a week because daily cadence is unrealistic for job searches. Data comes from the existing `weekly_applied` series (`pulseView()`). The job it does: turns an invisible, discouraging long process into a visible, forgiving rhythm. Traces: P-16, E-4, F-4 (single count owner: the ring reads `weekly_applied`, it does not add a new count), E-1 (one ring, no leaderboard). Reduced-motion form: static ring.
+- **W-3 The all-clear empty state (celebrates "nothing is waiting").** When Today has no nudges, the headline becomes a calm full-bleed "All clear" with one glyph, one sentence naming the next scheduled thing ("Next: interview with Acme, Thu 2 pm" or "Nothing scheduled") and one primary action (Add job / Save a posting). First-run empty (no jobs) is the inviting variant: one sentence, "Start with sample jobs" and "Add your first job" (`docs/SPEC.md` A-5). The job it does: turns the zero-state into the rewarding end of the daily loop and tells the user what happens next. Traces: P-17, P-11, E-2, E-4, `docs/SPEC.md` §4 empty states.
 
-Headline first, one line, the one number on screen: "**3 need a nudge today**" or, when none, the all-clear in 3.1.3.
+Wow bar for any future UI: it must name its job, trace to a pattern, respect reduced-motion and E-1, and never delay the frequent path (E-3).
 
-1. **Needs a nudge** (overdue, then due today): one card per job. Card order: company and role, then the **next action with its date** ("Follow up with Dana, due yesterday"), then stage and days-here as small secondary text (R-9). Each card has two thumb actions: **Open** and **Done** (clears the nudge: logs contact and sets no new date, or sets +1 week, matching the existing "Contacted today" and "+1 week" actions).
-2. **Coming up**: interviews in the next two weeks, soonest first, with Add to calendar.
-3. **Everything else** is not shown. No stage counts, no charts on Today (R-7).
+## 4. Screens and flows
 
-**Empty / all-clear:** one mark, one sentence ("Nothing is waiting. Nice."), one action (Add job, or Open Board) (R-10).
+### 4.1 Today (home, new)
+Order, top to bottom (Traces: P-11, P-12, E-2; satisfies AC (b)):
+1. Headline: "**3 need a nudge today**" (the single owner of the count, D-8) or the all-clear state (W-3).
+2. Nudge list: overdue first, then due today; each row = company, role, reason ("follow-up set for Mon" / "8 days quiet"), stage dot; row quick actions (D-11). One accent for overdue; no red blocks (P-12).
+3. "Coming up": interviews in the next 7 days, with calendar link (existing data, `upcoming_interviews`).
+4. Bottom: Add job (D-10).
 
-### 3.2 Board — R-1, R-2, R-3, R-4, R-7, R-14
+Nothing else on this screen. No stat tiles, no charts.
 
-- **Stage selector**: one segmented control across the top with the five stage names and **the only place stage counts appear** (R-7). Selecting a segment shows that stage's jobs as a single full-width list. Swipe left/right switches stage as a secondary path (R-2). Labels at least 12 px; if five names do not fit, they abbreviate with the full name as the accessible label, never shrink below the floor (R-14).
-- **Stage columns, per-column headers and the Pulse "Active" tile no longer repeat the numbers.** One source: a derived `stageCounts` computed once and read by the selector (R-7).
-- **Card**: company and role, next action and date (R-9), days-here secondary. A **Move chip** at the card's trailing edge is at least 44 px (R-14).
-- **Move (R-3)**: tap the chip, a bottom sheet lists the five stages with the current one marked, tap a stage. No drag on touch. The move confirms with a **snackbar "Moved to Interview. Undo"** (R-4), light haptic tick (R-16).
-- **Closed jobs**: a collapsed "Closed (n)" row at the bottom of the list, as today.
-- **Search**: a search icon in the top bar that expands to a field; results replace the list, with the existing "N match, Clear" line.
-- **Unfolded (expanded width)**: two adjacent stages side by side, the selector highlighting both (R-15). Drag may be offered here for pointer input only, always with the same Move chip as the non-gesture path (R-3, S-7).
+### 4.2 Board (single stage)
+- Header: search icon (expands to field), no title text duplication.
+- **Stage switcher:** five-segment control, labels Saved / Applied / Screen / Interview / Offer, each segment showing its count (D-8). Segments ≥44 px tall. Fallback if labels do not fit on a 360 dp device: a horizontally scrollable chip row with the same content (study §5.2). Traces: P-3, P-8, F-1; satisfies AC (a).
+- **Content area:** the selected stage's cards only, single column, full width. Horizontal swipe inside the content area is an *accelerator* for adjacent stage switching; the segmented control is authoritative (system back/edge gestures must keep working). Traces: P-3, P-1 (study §5.1).
+- **Card:** company, role, days in stage, one pill (next interview or follow-up due), and a stage chip that opens the move sheet (D-9). No drag handle on phone.
+- Closed jobs: the existing show/hide toggle stays at the foot of the list; closed jobs never appear in segment counts. Traces: `docs/SPEC.md` §4 "Closed jobs are handled well".
+- Empty stage: one sentence + the stage's natural next action. Traces: P-17.
 
-**Empty states:** a stage with no jobs shows one mark, one line ("Nothing in Interview yet."), and Add job on Applied (R-10).
+### 4.3 Job view (pushed detail)
+- Back arrow returns to origin (D-13). Stage track retained as the one-tap stepper (E-7 tick per step). Follow-up controls, People, Interviews, Prep, Match unchanged in function; panels become a vertical list of full-width cards. Traces: E-3 (do not remove function), P-7.
 
-### 3.3 Job — R-6, R-9, R-14, R-16
+### 4.4 Pulse
+- Top: W-2 momentum ring. Then Applications per week, How far applications get, Where applications came from (existing panels, one column). Stat-tile row removed (D-8). Passive reading surface: no haptics (E-7).
 
-Full screen over the current destination. Top: company, role, a stage control as a stepper (one light tick per step, R-16). Directly under it, a **Next action** block: the follow-up date, "+1 week", Contacted today, Draft email. The panels that exist today (match, history and notes, interviews, prep, people) follow as collapsible sections in this order: Next action, Match, Interviews, People, Prep, History and notes. Collapsed by default except Next action, so the screen opens glanceable (E-2). Delete lives under an overflow menu with its two-step confirm (E-3, E-4).
+### 4.5 Data
+- Existing panels in one column; no change of function. Play-build hiding rules (sync, API key) unchanged (`docs/SPEC.md` §6 Req. 1).
 
-### 3.4 Pulse — R-7, R-12
+### 4.6 Add job sheet — see D-12.
 
-The four tiles stay, with the **Active count removed** (it duplicates the stage selector, R-7). Follow-ups due is also removed: it is the Today headline (R-7). Remaining: Heard back, Days to a reply, then the weekly chart, "how far applications get", and sources.
+### 4.7 Fold, unfolded (medium/expanded width)
+- Folded = §4.1–4.6 unchanged. Unfolded (width ≥600 dp): Board shows **two adjacent stages side by side** (selected stage + next); bottom nav becomes a navigation rail on the left. Job view opens as the right-hand pane (list-detail) rather than pushing. Traces: P-4, P-1, issue #32 design target. Verified by Jason on his Fold (SPEC/CLAUDE test-device rule).
 
-### 3.5 Data
+## 5. Off-limits
 
-Content unchanged; the screen moves under the bottom bar and its text meets R-14. Restore keeps its two-step confirm.
+- No decorative gradient, orb, blur or animated background behind content (D-1).
+- No drag as the only way to do anything on touch (D-9).
+- No second place that renders a count already owned (D-8).
+- No red full-width alert blocks or guilt copy (streak resets, overdue) (P-12, P-16, E-1).
+- No haptics on passive reading surfaces (E-7).
+- No account, cloud or subscription-shaped features (E-8, P-10).
+- No new design rule without a `Traces:` line; new decisions are added to this file, not to new loose files.
+- No animation that delays or blocks the frequent path (E-3, P-6).
 
-## 4. Visual system — R-8, E-1
+## 6. Supporting docs
 
-- Flat calm background: a single solid surface color per theme (light and dark). **Remove `.orbs` and both body gradients.** No gradient behind content anywhere.
-- Color means something: stage color on the selector and chips, amber for due, nothing else is colored for decoration.
-- Type floors: labels 12 px, hints 13 px, body 15 px; touch targets 44 px (R-14).
-- Motion short and explanatory; with `prefers-reduced-motion`, state changes are instant (R-13).
-- Keep: focus-visible outlines, ARIA tablist and roles (the selector is a `tablist`; the bottom bar is a `nav` with `aria-current`), live-region toasts (R-18).
+- `docs/REFERENCE-STUDY.md` — the reference study and trace IDs.
+- `docs/SPEC.md` — UX review (§4), UI improvements U-1…U-5, requirements §6 (touch pipeline Req. 9, phone board Req. 12), Haptics H-1…H-5.
+- `BRIEF.md` — product brief, market baseline, Haptics standard.
+- `src/style.css`, `src/app.ts` — current implementation to be replaced per §7.
+- `docs/screenshots/`, `docs/*.png` — current-state screenshots (pre-redesign).
 
-## 5. Wow moments (acceptance criterion f)
+## 7. Build plan (for the implementation item)
 
-Each delights with a job and each traces to a reference pattern.
+Order, each independently shippable: (1) D-1 flat background + glass removal; (2) `stageCounts()` / `dueNudges()` single sources and removal of duplicate counts (D-8) with tests; (3) Today screen + bottom nav (D-7); (4) single-stage board + segmented switcher + move sheet (D-9); (5) Add sheet (D-12); (6) W-1, W-3, then W-2; (7) unfolded layout (4.7). Phone-gate everything at ≤599 dp so desktop/server UI stays untouched until the unfolded step.
 
-**W-1 The move lands.** *Traces to R-11, R-4, R-13 (S-12 Things check, S-8, S-9).* When a job moves to a new stage, the card slides out of the current list toward the destination segment, the selector count for that stage ticks up with a short pulse, and the snackbar offers Undo. It answers "where did it go?" and makes progress felt. With reduced motion: the card is removed and the count updates with no animation.
+## UI PR checklist
 
-**W-2 A nudge cleared.** *Traces to R-11, R-6 (S-12, S-13).* Tapping Done on a Today card draws a quick check, the card collapses, and the headline count drops ("2 need a nudge today"). Clearing the last one swaps the headline to the all-clear, which is the payoff of the glanceable home.
+A UI PR must pass every item, stating which it checked.
 
-**W-3 Weekly rhythm in Pulse.** *Traces to R-12 (S-14), E-1.* A row of the last eight weeks, each filled if you made at least one application or follow-up that week, with this week's dot gently outlined until it is filled. A missed week is an empty ring, never red and never reset to zero with a message. It shows momentum without guilt.
+- [ ] Background is flat `--bg`; no orbs, gradients or blur behind content (D-1).
+- [ ] Every number rendered on screen has exactly one owner function; no count appears twice on one screen (D-8).
+- [ ] Today shows the nudge headline and list before anything else (4.1).
+- [ ] Board shows one stage at a time with a segmented switcher; stage moves work by tap in ≤2 taps; no drag required (D-9, 4.2).
+- [ ] Bottom navigation with four destinations on compact widths (D-7).
+- [ ] Primary targets ≥44 px, labels ≥12 px, hints ≥13 px (D-3, D-6).
+- [ ] Reduced-motion, dark/light, font-scale, TalkBack announce check done (D-5, D-14).
+- [ ] Haptics per `BRIEF.md` vocabulary; none on reading surfaces (D-14).
+- [ ] Wow moments used are named W-n, do a job, and have a reduced-motion form (§3).
+- [ ] Every new rule or visual decision in the PR cites a `Traces:` ID and is added to this file.
+- [ ] Verified on Pixel 8a (portrait) and, for §4.7, by Jason on the Fold.
+- [ ] UI/UX check against this file recorded with its date in the PR description.
 
-**W-4 The all-clear empty state.** *Traces to R-10 (S-11, S-12).* A single calm mark, "Nothing is waiting. Nice.", and one action. Specified under 3.1 so it is built as part of Today, not added later.
+## Traceability to issue #32 acceptance criteria
 
-## 6. Haptics (R-16, E-4)
-
-Binding from `BRIEF.md`: confirm-type on add job, contacted today, saving a follow-up, closing and deleting, adding interviews and prep items, restore, and entering Pro; **light tick** on the stage stepper, the per-card Move, and "+1 week". **None** on Today reading, the selector as read, Pulse, tab switching, scrolling and search typing. The Done button on Today is a primary confirm (contacted today), so it uses confirm-type.
-
-## 7. UI PR checklist and wow bar
-
-A UI PR passes only if every item is checked and the PR states which.
-
-- [ ] Phone portrait, 360 px wide: no horizontal scroll on Today, Board, Job or Pulse.
-- [ ] One stage visible at a time on a compact width; selector switches stages; stage moves by tap (R-1, R-2, R-3).
-- [ ] No drag-only action; every gesture has a visible tap alternative (R-3, R-2).
-- [ ] No decorative gradient, orb or blur behind content (R-8).
-- [ ] Each count appears once, from one source (R-7).
-- [ ] Today shows the nudge headline and the next action first (R-6, R-9).
-- [ ] Bottom navigation with 3 to 5 labeled destinations on compact widths (R-5).
-- [ ] Touch targets 44 px or more; labels 12 px or more; hints 13 px or more (R-14).
-- [ ] Reversible actions use a snackbar with Undo, not a dialog (R-4).
-- [ ] Reduced-motion respected; focus-visible, roles, `aria-pressed`/`aria-current` and live regions intact (R-13, R-18).
-- [ ] Haptics match section 6 (R-16).
-- [ ] Empty state is one mark, one sentence, one action (R-10).
-- [ ] Folded and unfolded checked on the Fold; unfolded may show two stages (R-15). Jason's Fold verdict is final.
-- [ ] **Wow bar:** the PR states which of W-1..W-4 it delivers or touches, and the moment is delightful with a job, not decoration.
-- [ ] Every new design rule in the PR traces to the study or the ethos; none invented.
-
-**UI/UX check record.** Design brief verified against REFERENCE-STUDY.md and the ethos on 2026-12-02: every rule in sections 2 to 6 carries a trace (see the R-n/E-n cites inline). Coverage of the issue's acceptance criteria:
-
-| Criterion | Where |
+| Criterion | Where met |
 |---|---|
-| (a) single-column board, tap moves | 3.2, R-1/R-2/R-3 |
-| (b) follow-ups first | 3.1, R-6 |
-| (c) calm background | 4, R-8 |
-| (d) no duplicate counts | 3.2, 3.4, R-7 |
-| (e) bottom navigation | 2, R-5 |
-| (f) two or more wow moments | 5 (W-1 to W-4) |
-| (g) traces | inline cites throughout |
-
-## 8. Open items for Jason (not blocking)
-
-- **DECISION-NEEDED:** Is "Today" the right name for the home destination? (Recommend "Today"; "Nudges" is the alternative.)
-- **Pickup check:** confirm the Medium-confidence sources in the study on a real install (study, "Method and honesty note").
+| (a) Single-column, one stage, segmented/swipe switching, tap moves | D-9, §4.2 |
+| (b) Follow-ups first on home | §4.1, D-11 |
+| (c) Calm background | D-1, §5 |
+| (d) No duplicated counts | D-8 |
+| (e) Bottom navigation | D-7 |
+| (f) ≥2 named wow moments traced to study | W-1 (P-15), W-2 (P-16), W-3 (P-17) |
+| (g) Every rule traces; no invented rules | `Traces:` on every rule; §5 forbids untraced rules |

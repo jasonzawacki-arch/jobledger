@@ -1,76 +1,104 @@
-# JobLedger — Phone-First Reference Study
+# JobLedger — Phone-first Reference Study
 
-Issue #32, step 1 of 3. Written 2026-12-02. The design brief (`docs/DESIGN.md`) may only cite rules from this file or from the portfolio ethos below. No redesign work starts from anything else.
+Issue #32, step 1 of 3 (study → brief → build). Dated 2026-12-02. The design brief (`docs/DESIGN.md`) may only use rules that trace to a pattern ID (`P-n`) here or to a portfolio-ethos ID (`E-n`) below. The study is done before the brief; no redesign starts from outside it.
 
-## Method and honesty note
+## 0. Method and honesty about sources
 
-- **Provenance.** This session's live web search was denied, so nothing here was fetched today. Every source entry below is written from working knowledge of the product or guideline and carries a confidence tag: **High** (stable, widely documented behavior) or **Medium** (product behavior that changes between releases).
-- **Pickup check (not a blocker).** Before the build starts, spend 30 minutes confirming the Medium entries on a real install (Huntr, Teal, Simplify, Trello). A pattern rule whose source no longer behaves that way gets edited here first, then in the brief.
-- **Scope.** Category leaders (job trackers), the closest structural analogue (Trello-style boards on a phone), platform guidance (Material 3, Android large-screen/foldable), and two "today" surfaces that solved the glanceable-headline problem (Things 3 Today, Todoist Today).
+- **In-repo evidence (verified against the tree on 2026-12-02):** the current code (`src/app.ts`, `src/style.css`, `src/index.template.html`), `docs/SPEC.md` §4–§5 (UX review, U-1…U-5, A-1…A-6) and `BRIEF.md` (Haptics standard). Marked **[repo]**.
+- **External guidance and category leaders: [recalled, not live-verified].** The session's web-search permission was denied, so nothing below was fetched this session. Patterns are stated at the level I am confident of (published platform guidance and long-stable product behavior), with the source to re-check. Numeric values are included only where they are stable published guidance. **Before the build starts, someone with web access should tick each `[recalled]` row against its source** (listed in §6). A pattern that fails the check is struck and any rule that traces only to it is struck with it.
+- Competitor screenshots were not captured. No claim here depends on a competitor's pixel layout.
 
-## Portfolio ethos (the second allowed trace source)
+## 1. Portfolio ethos (the second allowed trace)
 
-| ID | Ethos | Source |
+The issue names it: **Regimen-calm, glanceable, ease of use outranks core functionality.** Plus house rules already written in the repo.
+
+| ID | Ethos rule | Source |
 |---|---|---|
-| E-1 | **Calm.** Regimen-calm: quiet surfaces, no decoration competing with information. | Portfolio design standard (Jason) |
-| E-2 | **Glanceable.** The first screen answers the one question that matters without a tap. | Portfolio design standard (Jason) |
-| E-3 | **Ease of use outranks core functionality.** If a feature costs ease, the feature yields. | Portfolio design standard (Jason) |
-| E-4 | **Haptics vocabulary.** Confirm-type on primary confirms, light ticks on steppers, none on passive reading. | `BRIEF.md` "Haptics" section |
-| E-5 | **Local-first, no account, honest claims.** No inflated matching claims, no "AI" fluff. | `BRIEF.md` |
-| E-6 | **44 px touch minimum; 12 px label / 13 px hint text floor; accessibility is protected.** | `docs/SPEC.md` U-1, U-3, U-4 |
+| E-1 | **Calm.** Nothing on screen competes with the information. No decoration that carries no information. | Issue #32 ("Regimen-calm"); problem list ("aurora… competes with the information") |
+| E-2 | **Glanceable.** The home screen answers one question — what needs a nudge today — without scrolling or reading. | Issue #32 |
+| E-3 | **Ease of use outranks core functionality.** When a feature and the frequent path conflict, the frequent path wins. | Issue #32 |
+| E-4 | **Delight with a job.** Delight must do work (confirm, orient, reward a real habit); never decoration for its own sake. | Issue #32 (f) |
+| E-5 | **Touch floor.** ≥44 px primary targets; text floor 12 px labels / 13 px hints in the phone target. | `docs/SPEC.md` U-1, U-3 (house standard from Daily Lift) [repo] |
+| E-6 | **Protect accessibility.** Focus-visible, reduced motion, reduced transparency, ARIA roles, live-region toasts must not regress; TalkBack pass on board and job views. | `docs/SPEC.md` U-4 [repo] |
+| E-7 | **Haptic vocabulary:** confirm-type on primary confirms, light tick on steppers, none on passive reading; haptics never the only signal. | `BRIEF.md` Haptics; `docs/SPEC.md` H-1…H-5 [repo] |
+| E-8 | **House rules:** local-first, no accounts, one-time pricing; nothing subscription-shaped or Teal-clone-shaped. | `docs/SPEC.md` §3; `BRIEF.md` [repo] |
 
-## Sources
+## 2. Current-state findings (what the study has to fix)
 
-### Category leaders
-
-**S-1 Huntr** (job tracker, Medium). Desktop-first Kanban with many columns; its mobile app and web view reduce to a list per status with a status picker. Strength: it treats "what to do next" (tasks, due dates) as a first-class object on cards. Weakness: dense chrome, upsell surfaces, per-user cloud account.
-**S-2 Teal** (job tracker, Medium). Kanban tracker plus job saver, contacts, reminders, analytics. The mobile experience is a shrunken web board: the same failure this issue names. Takeaway: the category leader has *not* solved phone-first, so the opening is real.
-**S-3 Simplify** (job tracker and autofill, Medium). Tracker is a table/list by status with a status chip you change with one tap, rather than dragging. Takeaway: in this category the phone idiom that works is list plus chip, not columns plus drag.
-
-### Closest structural analogue
-
-**S-4 Trello mobile** (boards, Medium). Shows one list at a time, full width, with horizontal swipe between lists and a list-name header. Moving a card is a tap on the card, then "Move"; drag exists but is secondary. Takeaway: a Kanban board survives on a phone only when it becomes one column at a time.
-
-### Platform guidance
-
-**S-5 Material 3 Navigation bar** (High). A bottom bar for 3 to 5 top-level destinations on compact windows, each with an icon and a label, the active one indicated clearly; it moves to a navigation rail on medium/expanded widths.
-**S-6 Material 3 Segmented buttons / tabs** (High). For switching among a small set of mutually exclusive views in the same context, use segmented buttons (2 to 5 options) or tabs, with the selected option unmistakable; swipe between tab pages is supported but must never be the only way.
-**S-7 Material 3 touch targets and accessibility** (High). Minimum 48 dp interactive size (the house 44 px floor in E-6 is the stricter portfolio statement of the same rule); provide non-gesture alternatives to every gesture action.
-**S-8 Material 3 Snackbar with Undo** (High). A reversible action is confirmed with a short, non-blocking message with an Undo action, not a modal dialog.
-**S-9 Material motion** (High). Motion should explain a change (where something went), be short, and respect the user's reduced-motion setting.
-**S-10 Android large-screen / foldable guidance** (High). Window size classes drive layout: compact uses one pane; expanded may use list-detail (two panes). Foldables are handled by window size, not by device name, and state survives a fold/unfold (continuity).
-**S-11 Material 3 Empty states and text hierarchy** (Medium). An empty state is one illustration or mark, one sentence saying what belongs here, and the one action that fills it.
-
-### "Today" surfaces
-
-**S-12 Things 3 "Today"** (High). The home view is "what is for today", not the whole database; completing an item gives a small, satisfying check animation, and the list becomes visibly shorter. When it is empty it says so plainly.
-**S-13 Todoist "Today" and Upcoming** (High). Overdue items sit at the top of Today in their own labeled group; the count is shown once, in the header.
-
-### Momentum
-
-**S-14 Streak mechanics (Duolingo, Todoist Karma, Apple Fitness rings)** (High). Visible momentum raises return rate; the documented failure is loss-aversion pressure, which produces guilt and abandonment. Todoist-style weekly goals and Apple-style rings tolerate missed days.
-
-## Pattern rules
-
-Each rule states what to do and the source(s) it traces to. These are the only rules the brief may implement.
-
-| ID | Rule | Traces to |
+| ID | Finding | Evidence |
 |---|---|---|
-| R-1 | On a compact (phone) window, show **one stage at a time**, full width. | S-4, S-5/S-10 (compact = one pane), E-3 |
-| R-2 | Switch stages with a **segmented stage selector** at the top of the board; swipe between stages is an *addition*, never the only path. | S-6, S-4, S-7 |
-| R-3 | Move a job by **tap** (a "Move to" sheet or a single chip), never drag. Drag is not offered on touch. | S-3, S-4, S-7, E-3 |
-| R-4 | A reversible move is confirmed by a **snackbar with Undo**, not a dialog. | S-8, E-1 |
-| R-5 | **Bottom navigation** with 3 to 5 labeled destinations on compact windows. | S-5 |
-| R-6 | The home screen is a **"Today" view**: items needing action now, grouped (overdue, due today, coming up), headline first. | S-12, S-13, S-1 (due dates on cards), E-2 |
-| R-7 | The Today headline **count appears once**, in the header; stage counts have a **single source** (the stage selector) and nowhere else. | S-13, E-2, issue #32 (d) |
-| R-8 | **No decorative gradient or blurred orb behind content.** Flat calm surface; color is reserved for meaning (stage, due state). | E-1 |
-| R-9 | Every card shows **the next action and its date** before secondary metadata. | S-1, S-12, E-2 |
-| R-10 | An empty state is **one mark, one sentence, one action**; in Today, all-clear is stated plainly and warmly. | S-11, S-12, E-1 |
-| R-11 | A completed meaningful action gets a **short acknowledgment** that makes the list visibly change (item leaves, count drops). | S-12, S-9 |
-| R-12 | **Momentum is shown as a gentle weekly rhythm, never a loss-aversion streak.** No red, no "you broke it". | S-14, E-1 |
-| R-13 | **Motion explains change and is short;** with reduced-motion on, it is replaced by an instant state change. | S-9, E-6 |
-| R-14 | **Touch targets at least 44 px; labels at least 12 px; hints at least 13 px.** | S-7, E-6 |
-| R-15 | **Layout follows window size, not device.** Folded = phone portrait rules. Unfolded (expanded width) may show two stages side by side; state survives fold/unfold. | S-10, issue #32 target |
-| R-16 | **Haptics follow the portfolio vocabulary:** confirm-type on primary confirms, light tick on the stage-move stepper, none while reading. | E-4 |
-| R-17 | **Adding a job is the lowest-cost action on the board:** one persistent, thumb-reachable add control. | S-2/S-3 (job saver is the category's core loop), E-3 |
-| R-18 | **Preserve what already works:** accessibility semantics (roles, `aria-pressed`, live regions, focus-visible), plain-language copy, honest match claims. | E-6, E-5 |
+| F-1 | Five columns, `minmax(220px, 1fr)`, side-scroll; ~1.5 columns visible on the cover screen. A snap-scroll fallback at ≤560 px exists but still renders five 82vw columns. | `src/style.css:65,159-162`; SPEC §4, U-2 [repo] |
+| F-2 | Drag is the primary move on desktop; on touch there is a `⇄` per-card menu (2 taps) but the menu is a floating popover over a long column. | `src/app.ts:113-127`, `data-move` [repo] |
+| F-3 | Aurora: three blurred orbs (`.orbs`, `blur(70px)`) behind all content, plus `backdrop-filter` glass on cards/tabs. | `src/index.template.html:16`, `src/style.css:175-206` [repo] |
+| F-4 | Stage counts rendered twice: the strip (`renderStrip`, `src/app.ts:103`) and every column `<h3>` (`boardResults`, `src/app.ts:133`); Pulse adds a third "Active"/"Follow-ups due" tile. | [repo] |
+| F-5 | "What needs a nudge" lives in Pulse (second-to-last tab, `pulseView`) as a list under four stat tiles; home is the Board. Board card shows only a "Follow-up due" pill. | `src/app.ts:99-101, 308-334` [repo] |
+| F-6 | Top tab bar (`Board / Job / Pulse / Data`), where "Job" is a detail view, not a destination. | `src/app.ts:99-102` [repo] |
+
+## 3. Pattern catalogue
+
+Each pattern: what it is, where it is seen, the rule it supports, and verification status.
+
+### 3.1 Platform guidance (Android / Material)
+
+| ID | Pattern | Seen in | Status |
+|---|---|---|---|
+| P-1 | **Bottom navigation on compact windows**: 3–5 top-level destinations, always visible, label + icon, current destination marked. Navigation rail on medium/expanded widths. | Material 3 navigation bar / rail guidance; Gmail, Google Calendar, Play Store | [recalled] — re-check m3.material.io "Navigation bar" |
+| P-2 | **Primary touch target 48 dp** (Android accessibility guidance); iOS HIG 44 pt; WCAG 2.2 SC 2.5.8 sets a 24 px floor and 2.5.5 44 px as the enhanced target. The repo's own floor is 44 px. | Android accessibility docs, HIG, WCAG 2.2 | [recalled] — re-check developer.android.com/guide/topics/ui/accessibility/principles |
+| P-3 | **Segmented control for switching among 2–5 mutually exclusive views of the same content**; selection state is explicit; labels short. | Material 3 segmented button guidance; iOS segmented control | [recalled] — re-check m3.material.io "Segmented buttons" |
+| P-4 | **Window size classes**: compact (<600 dp), medium (600–839 dp), expanded (≥840 dp). Foldables: folded cover screen = compact; unfolded inner screen = medium/expanded. **List-detail** is the canonical two-pane layout for expanded. | Android large-screen / adaptive layout guidance | [recalled] — re-check developer.android.com/develop/ui/compose/layouts/adaptive/use-window-size-classes |
+| P-5 | **Thumb zone**: frequent actions in the lower part of a one-handed phone screen; top of screen is for reading, not reaching. | Android & iOS ergonomics guidance; Hoober's one-handed mobile studies | [recalled] — direction is stable; no numeric rule is taken from it |
+| P-6 | **Respect system settings**: reduce-motion, dark theme, font scale, haptics-off. | Android accessibility settings | [recalled]; local confirmation in `docs/SPEC.md` U-4, H-5 [repo] |
+| P-7 | **Predictable back**: system back returns from detail to its list and keeps scroll/selection state. | Android navigation principles | [recalled] |
+
+### 3.2 Category leaders (job-search trackers)
+
+| ID | Pattern | Seen in | Status |
+|---|---|---|---|
+| P-8 | **Kanban by stage is the category's shared mental model** (Saved → Applied → Interview → Offer). Users arrive expecting stages; the model is right, the *rendering* on a phone is the problem. | Teal, Huntr, Simplify, Notion/Trello job templates | [recalled] — baseline also in `BRIEF.md` "Market baseline: Teal" [repo] |
+| P-9 | **Reminders / follow-ups are a headline feature of the leaders** but are frequently a secondary tab or a per-job field; nudges delivered by notification/email. Gap: a glanceable, in-app answer. | Teal (reminders), Huntr (follow-up reminders) | [recalled] — re-check each product's mobile app |
+| P-10 | **Account-required, cloud, subscription-gated** is the category default — JobLedger's differentiation is local-first and one-time; the design must not borrow that shape. | Teal pricing and sign-in | [recalled]; ethos E-8 [repo] |
+
+### 3.3 "Today" and glanceability leaders (task and habit apps)
+
+| ID | Pattern | Seen in | Status |
+|---|---|---|---|
+| P-11 | **A Today home**: the default screen is the list of what needs attention now, ordered overdue → due today, not the whole database. Everything else is a tap away. | Things 3 "Today", Todoist "Today", Google Tasks | [recalled] |
+| P-12 | **Overdue is surfaced first and kept visually distinct but not alarming** (one accent, no red walls). | Todoist overdue section, Things | [recalled] |
+| P-13 | **One-tap resolve on the row**: the item's most frequent action (complete / snooze) is a button on the row itself, so the common case never opens the item. | Todoist and Things checkboxes, Gmail inline actions, `docs/SPEC.md` A-6 (Contacted today / +1 week on cards) | [recalled]; [repo] for A-6 |
+| P-14 | **Single source for a count**: a number is shown once, at the control that owns it (badge on the nav item, count in a filter chip), not repeated in headers and tiles. | Gmail inbox/labels, Material badges | [recalled] |
+
+### 3.4 Delight with a job (wow)
+
+| ID | Pattern | Seen in | Status |
+|---|---|---|---|
+| P-15 | **Completion feedback that confirms and rewards the commit**: a short, physical animation (check fill, card settling, subtle confetti or glow) paired with a haptic, on a *deliberate* commit only. Duration short, skippable by reduce-motion. | Things 3 check-off, Todoist completion, Duolingo lesson complete | [recalled] |
+| P-16 | **Streak / momentum visual that reflects a real habit and is forgiving**: shows consecutive periods of the habit, not guilt; the unit matches the real cadence (for job search, a *week*, not a day, since applying daily is not realistic). | Duolingo streak, Apple Fitness rings, `docs/SPEC.md` Pulse "Applications per week" bars [repo] | [recalled]; [repo] for data source |
+| P-17 | **Empty states that say what to do next and feel intentional**: one illustration or glyph, one sentence, one primary action; "all clear" states are celebratory, first-run states are inviting. | Material empty-state guidance, Things "Today" empty (evening) state, Todoist "all done" | [recalled]; local baseline in `docs/SPEC.md` §4 ("Empty and error states") [repo] |
+
+## 4. Pattern → implication matrix
+
+What each pattern implies for JobLedger specifically.
+
+| Pattern | Implication |
+|---|---|
+| P-1, P-5, F-6 | Replace the top tab strip with a bottom navigation bar of real destinations only; remove "Job" as a tab. |
+| P-3, P-8, F-1 | Keep the five-stage model; show *one stage* under a five-segment control (labels short: Saved, Applied, Screen, Interview, Offer). |
+| P-13, F-2, SPEC A-2/A-6 | Move stage by tap on the card row/job view; no drag as primary; per-card quick actions. |
+| P-11, P-12, F-5, E-2 | Home = Today: nudges first. |
+| P-14, F-4 | One owner per count; remove column-header and duplicate Pulse counts. |
+| E-1, F-3 | Flat calm background; remove orbs and glass. |
+| P-4 | Folded = phone rules; unfolded = two stages side by side (or list-detail). |
+| P-15, P-16, P-17 | Candidate wow moments (brief §3). |
+
+## 5. Open study questions (not answered here)
+
+1. **Swipe between stages**: the issue allows swipe or segmented. Swipe competes with Android system back gesture and horizontal edge gestures [recalled; unverified]; the brief therefore makes the segmented control authoritative and swipe an accelerator inside the content area. Needs a device pass on the Pixel 8a.
+2. **Five segments at 360 dp**: ~65 dp per segment; "Interview" at 12 sp fits only barely. Needs an on-device check, with fallback: scrollable chip row (P-3 allows ≤5; chips are the fallback, not a new rule).
+
+## 6. Sources to tick before build (all `[recalled]` rows)
+
+- Material 3: Navigation bar; Navigation rail; Segmented buttons; Badges; Empty states — m3.material.io
+- Android: accessibility principles (touch target size); window size classes; canonical layouts (list-detail); predictable back; large-screen / foldable quality tiers — developer.android.com
+- WCAG 2.2 SC 2.5.5 and 2.5.8 — w3.org
+- Apple HIG: Layout, Segmented controls — developer.apple.com
+- Product observation (capture screenshots at the time): Teal, Huntr, Simplify mobile; Things 3 Today; Todoist Today; Duolingo streak; Apple Fitness rings
