@@ -222,6 +222,10 @@ textarea { resize: vertical; min-height: 84px; }
 .update-banner { background: var(--accent-soft); color: var(--ink); margin: 0 0 10px; justify-content: flex-start; }
 .update-banner .update-actions { display: flex; gap: 8px; align-items: center; margin-left: auto; flex-wrap: wrap; }
 .update-banner .update-dismiss { background: none; border: 0; color: inherit; font: inherit; font-size: 17px; line-height: 1; padding: 4px 6px; cursor: pointer; border-radius: 8px; }
+/* Issue #49: a stale backup is a warning, not a crisis — the warn palette matches the gentle tone. */
+.backup-banner { background: var(--warn-soft); color: var(--warn); margin: 0 0 10px; justify-content: flex-start; }
+.backup-banner .backup-actions { display: flex; gap: 8px; align-items: center; margin-left: auto; flex-wrap: wrap; }
+.backup-banner .backup-dismiss { background: none; border: 0; color: inherit; font: inherit; font-size: 17px; line-height: 1; padding: 4px 6px; cursor: pointer; border-radius: 8px; }
 .closed-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; margin-top: 10px; }
 .sect { margin-top: 18px; }
 .sect > .btn { margin-bottom: 4px; }

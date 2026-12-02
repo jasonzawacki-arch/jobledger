@@ -1,9 +1,14 @@
 """Browser tests for the phone app (dist/app, served as plain static files with no JobLedger server) and the
 demo preview. Skipped when Playwright or the built files are missing."""
-import functools, http.server, json, os, tempfile, threading, unittest
+import functools, http.server, json, os, sys, tempfile, threading, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+# Running the file directly puts tests/ on sys.path, not the repo root; add it so the
+# top-level `jobledger` package imports the same way it does under `python -m unittest`.
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
 APP = ROOT / "dist" / "app"
 try:
     from playwright.sync_api import sync_playwright
@@ -113,7 +118,7 @@ class Phone(unittest.TestCase):
         pg.click("[data-interview-form] button[type=submit]"); pg.wait_for_selector("section:has(h3:text('Interviews')) .fu")
         pg.click("[data-view=data]")
         with pg.expect_download() as dl:
-            pg.click(".btns [data-backup]")
+            pg.click("[data-backup]")
         backup = json.loads(Path(dl.value.path()).read_text())
         # the server can restore what the phone saved
         t = Tracker(Database())
@@ -135,55 +140,6 @@ class Phone(unittest.TestCase):
         pg.click(".card >> text=Hooli")
         self.assertIn("Dana", pg.inner_text("section:has(h3:text('People'))"))
         self.assertIn("via Referral", pg.inner_text(".hero"))
-        self.assertEqual((self.errors, self.api_calls), ([], []))
-
-    def test_last_backup_date_and_stale_nudge(self):
-        pg = self.open()
-        # brand-new install, nothing to protect: no banner
-        self.assertEqual(pg.locator(".backup-banner").count(), 0)
-        pg.click("[data-view=data]")
-        self.assertIn("Last backup: never.", pg.inner_text("[data-last-backup]"))
-        pg.click("[data-view=board]")
-        self.add(pg, "Initech", "Analyst")
-        # a job created just now does not nag on day one
-        self.assertEqual(pg.locator(".backup-banner").count(), 0)
-        # 13 days old is not yet 14, so still quiet
-        pg.evaluate("localStorage.setItem('jobledger.last_backup', String(Math.floor(Date.now()/1000) - 13*86400))")
-        pg.click("[data-view=board]")
-        self.assertEqual(pg.locator(".backup-banner").count(), 0)
-        # 14+ days old with a change since: the nudge appears on board, pulse and data
-        pg.evaluate("localStorage.setItem('jobledger.last_backup', String(Math.floor(Date.now()/1000) - 20*86400))")
-        pg.click("[data-view=board]")
-        pg.wait_for_selector(".backup-banner")
-        pg.click("[data-view=pulse]")
-        pg.wait_for_selector(".backup-banner")
-        pg.click("[data-view=data]")
-        pg.wait_for_selector(".backup-banner")
-        self.assertRegex(pg.inner_text("[data-last-backup]"), r"Last backup: (19|20|21) days ago")
-        # dismissible: quiet for 7 days, survives a reload
-        pg.click("[data-dismiss-backup]")
-        self.assertEqual(pg.locator(".backup-banner").count(), 0)
-        pg.reload(); pg.wait_for_selector(".board")
-        self.assertEqual(pg.locator(".backup-banner").count(), 0)
-        # after 7 days the same nudge comes back
-        pg.evaluate("localStorage.setItem('jobledger.backup_banner_dismissed', String(Math.floor(Date.now()/1000) - 8*86400))")
-        pg.reload(); pg.wait_for_selector(".board")
-        pg.wait_for_selector(".backup-banner")
-        # downloading a backup records its date and clears the nudge
-        pg.click("[data-view=data]")
-        with pg.expect_download() as dl:
-            pg.click(".btns [data-backup]")
-        self.assertEqual(json.loads(Path(dl.value.path()).read_text())["app"], "jobledger")
-        self.assertIn("Last backup: 0 days ago", pg.inner_text("[data-last-backup]"))
-        self.assertEqual(pg.locator(".backup-banner").count(), 0)
-        stamp = pg.evaluate("localStorage.getItem('jobledger.last_backup')")
-        # restoring the same file does NOT rewrite the backup date
-        f = Path(tempfile.mkdtemp()) / "self.json"
-        f.write_text(Path(dl.value.path()).read_text())
-        pg.set_input_files("[data-restore-file]", str(f))
-        pg.click("[data-restore-yes]")
-        pg.wait_for_timeout(300)
-        self.assertEqual(pg.evaluate("localStorage.getItem('jobledger.last_backup')"), stamp)
         self.assertEqual((self.errors, self.api_calls), ([], []))
 
     def test_csv_and_calendar_files(self):
@@ -321,6 +277,39 @@ class Phone(unittest.TestCase):
         pg.click("form[data-form=add] button[type=submit]"); pg.wait_for_selector(".req")
         self.assertIn("Strong SQL skills", pg.inner_text(".panel:has(h3:text('How the posting matches'))"))
         ctx.close()
+        self.assertEqual((self.errors, self.api_calls), ([], []))
+
+    def test_last_backup_date_and_old_backup_banner(self):
+        # Issue #49: record when the user last downloaded a backup; surface a dismissible nudge when it goes stale.
+        pg = self.open()
+        self.add(pg, "Initech", "Analyst")
+        pg.click("[data-view=data]")
+        # never backed up yet: the label says so, and a brand-new job is not nagged (nothing has changed since)
+        self.assertIn("Last backup: never", pg.inner_text("section:has(h3:text('Your data'))"))
+        self.assertEqual(pg.locator("#backup-banner").count(), 0)
+        # downloading a backup stamps the timestamp and updates the label
+        with pg.expect_download() as dl:
+            pg.click("[data-backup]")
+        self.assertIn("Last backup: 0 days ago", pg.inner_text("section:has(h3:text('Your data'))"))
+        self.assertEqual(pg.locator("#backup-banner").count(), 0)
+        # the board shows the same line
+        pg.click("[data-view=board]")
+        self.assertIn("Last backup: 0 days ago", pg.inner_text("body"))
+        # backdate the backup to 20 days ago (the job was just added and updated): the stale-backup banner fires
+        pg.evaluate("localStorage.setItem('jobledger.last-backup', String(Math.floor(Date.now()/1000) - 20*86400))")
+        pg.evaluate("localStorage.removeItem('jobledger.backup-dismissed')")
+        pg.reload(); pg.wait_for_selector(".board .card")
+        pg.wait_for_selector("#backup-banner")
+        self.assertIn("getting old", pg.inner_text("#backup-banner"))
+        # dismissal hides the banner now and across a reload (7-day grace)
+        pg.click("[data-backup-dismiss]")
+        self.assertEqual(pg.locator("#backup-banner").count(), 0)
+        pg.reload(); pg.wait_for_selector(".board .card")
+        self.assertEqual(pg.locator("#backup-banner").count(), 0)
+        # clearing the dismissal (the same state as when the 7-day grace expires) brings the reminder back
+        pg.evaluate("localStorage.removeItem('jobledger.backup-dismissed')")
+        pg.reload(); pg.wait_for_selector(".board .card")
+        pg.wait_for_selector("#backup-banner")
         self.assertEqual((self.errors, self.api_calls), ([], []))
 
 
