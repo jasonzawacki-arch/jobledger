@@ -1,16 +1,21 @@
 """Google Drive sync in the phone app, against a stand-in for Google (sign-in and Drive are faked in the browser):
 not offered without a client ID or in the demo, turn on, jobs sync between devices both ways, deletes travel,
 records from two devices with the same id are renumbered on the first Combine, conflicting edits resolve
-per-record last-writer-wins (ties go to the remote copy, as mergeItems() implements), and expired access shows
-a Sync button. Skipped when Playwright or the built files are missing.
+per-record last-writer-wins (ties go to the remote copy, as mergeItems() implements), deletion marks older than
+90 days leave the file on the next successful upload and a device away that long is asked before it merges,
+and expired access shows a Sync button. Skipped when Playwright or the built files are missing.
 
 Standalone-run prerequisite: the demo check in test_not_offered_without_client_id_or_in_demo loads
 `demo/` served next to the phone app, and that folder only exists after `python preview/build_preview.py`
 (which itself needs `npm run build` first). Run `npm run build && python preview/build_preview.py` before
 running this module on its own. CI's browser job does exactly that, then runs this module with the others."""
-import json, os, re, unittest
+import json, os, re, sys, unittest
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
+
+# Running the file directly (`python tests/test_gsync.py`) puts tests/ on sys.path[0]; the
+# repo root has to be there too for `tests.test_phone` and the `jobledger` package to import.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from tests.test_phone import APP, ROOT, Static, sync_playwright
 
@@ -458,6 +463,77 @@ class GoogleDriveSync(unittest.TestCase):
         a.click("[data-view=board]")  # sync_now leaves the page on the Data view
         a.click(".card >> text=Acme"); a.click("[data-edit]")
         self.assertEqual(a.input_value("textarea[name=description]"), "remote tie text")
+        self.assertEqual(self.errors, [])
+
+    def test_expired_tombstones_are_dropped_from_the_drive_file(self):
+        # A job's deletion mark keeps its key in the file only for 90 days after the
+        # sync that delivered it; past that the next successful sync uploads the file
+        # without it, so deleting jobs no longer grows jobledger-sync.json forever.
+        PIN0, DAY = 2000000000000, 86400000
+        a = self.device(pin=PIN0)
+        self.add(a, "Acme"); self.add(a, "Zeta")
+        self.turn_on(a)
+        a.wait_for_timeout(1500)
+        a.click("[data-view=board]")
+        a.click(".card >> text=Acme"); a.click("[data-delete]"); a.click("[data-delete-yes]")
+        a.wait_for_timeout(5500)  # the deletion mark reaches Drive
+        self.assertIsNone(self.drive.items()["jobs:1"]["v"])
+        before = self.drive.items()
+        self.assertIn("jobs:1", before)
+
+        a.evaluate(f"window.__pin={PIN0 + 80 * DAY}")
+        self.sync_now(a)
+        self.assertIsNone(self.drive.items()["jobs:1"]["v"])  # 80 days: still inside its life
+
+        a.evaluate(f"window.__pin={PIN0 + 91 * DAY}")
+        self.sync_now(a)
+        after = self.drive.items()
+        self.assertNotIn("jobs:1", after)
+        self.assertIsNotNone(after["jobs:2"]["v"])
+        self.assertLess(len(after), len(before))
+        self.assertEqual(self.errors, [])
+
+    def test_stale_device_is_asked_instead_of_resurrecting_a_deleted_job(self):
+        # A device away longer than a deletion mark lives never saw the marks that aged
+        # out of the file: merging would bring the deleted job back and re-upload it, so
+        # the sync asks which copy to keep instead of merging blindly.
+        PIN1, DAY = 2000000000000, 86400000
+        a = self.device(pin=PIN1)
+        self.add(a, "Acme"); self.add(a, "Zeta")
+        self.turn_on(a)
+        a.wait_for_timeout(1500)
+        b = self.device(pin=PIN1)
+        self.turn_on(b)
+        self.assertIn("Acme", self.board(b))
+
+        # A deletes Acme; the mark outlives its 90 days and leaves the file (A syncs in
+        # between, so A itself is never the stale device here)
+        a.evaluate(f"window.__pin={PIN1 + 1000}")
+        a.click("[data-view=board]")
+        a.click(".card >> text=Acme"); a.click("[data-delete]"); a.click("[data-delete-yes]")
+        a.wait_for_timeout(5500)
+        self.assertIsNone(self.drive.items()["jobs:1"]["v"])
+        a.evaluate(f"window.__pin={PIN1 + 80 * DAY}")
+        self.sync_now(a)
+        a.evaluate(f"window.__pin={PIN1 + 92 * DAY}")
+        self.sync_now(a)
+        self.assertNotIn("jobs:1", self.drive.items())
+
+        # B has been off since PIN1: its sync asks instead of merging and pushes nothing
+        b.evaluate(f"window.__pin={PIN1 + 92 * DAY}")
+        self.sync_now(b)
+        self.assertGreater(b.locator("[data-gs-ch]").count(), 0)
+        self.assertNotIn("jobs:1", self.drive.items())
+        self.assertIn("Acme", self.board(b))  # nothing merged or applied yet
+
+        # Taking the Drive copy: the job stays deleted on the device and is not
+        # resurrected in Drive either (at most a fresh deletion mark travels up)
+        b.click("[data-gs-ch=drive]"); b.wait_for_timeout(1500)
+        board = self.board(b)
+        self.assertNotIn("Acme", board)
+        self.assertIn("Zeta", board)
+        rec = self.drive.items().get("jobs:1")
+        self.assertTrue(rec is None or rec["v"] is None, rec)
         self.assertEqual(self.errors, [])
 
     def test_expired_access_shows_sync_button(self):

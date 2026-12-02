@@ -5,6 +5,10 @@
 // folder, scope drive.appdata), merges item by item (the newer change wins), saves what changed on the device and
 // uploads the result. No server of ours is involved; the browser talks to Google directly.
 //
+// A deletion travels as a mark (v === null) so the other device learns about it. Marks leave the uploaded file
+// once they are older than TOMBSTONE_MS, and a device that has not synced for longer than that is asked what to
+// do instead of merging, so a mark that aged out of the file cannot bring a deleted record back.
+//
 // A browser app without a server gets Google access for about an hour at a time. While it lasts, changes sync on
 // their own; after that the app shows a Sync button, because asking Google again needs a tap.
 
@@ -23,6 +27,21 @@ export function mergeItems(local: Items, remote: Items): { merged: Items; toLoca
     if (!b || (pick === a && JSON.stringify(a.v) !== JSON.stringify(b.v))) toRemote = true;
   }
   return { merged, toLocal, toRemote };
+}
+
+/** How long a deletion mark keeps its place in the file: a device away longer than this is asked before it merges. */
+export const TOMBSTONE_MS = 90 * 24 * 60 * 60 * 1000;
+
+/** Leaves out deletion marks past TOMBSTONE_MS. Applied only to what an upload writes, after the read and
+ * merge that carried the marks succeeded: a deletion has then reached every device that synced since. */
+export function compactItems(items: Items, now: number): Items {
+  const cutoff = now - TOMBSTONE_MS, kept: Items = {};
+  for (const k of Object.keys(items)) {
+    const x = items[k];
+    if (x.v === null && x.t < cutoff) continue;
+    kept[k] = x;
+  }
+  return kept;
 }
 
 const SCOPE = 'https://www.googleapis.com/auth/drive.appdata openid email';
@@ -177,6 +196,10 @@ export class Sync {
   private live() {
     return !!this.tok && Date.now() < this.exp;
   }
+  /** True when this device has been away longer than a deletion mark lives: it must not merge blindly. */
+  private stale(now: number): boolean {
+    return this.state.last > 0 && now - this.state.last > TOMBSTONE_MS;
+  }
   /** Turns sync on (from a tap): Google sign-in, then the first sync. */
   async link(): Promise<void> {
     if (this.state.busy) return;
@@ -265,14 +288,19 @@ export class Sync {
     }
     this.set({ busy: false, msg: 'Sync failed: ' + ((e && e.message) || e) });
   }
+  /** Writes the file. Deletion marks older than TOMBSTONE_MS are left out here, on an upload that follows a
+   * successful read and merge, so a deletion already carried to the other devices stops counting against the
+   * file's size while the device that could still resurrect it is asked instead. */
   private async upload(items: Items) {
-    this.fileId = await this.file.write(this.fileId, { app: this.app, version: 1, at: Date.now(), items });
+    this.fileId = await this.file.write(this.fileId, { app: this.app, version: 1, at: Date.now(), items: compactItems(items, Date.now()) });
   }
   private async merge(remote: SyncFile | null) {
     const local = await this.adapter.items();
     const r = mergeItems(local, (remote && remote.items) || {});
     if (r.toLocal.length) await this.adapter.apply(r.merged, r.toLocal);
-    if (r.toRemote || !remote) await this.upload(r.merged);
+    const kept = compactItems(r.merged, Date.now());
+    const shrinks = Object.keys(kept).length < Object.keys(r.merged).length;
+    if (r.toRemote || !remote || shrinks) await this.upload(r.merged);
   }
   private async run() {
     this.set({ busy: true, msg: 'Syncing...' });
@@ -283,9 +311,17 @@ export class Sync {
         remote = await this.file.read(this.fileId);
         if (remote && remote.app !== this.app) throw new Error('The file in Drive belongs to another app.');
       }
-      if (remote && !this.state.last && this.adapter.hasData() && Object.keys(remote.items || {}).length) {
-        this.pendingRemote = remote;
-        return this.set({ busy: false, choose: true, msg: '' });
+      if (remote && Object.keys(remote.items || {}).length && this.adapter.hasData()) {
+        if (!this.state.last) {
+          this.pendingRemote = remote;
+          return this.set({ busy: false, choose: true, msg: '' });
+        }
+        if (this.stale(Date.now())) {
+          // Deletion marks this device never saw have aged out of the file; merging would bring those
+          // records back on this device and re-upload them, so the user picks which copy to keep.
+          this.pendingRemote = remote;
+          return this.set({ busy: false, choose: true, msg: 'This device has not synced in over 90 days. Choose how to combine it with your Google Drive copy.' });
+        }
       }
       await this.merge(remote);
       this.set({ busy: false, last: Date.now(), tap: false, msg: '' });
