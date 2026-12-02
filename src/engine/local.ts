@@ -3,7 +3,6 @@
 // demo preview (sample data, nothing saved). The data is kept in the same shape as a backup file, so a
 // backup moves freely between the phone and the server.
 import { match as runMatch } from './matcher';
-import { findDuplicate } from './duplicates';
 import { DEFAULT_MODEL, SYSTEM, diffParts, guard } from './rewrite';
 import { gateMessage, importGateMessage, isPro } from '../pro';
 
@@ -54,8 +53,6 @@ const STAGE_MOVE = /^Moved from (\w+) to (\w+)\.$/;
 
 class Bad extends Error { status = 400; }
 class Missing extends Error { status = 404; constructor(m = 'Not found') { super(m); } }
-/** Issue #48: the posting is already tracked. Answered as 409 with the existing job, as jobledger/api.py does. */
-class Duplicate extends Error { status = 409; constructor(public job: unknown) { super('Looks like a job you already track'); } }
 
 // ---------- dates (local wall-clock, like the server with its own time zone)
 const pad = (n: number): string => (n < 10 ? '0' : '') + n;
@@ -77,6 +74,14 @@ const when = (s: string): string => {
 };
 const compact = (d: Date): string => `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}T${pad(d.getHours())}${pad(d.getMinutes())}00`;
 const utcStamp = (d: Date): string => d.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+
+// ---------- duplicate detection (same rules as jobledger/service.py's normalize_url / normalize_words)
+/** A posting link reduced to what makes two links the same posting: case, a trailing slash and a #fragment
+ * do not matter. An empty link normalizes to "", which never matches anything. */
+const normalizeUrl = (v: string): string => v.trim().toLowerCase().split('#', 1)[0].replace(/\/+$/, '');
+/** A company or title compared the way search compares words: case does not matter, and a run of spaces
+ * counts as one space. */
+const normalizeWords = (v: string): string => v.split(/\s+/).filter(Boolean).join(' ').toLowerCase();
 
 // ---------- calendar
 function gcal(text: string, start: Date, end: Date, details: string, location?: string): string {
@@ -245,6 +250,24 @@ export class Engine {
   }
 
   // ---------- jobs
+  /** The job a new one would repeat (Issue #48): the same posting link, or the same company and title, open
+   * or closed. A hint for the add form only: addJob never refuses a duplicate, because the user may want both. */
+  findDuplicate(d: unknown) {
+    if (!d || typeof d !== 'object') throw new Bad('Expected an object');
+    const o = d as Record<string, unknown>;
+    const text = (k: string): string => {
+      const v = o[k];
+      if (v === null || v === undefined) return '';
+      if (typeof v !== 'string') throw new Bad(`${k} must be text`);
+      return v;
+    };
+    const url = normalizeUrl(text('url')), company = normalizeWords(text('company')), title = normalizeWords(text('title'));
+    const rows = [...this.d.jobs].sort((a, b) => a.id - b.id);
+    let hit = url ? rows.find((r) => normalizeUrl(r.url) === url) : undefined;
+    if (!hit && company && title) hit = rows.find((r) => normalizeWords(r.company) === company && normalizeWords(r.title) === title);
+    if (!hit) return null;
+    return { id: hit.id, company: hit.company, title: hit.title, stage_name: STAGES[hit.stage], closed_reason: hit.closed_reason };
+  }
   addJob(d: unknown) {
     // Pro gate (Req. 5): the free-tier cap applies in the Play build only.
     const mode = typeof window !== 'undefined' ? ((window as unknown as { __JL_MODE__?: string }).__JL_MODE__ || '') : '';
@@ -257,11 +280,6 @@ export class Engine {
     const stage = o.stage === undefined ? 0 : o.stage;
     if (stage !== 0 && stage !== 1) throw new Bad('A new job starts as Saved or Applied');
     const follow = this.follow(o.follow_up_on);
-    // Issue #48: same rule as jobledger/service.py. The form's Add anyway sends force: true.
-    if (o.force !== true) {
-      const dup = findDuplicate(this.d.jobs, vals);
-      if (dup) throw new Duplicate({ id: dup.id, company: dup.company, title: dup.title, stage_name: STAGES[dup.stage], closed_reason: dup.closed_reason });
-    }
     const n = this.now(), id = this.nextId(this.d.jobs);
     this.d.jobs.push({ ...vals, id, stage, max_stage: stage, closed_reason: null, follow_up_on: follow, stage_changed_at: n, created_at: n, updated_at: n });
     this.event(id, 'created', stage === 0 ? 'Saved the posting.' : 'Applied.');
@@ -534,7 +552,7 @@ export class Engine {
     const before = JSON.parse(JSON.stringify(this.d)) as Data;
     try {
       for (const { vals, follow, stage, status } of rows) {
-        const j = this.addJob({ ...vals, stage: Math.min(stage, 1), follow_up_on: follow, force: true }); // imports keep every row, as before
+        const j = this.addJob({ ...vals, stage: Math.min(stage, 1), follow_up_on: follow });
         if (stage > 1) this.move(j.id, stage);
         if (status !== 'active') this.close(j.id, status);
       }
@@ -644,7 +662,6 @@ export class Engine {
       const r = await this.route(method, path, query, body, headers);
       return r;
     } catch (e) {
-      if (e instanceof Duplicate) return { status: 409, json: { error: e.message, duplicate: e.job } };
       if (e instanceof Bad || e instanceof Missing) return { status: e.status, json: { error: e.message } };
       console.error(e);
       return { status: 500, json: { error: 'Something went wrong. Your last change may not have been saved.' } };
@@ -659,6 +676,8 @@ export class Engine {
     if (path === '/api/jobs') return method === 'POST' ? this.changed(this.addJob(body), 201) : { status: 200, json: this.listJobs(q.get('closed') === '1') };
     if (path === '/api/pulse') return { status: 200, json: this.pulse() };
     if (path === '/api/search') return { status: 200, json: { ids: this.search(q.get('q') ?? '') } };
+    // Issue #48: the pre-save hint for the add form. POST /api/jobs below never refuses a duplicate.
+    if (path === '/api/duplicate') return { status: 200, json: { duplicate: this.findDuplicate({ company: q.get('company') ?? '', title: q.get('title') ?? '', url: q.get('url') ?? '' }) } };
     if (path === '/api/resume') {
       if (method === 'PUT') {
         const t = (body as { text?: unknown } | null)?.text;

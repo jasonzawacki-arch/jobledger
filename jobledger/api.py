@@ -19,7 +19,7 @@ from starlette.routing import Route
 from . import posting
 from . import rewrite as rw
 from .db import Database
-from .service import DuplicateJob, NotFound, Tracker, ValidationError
+from .service import NotFound, Tracker, ValidationError
 
 MAX_BODY = 5_000_000
 LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -120,11 +120,15 @@ def make_app(db_path: str = ":memory:", token: Optional[str] = None, static_dir:
             d = await body(req)
             if not isinstance(d, dict):
                 raise ValidationError("Expected an object")
-            try:
-                return JSONResponse(tracker.add_job(d, force=d.get("force") is True), status_code=201)
-            except DuplicateJob as e:
-                return JSONResponse({"error": str(e), "duplicate": e.job}, status_code=409)
+            return JSONResponse(tracker.add_job(d), status_code=201)
         return JSONResponse(tracker.list_jobs(include_closed=req.query_params.get("closed") == "1"))
+
+    async def duplicate(req):
+        # Pre-save hint for the add form (Issue #48): the job this one would repeat, or null. POST /api/jobs
+        # below never refuses a duplicate, so "Add anyway" saves exactly as before.
+        q = req.query_params
+        return JSONResponse({"duplicate": tracker.find_duplicate(
+            {"company": q.get("company", ""), "title": q.get("title", ""), "url": q.get("url", "")})})
 
     async def job(req):
         i = jid(req)
@@ -295,6 +299,7 @@ def make_app(db_path: str = ":memory:", token: Optional[str] = None, static_dir:
         Route("/api/resume", api(resume), methods=["GET", "PUT"]),
         Route("/api/pulse", api(pulse)),
         Route("/api/search", api(search)),
+        Route("/api/duplicate", api(duplicate)),
         Route("/api/posting", api(posting_from_url), methods=["POST"]),
         Route("/api/jobs/{id}/interviews", api(interviews), methods=["POST"]),
         Route("/api/jobs/{id}/interviews/{sid}", api(interview), methods=["PATCH", "DELETE"]),

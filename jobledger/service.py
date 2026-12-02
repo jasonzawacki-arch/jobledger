@@ -66,34 +66,16 @@ def _date(value: str, field: str) -> dt.date:
         raise ValidationError(f"{field} must be a date like 2026-10-24") from None
 
 
-def normalize_url(url: str) -> str:
-    """A posting link however it was typed: any case, no #fragment, no trailing slashes. Same rule as src/engine/duplicates.ts."""
-    return url.strip().lower().split("#", 1)[0].rstrip("/")
+def normalize_url(value: str) -> str:
+    """A posting link reduced to what makes two links the same posting: case, trailing slashes and a
+    #fragment do not matter. An empty link normalizes to "", which never matches anything."""
+    return value.strip().lower().split("#", 1)[0].rstrip("/")
 
 
-def normalize_text(text: str) -> str:
-    """Company or title for comparison: case and runs of spaces ignored. Same rule as src/engine/duplicates.ts."""
-    return " ".join(text.split()).lower()
-
-
-def find_duplicate(existing, company: str, title: str, url: str):
-    """The first job (lowest id) that is this posting: the same normalized link, or the same company and title.
-    Open and closed jobs both count. `existing` rows need id, company, title and url keys."""
-    want_url, want_company, want_title = normalize_url(url), normalize_text(company), normalize_text(title)
-    for r in sorted(existing, key=lambda r: r["id"]):
-        if want_url and normalize_url(r["url"]) == want_url:
-            return r
-        if normalize_text(r["company"]) == want_company and normalize_text(r["title"]) == want_title:
-            return r
-    return None
-
-
-class DuplicateJob(Exception):
-    """The posting is already tracked. The API answers 409 with the existing job so the form can offer Open existing."""
-
-    def __init__(self, job: dict):
-        super().__init__("Looks like a job you already track")
-        self.job = job
+def normalize_words(value: str) -> str:
+    """A company or title compared the way search compares words: case does not matter, and a run of
+    spaces counts as one space."""
+    return " ".join(value.split()).casefold()
 
 
 class Tracker:
@@ -148,8 +130,7 @@ class Tracker:
         self.db.conn.execute("UPDATE jobs SET updated_at = ? WHERE id = ?", (self.clock(), job_id))
 
     # ---- jobs
-    def add_job(self, data: dict, force: bool = False) -> dict:
-        """force=True adds the posting even when it is already tracked (the form's Add anyway)."""
+    def add_job(self, data: dict) -> dict:
         vals = {f: _clean(f, data.get(f)) for f in EDITABLE}
         stage = data.get("stage", 0)
         if not isinstance(stage, int) or isinstance(stage, bool) or stage not in (0, 1):
@@ -158,12 +139,6 @@ class Tracker:
         now = self.clock()
         with self.db.lock:
             c = self.db.conn
-            if not force:
-                rows = c.execute("SELECT id, company, title, url, stage, closed_reason FROM jobs ORDER BY id").fetchall()
-                dup = find_duplicate(rows, vals["company"], vals["title"], vals["url"])
-                if dup is not None:
-                    raise DuplicateJob({"id": dup["id"], "company": dup["company"], "title": dup["title"],
-                                        "stage_name": STAGES[dup["stage"]], "closed_reason": dup["closed_reason"]})
             c.execute("BEGIN")
             try:
                 cur = c.execute(
@@ -187,6 +162,40 @@ class Tracker:
             raise ValidationError("follow_up_on must be a date like 2026-10-24")
         _date(v, "follow_up_on")
         return v
+
+    def find_duplicate(self, data) -> Optional[dict]:
+        """The job a new one would repeat: the same posting link (ignoring case, a trailing slash and a
+        #fragment), or the same company and title (ignoring case and extra spaces), open or closed.
+        A hint for the add form only: add_job never refuses a duplicate, because the user may want both."""
+        if not isinstance(data, dict):
+            raise ValidationError("Expected an object")
+
+        def text(key: str) -> str:
+            v = data.get(key)
+            if v is None:
+                return ""
+            if not isinstance(v, str):
+                raise ValidationError(f"{key} must be text")
+            return v
+
+        url, company, title = normalize_url(text("url")), normalize_words(text("company")), normalize_words(text("title"))
+        with self.db.lock:
+            rows = self.db.conn.execute("SELECT id, company, title, url, stage, closed_reason FROM jobs ORDER BY id").fetchall()
+        hit = None
+        if url:
+            for r in rows:
+                if normalize_url(r["url"]) == url:
+                    hit = r
+                    break
+        if hit is None and company and title:
+            for r in rows:
+                if normalize_words(r["company"]) == company and normalize_words(r["title"]) == title:
+                    hit = r
+                    break
+        if hit is None:
+            return None
+        return {"id": hit["id"], "company": hit["company"], "title": hit["title"],
+                "stage_name": STAGES[hit["stage"]], "closed_reason": hit["closed_reason"]}
 
     def get_job(self, job_id: int) -> dict:
         with self.db.lock:
@@ -639,7 +648,7 @@ class Tracker:
         if not rows:
             raise ValidationError("No jobs found in the file")
         for vals, follow, stage, status in rows:
-            j = self.add_job({**vals, "stage": min(stage, 1), "follow_up_on": follow}, force=True)  # imports keep every row, as before
+            j = self.add_job({**vals, "stage": min(stage, 1), "follow_up_on": follow})
             if stage > 1:
                 self.move(j["id"], stage)
             if status != "active":

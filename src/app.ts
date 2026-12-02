@@ -1,6 +1,6 @@
 import { api, ApiError, getAiKey, getToken, setAiKey, setToken } from './api';
 import { FREE_JOB_CAP, isPro } from './pro';
-import { CLOSED_LABEL, DuplicateJob, Job, Match, Pulse, Rewrite, SOURCES, STAGES } from './types';
+import { CLOSED_LABEL, Duplicate, Job, Match, Pulse, Rewrite, SOURCES, STAGES } from './types';
 import { checkForUpdate, snoozeVersion, ReleaseInfo } from './update';
 import { calLink, esc, userTimeZone, isoDay, plural, safeUrl, shortDate, tile, whenLocal } from './util';
 
@@ -20,13 +20,15 @@ interface State {
   needToken: boolean; error: string; loaded: boolean; moveMenu: number | null;
   rewrites: Record<string, Rewrite | 'busy'>; draft: boolean;
   query: string; hits: Set<number> | null; whereError: boolean;
-  /** Issue #48: an add the server stopped as a duplicate, with the typed fields kept for Add anyway. */
-  dupe: { job: DuplicateJob; data: Record<string, unknown> } | null;
+  /** Issue #48: the existing job the add form's values would repeat, while the warning is on screen. */
+  dup: Duplicate | null;
+  /** Issue #48: what the add form held when the warning appeared, so showing it never loses what was typed. */
+  addDraft: Record<string, unknown> | null;
 }
 const S: State = {
   view: 'board', jobs: [], sel: null, detail: null, pulse: null, match: null, resume: '', showClosed: false, form: null,
   confirmDelete: false, pendingRestore: null, needToken: false, error: '', loaded: false, moveMenu: null, rewrites: {}, draft: false,
-  query: '', hits: null, whereError: false, dupe: null,
+  query: '', hits: null, whereError: false, dup: null, addDraft: null,
 };
 /* ---------- Issue #26: in-app update prompt (GitHub Releases feed; see src/update.ts) ---------- */
 // Play-installed builds defer to Play's own updater once installer detection lands with
@@ -72,12 +74,11 @@ function toast(msg: string): void {
 const active = () => S.jobs.filter((j) => !j.closed_reason);
 const closed = () => S.jobs.filter((j) => j.closed_reason);
 
-async function guard<T>(fn: () => Promise<T>, handled: (e: unknown) => boolean = () => false): Promise<T | undefined> {
+async function guard<T>(fn: () => Promise<T>): Promise<T | undefined> {
   try {
     S.error = '';
     return await fn();
   } catch (e) {
-    if (handled(e)) { render(); return undefined; }
     if (e instanceof ApiError && e.status === 401) { S.needToken = true; render(); return undefined; }
     S.error = e instanceof Error ? e.message : String(e);
     toast(S.error);
@@ -154,19 +155,21 @@ function board(): string {
     ${S.jobs.length === 0 && S.loaded ? '<div class="empty" style="margin-bottom:12px">Nothing tracked yet. Add your first job to get started.</div>' : ''}
     <div data-results>${boardResults()}</div>`;
 }
-/** Issue #48: the job a new posting duplicates, when the server answered 409; null for any other error. */
-function duplicateOf(e: unknown): DuplicateJob | null {
-  return e instanceof ApiError && e.status === 409 ? ((e.data as { duplicate?: DuplicateJob } | undefined)?.duplicate ?? null) : null;
-}
-function dupePanel(d: DuplicateJob): string {
-  const where = d.closed_reason ? `closed (${CLOSED_LABEL[d.closed_reason] ?? d.closed_reason})` : `in ${d.stage_name}`;
-  return `<div class="banner dupe" role="alert" style="margin-bottom:12px"><p style="margin:0 0 8px"><b>Looks like a job you already track</b><br><span class="mute">${esc(d.company)} · ${esc(d.title)} is already on your board, ${esc(where)}.</span></p>
-    <div class="btns"><button class="btn pri" type="button" data-dupe-open="${d.id}">Open existing</button><button class="btn" type="button" data-dupe-add>Add anyway</button></div></div>`;
+/** A form field's value: the job's own value when editing, otherwise what the add form held before the
+    duplicate warning (Issue #48), so re-rendering the form never loses what was typed. */
+function formValue(j: Job | null, k: string): string {
+  if (j) return esc(((j as unknown as Record<string, unknown>)[k] as string) ?? '');
+  const v = S.addDraft?.[k];
+  return esc(v === undefined || v === null ? '' : String(v));
 }
 function jobForm(j: Job | null): string {
-  const v = (k: keyof Job) => esc(j ? (j[k] as string) ?? '' : String(S.dupe?.data[k] ?? ''));
+  const v = (k: keyof Job) => formValue(j, k);
+  // Issue #48: a save that matches an existing job never goes through on its own. The form then shows
+  // 'Looks like a job you already track' with Open existing / Add anyway in place of the Add button.
+  // The API never refuses a duplicate, so Add anyway saves exactly as it always did.
+  const dup = j ? null : S.dup;
+  const stage = Number(S.addDraft?.stage ?? 0);
   return `<form class="panel" data-form="${j ? 'edit' : 'add'}" style="margin-bottom:14px"><h3>${j ? 'Edit job' : 'Add a job'}</h3>
-    ${!j && S.dupe ? dupePanel(S.dupe.job) : ''}
     <div class="grid2">
       <label class="f">Company<input name="company" required maxlength="120" value="${v('company')}"></label>
       <label class="f">Title<input name="title" required maxlength="160" value="${v('title')}"></label>
@@ -175,12 +178,15 @@ function jobForm(j: Job | null): string {
       <label class="f">Posting link<span class="inline"><input name="url" type="url" maxlength="500" placeholder="https://" value="${v('url')}">${MODE === 'server' ? '<button class="btn" type="button" data-fill-link>Fill from link</button>' : ''}</span></label>
       <label class="f">Posted on<input name="posted_on" type="date" value="${v('posted_on')}"></label>
       <label class="f">Where you found it<input name="source" maxlength="80" list="sources" placeholder="LinkedIn, referral…" value="${v('source')}"><datalist id="sources">${SOURCES.map((x) => `<option value="${esc(x)}">`).join('')}</datalist></label>
-      ${j ? '' : `<label class="f">Starting stage<select name="stage">${STAGES.slice(0, 2).map((n, i) => `<option value="${i}">${n}</option>`).join('')}</select></label>`}
+      ${j ? '' : `<label class="f">Starting stage<select name="stage">${STAGES.slice(0, 2).map((n, i) => `<option value="${i}"${stage === i ? ' selected' : ''}>${n}</option>`).join('')}</select></label>`}
     </div>
     <label class="f">Posting text or notes about the role<textarea name="description" maxlength="60000">${v('description')}</textarea></label>
     ${MODE === 'server' ? '' : `<div class="btns" style="margin-top:-6px"><button class="btn" type="button" data-paste-posting>Paste from clipboard</button></div><p class="hint" style="margin:0 0 10px">On the phone app, paste the posting text — matching runs on it.</p>`}
     ${S.error ? `<p class="err" role="alert">${esc(S.error)}</p>` : ''}
-    <div class="btns"><button class="btn pri" type="submit">${j ? 'Save changes' : 'Add job'}</button><button class="btn" type="button" data-cancel-form>Cancel</button></div></form>`;
+    ${dup ? `<div class="confirm" role="alert"><span>Looks like a job you already track: <b>${esc(dup.company)}</b>, ${esc(dup.title)} (${esc(dup.stage_name)}${dup.closed_reason ? ', ' + esc(CLOSED_LABEL[dup.closed_reason]) : ''}).</span></div>` : ''}
+    <div class="btns">${dup
+      ? `<button class="btn" type="button" data-dup-open="${dup.id}">Open existing</button><button class="btn danger" type="button" data-dup-anyway>Add anyway</button>`
+      : `<button class="btn pri" type="submit">${j ? 'Save changes' : 'Add job'}</button>`}<button class="btn" type="button" data-cancel-form>Cancel</button></div></form>`;
 }
 function contactsPanel(j: Job): string {
   const list = (j.contacts ?? []).map((c) => `<div class="fu"><span><b>${esc(c.name)}</b>${c.role ? ` <span class="mute">· ${esc(c.role)}</span>` : ''}<br><small class="mute">${c.email ? `<a class="job-link" href="mailto:${esc(c.email)}">${esc(c.email)}</a>` : 'no email'} · ${c.last_contacted_on ? 'last contact ' + esc(isoDay(c.last_contacted_on)) : 'not contacted yet'}</small></span>
@@ -434,7 +440,7 @@ function applyTheme(t: string): void {
   else document.documentElement.removeAttribute('data-theme');
 }
 async function open(id: number): Promise<void> {
-  S.sel = id; S.confirmDelete = false; S.form = null; S.view = 'job'; S.rewrites = {}; S.draft = false; S.moveMenu = null;
+  S.sel = id; S.confirmDelete = false; S.form = null; S.dup = null; S.addDraft = null; S.view = 'job'; S.rewrites = {}; S.draft = false; S.moveMenu = null;
   const j = await guard(() => api.job(id));
   if (j) { setDetail(j); S.match = (await guard(() => api.match(id))) ?? null; }
   render();
@@ -460,11 +466,30 @@ function formData(f: HTMLFormElement): Record<string, unknown> {
   new FormData(f).forEach((v, k) => { o[k] = k === 'stage' ? Number(v) : String(v); });
   return o;
 }
+/* Issue #48: save the add form's values. Kept separate from the submit handler so the duplicate
+   warning and "Add anyway" both go through exactly the same save. */
+async function submitAdd(values: Record<string, unknown>): Promise<void> {
+  const j = await guard(() => api.add(values));
+  if (j) { S.form = null; S.dup = null; S.addDraft = null; toast('Job added.'); await open(j.id); await guard(refresh); render(); } else render();
+}
+
+const CLICKABLE = '[data-view],[data-open],[data-go],[data-add],[data-cancel-form],[data-toggle-closed],[data-stage],[data-close],[data-reopen],[data-edit],[data-delete],[data-delete-yes],[data-delete-no],[data-fu-clear],[data-export-csv],[data-backup],[data-restore-yes],[data-restore-no],[data-signout],[data-contacted],[data-del-contact],[data-del-prep],[data-prep-defaults],[data-draft],[data-draft-close],[data-copy-draft],[data-suggest],[data-copy-suggestion],[data-key-remove],[data-search-clear],[data-ics],[data-ics-all],[data-fill-link],[data-paste-posting],[data-del-interview],[data-use-phone],[data-gs-on],[data-gs-now],[data-gs-off],[data-gs-ch],[data-move],[data-move-to],[data-jump],[data-update-dismiss],[data-dup-open],[data-dup-anyway]';
 
 document.addEventListener('click', async (ev) => {
-  const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-view],[data-open],[data-go],[data-add],[data-cancel-form],[data-toggle-closed],[data-stage],[data-close],[data-reopen],[data-edit],[data-delete],[data-delete-yes],[data-delete-no],[data-fu-clear],[data-export-csv],[data-backup],[data-restore-yes],[data-restore-no],[data-signout],[data-contacted],[data-del-contact],[data-del-prep],[data-prep-defaults],[data-draft],[data-draft-close],[data-copy-draft],[data-suggest],[data-copy-suggestion],[data-key-remove],[data-search-clear],[data-ics],[data-ics-all],[data-fill-link],[data-paste-posting],[data-del-interview],[data-use-phone],[data-gs-on],[data-gs-now],[data-gs-off],[data-gs-ch],[data-move],[data-move-to],[data-jump],[data-update-dismiss],[data-dupe-open],[data-dupe-add]');
+  const t = (ev.target as HTMLElement).closest<HTMLElement>(CLICKABLE);
   if (!t) return;
   const d = t.dataset;
+  if (d.dupOpen) { // Issue #48: open the job already tracked; the pending add is dropped
+    const id = Number(d.dupOpen);
+    S.dup = null; S.addDraft = null; S.error = '';
+    await open(id);
+    return;
+  }
+  if (d.dupAnyway !== undefined) { // Issue #48: keep the add — the API accepts duplicates on purpose
+    const f = document.querySelector('form[data-form=add]') as HTMLFormElement | null;
+    if (f) await submitAdd(formData(f));
+    return;
+  }
   if (d.updateDismiss !== undefined) { // Issue #26: snooze this version; a newer one re-prompts
     if (pendingUpdate) snoozeVersion(pendingUpdate.version);
     pendingUpdate = null; renderUpdateBanner(); return;
@@ -491,20 +516,13 @@ document.addEventListener('click', async (ev) => {
   if (d.gsOff !== undefined) { gsync()?.off(); return; }
   if (d.gsCh) { void gsync()?.choose(d.gsCh); return; }
   if (d.view) {
-    S.view = d.view as View; S.form = null; S.error = ''; S.whereError = false;
+    S.view = d.view as View; S.form = null; S.dup = null; S.addDraft = null; S.error = ''; S.whereError = false;
     if (S.view === 'job' && !S.detail && S.jobs.length) { await open((active()[0] ?? S.jobs[0]).id); return; }
     if (S.view === 'pulse') await guard(refresh);
   } else if (d.open) { await open(Number(d.open)); return; }
-  else if (d.go) { S.view = d.go as View; S.form = null; }
-  else if (d.add !== undefined) { S.form = S.form === 'add' ? null : 'add'; S.error = ''; S.dupe = null; }
-  else if (d.cancelForm !== undefined) { S.form = null; S.error = ''; S.dupe = null; }
-  else if (d.dupeOpen !== undefined) { S.dupe = null; await open(Number(d.dupeOpen)); return; }
-  else if (d.dupeAdd !== undefined && S.dupe) {
-    const data = S.dupe.data;
-    const j = await guard(() => api.add({ ...data, force: true }));
-    if (j) { S.dupe = null; S.form = null; toast('Job added.'); await open(j.id); await guard(refresh); render(); } else render();
-    return;
-  }
+  else if (d.go) { S.view = d.go as View; S.form = null; S.dup = null; S.addDraft = null; }
+  else if (d.add !== undefined) { S.form = S.form === 'add' ? null : 'add'; S.error = ''; S.dup = null; S.addDraft = null; }
+  else if (d.cancelForm !== undefined) { S.form = null; S.error = ''; S.dup = null; S.addDraft = null; }
   else if (d.toggleClosed !== undefined) S.showClosed = !S.showClosed;
   else if (d.searchClear !== undefined) { S.query = ''; S.hits = null; render(); document.querySelector<HTMLInputElement>('[data-search]')?.focus(); return; }
   else if (d.stage !== undefined && S.sel !== null) { await moveTo(S.sel, Number(d.stage)); return; }
@@ -631,13 +649,15 @@ document.addEventListener('submit', async (ev) => {
     return;
   }
   if (f.dataset.form === 'add') {
-    const data = formData(f);
-    const j = await guard(() => api.add(data), (e) => {
-      const dup = duplicateOf(e);
-      if (dup) S.dupe = { job: dup, data };
-      return dup !== null;
-    });
-    if (j) { S.form = null; S.dupe = null; toast('Job added.'); await open(j.id); await guard(refresh); render(); } else render();
+    // Issue #48: check for a job already tracked before saving. The check never writes; when it finds
+    // one the form keeps its values and swaps the Add button for Open existing / Add anyway.
+    const values = formData(f);
+    const r = await guard(() => api.duplicate({
+      company: String(values.company ?? ''), title: String(values.title ?? ''), url: String(values.url ?? ''),
+    }));
+    if (!r) return; // guard already showed why the check failed
+    if (r.duplicate) { S.addDraft = values; S.dup = r.duplicate; S.error = ''; render(); return; }
+    await submitAdd(values);
   } else if (f.dataset.form === 'edit' && S.sel !== null) {
     const j = await guard(() => api.update(S.sel!, formData(f)));
     if (j) { setDetail(j); S.form = null; toast('Saved.'); await reload(); } else render();

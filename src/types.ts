@@ -6,14 +6,14 @@ export interface Job {
   interviews?: Interview[];
   events?: JobEvent[]; contacts?: Contact[]; prep?: PrepItem[];
 }
-/** Issue #48: the job a new posting duplicates, as the server reports it with a 409. */
-export interface DuplicateJob { id: number; company: string; title: string; stage_name: string; closed_reason: string | null }
 export interface Interview { id: number; starts_at: string; minutes: number; label: string; place: string; past: boolean; calendar_link: string }
 export interface Upcoming { id: number; job_id: number; starts_at: string; minutes: number; label: string; place: string; company: string; title: string; calendar_link: string }
 export interface Contact { id: number; name: string; role: string; email: string; last_contacted_on: string }
 export interface PrepItem { id: number; text: string; done: boolean }
 export interface Rewrite { source: string; ok: boolean; reason: string; suggestion?: string; parts?: [string, boolean][]; unchanged?: boolean }
 export interface JobEvent { id: number; at: number; kind: string; text: string }
+/** An existing job that a new one would repeat: the same posting link, or the same company and title (Issue #48). */
+export interface Duplicate { id: number; company: string; title: string; stage_name: string; closed_reason: string | null }
 export interface DueItem { id: number; company: string; title: string; stage_name: string; days_in_stage: number; idle_days: number; follow_up_on: string | null }
 export interface Pulse {
   active: number; total: number; reached: number[]; closed: Record<string, number>; reached_screen_pct: number | null;

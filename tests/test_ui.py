@@ -1,6 +1,8 @@
 """Browser tests: drive the real UI against a real server. Skipped when Playwright or the built UI is missing."""
-import os, tempfile, unittest
+import os, sys, tempfile, unittest
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # run as `python3 tests/test_ui.py`
 
 DIST = Path(__file__).resolve().parent.parent / "dist" / "index.html"
 SHOTS = os.environ.get("JL_SHOTS")
@@ -283,33 +285,6 @@ class UI(unittest.TestCase):
         pg.wait_for_selector("[data-col='3'] .card")
         self.assertEqual(pg.locator("[data-col='3'] .card").count(), 1)
 
-    def test_duplicate_posting_asks_before_adding(self):
-        # Issue #48: a second add of the same company and title stops with a question; the typed fields stay in the form
-        pg = self.page()
-        self.add(pg, "Acme Corp", "Data Analyst")
-        pg.click("[data-add]")
-        pg.fill("input[name=company]", "acme corp"); pg.fill("input[name=title]", "Data Analyst")
-        pg.click("form[data-form=add] button[type=submit]")
-        pg.wait_for_selector(".dupe")
-        self.assertIn("Looks like a job you already track", pg.inner_text(".dupe"))
-        self.assertEqual(pg.input_value("input[name=company]"), "acme corp")
-        pg.click("[data-dupe-open]")  # Open existing goes to the job already tracked
-        pg.wait_for_selector(".hero h2")
-        pg.click("[data-go=board]")
-        self.assertEqual(pg.locator(".card").count(), 1)
-
-    def test_add_anyway_adds_the_duplicate(self):
-        pg = self.page()
-        self.add(pg, "Acme Corp", "Data Analyst")
-        pg.click("[data-add]")
-        pg.fill("input[name=company]", "Acme Corp"); pg.fill("input[name=title]", "Data Analyst")
-        pg.click("form[data-form=add] button[type=submit]")
-        pg.wait_for_selector(".dupe")
-        pg.click("[data-dupe-add]")
-        pg.wait_for_selector(".hero h2")
-        pg.click("[data-go=board]")
-        self.assertEqual(pg.locator(".card").count(), 2)
-
     def test_validation_error_shown(self):
         pg = self.page()
         pg.click("[data-add]")
@@ -319,6 +294,58 @@ class UI(unittest.TestCase):
         pg.click("form[data-form=add] button[type=submit]")
         pg.wait_for_selector(".err")
         self.assertIn("http", pg.inner_text(".err"))
+
+    def test_duplicate_add_form_warns_and_lets_anyway(self):
+        # Issue #48: adding the same posting twice is warned about, not silently allowed.
+        pg = self.page()
+        self.add(pg, "Acme Corp", "Data Analyst")
+        # Same company and title, differently cased and spaced: warn instead of saving.
+        pg.click("[data-add]")
+        pg.fill("input[name=company]", "acme corp"); pg.fill("input[name=title]", "DATA   analyst")
+        pg.click("form[data-form=add] button[type=submit]")
+        pg.wait_for_selector("form[data-form=add] .confirm")
+        self.assertIn("Looks like a job you already track", pg.inner_text("form[data-form=add] .confirm"))
+        self.assertEqual(pg.locator("form[data-form=add] button[type=submit]").count(), 0)
+        self.assertEqual(pg.locator(".board .card").count(), 1)  # nothing has been saved
+        self.assertEqual(pg.input_value("input[name=company]"), "acme corp")  # what was typed survives
+        self.assertEqual(pg.input_value("input[name=title]"), "DATA   analyst")
+        # Open existing drops the pending add and shows the job already tracked.
+        pg.click("[data-dup-open]")
+        pg.wait_for_selector(".hero h2")
+        self.assertEqual(pg.inner_text(".hero h2"), "Data Analyst")
+        pg.click("[data-go=board]")
+        self.assertEqual(pg.locator(".board .card").count(), 1)
+        self.assertFalse(pg.locator("form[data-form=add]").is_visible())
+        # A different title is not a duplicate: it saves with no warning at all.
+        pg.click("[data-add]")
+        pg.fill("input[name=company]", "Acme Corp"); pg.fill("input[name=title]", "Product Manager")
+        pg.click("form[data-form=add] button[type=submit]")
+        pg.wait_for_selector(".hero h2")
+        self.assertEqual(pg.inner_text(".hero h2"), "Product Manager")
+        pg.click("[data-go=board]")
+        self.assertEqual(pg.locator(".board .card").count(), 2)
+        # A job with a posting link, then the same link in another case with a trailing slash and a #fragment.
+        pg.click("[data-add]")
+        pg.fill("input[name=company]", "Initech"); pg.fill("input[name=title]", "Engineer")
+        pg.fill("input[name=url]", "https://jobs.example/42/")
+        pg.click("form[data-form=add] button[type=submit]")
+        pg.wait_for_selector(".hero h2")
+        pg.click("[data-go=board]")
+        self.assertEqual(pg.locator(".board .card").count(), 3)
+        pg.click("[data-add]")
+        pg.fill("input[name=company]", "Other Co"); pg.fill("input[name=title]", "Different Role")
+        pg.fill("input[name=url]", "https://JOBS.example/42#apply")
+        pg.click("form[data-form=add] button[type=submit]")
+        pg.wait_for_selector("form[data-form=add] .confirm")
+        self.assertIn("Looks like a job you already track", pg.inner_text("form[data-form=add] .confirm"))
+        self.assertIn("Initech", pg.inner_text("form[data-form=add] .confirm"))
+        # Add anyway keeps it: the API never refuses a duplicate.
+        pg.click("[data-dup-anyway]")
+        pg.wait_for_selector(".hero h2")
+        self.assertEqual(pg.inner_text(".hero h2"), "Different Role")
+        pg.click("[data-go=board]")
+        self.assertEqual(pg.locator(".board .card").count(), 4)
+        self.assertEqual(self.errors, [])
 
     def test_markup_in_text_is_escaped(self):
         pg = self.page()
