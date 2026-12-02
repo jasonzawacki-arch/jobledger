@@ -165,6 +165,11 @@ export class Engine {
     if (typeof v !== 'string' || !isDate(v)) throw new Bad('follow_up_on must be a date like 2026-10-24');
     return v;
   }
+  /** The one rule for a stage value, so every caller rejects the same things with the same message. */
+  private static stage(stage: unknown): number {
+    if (typeof stage !== 'number' || !Number.isInteger(stage) || stage < 0 || stage > 4) throw new Bad('stage must be a number from 0 to 4');
+    return stage;
+  }
 
   // ---------- views (same fields as Tracker._view and get_job)
   private nextInterview(jobId: number): string | null {
@@ -260,26 +265,30 @@ export class Engine {
     return this.getJob(id);
   }
   move(id: number, stage: unknown) {
-    if (typeof stage !== 'number' || !Number.isInteger(stage) || stage < 0 || stage > 4) throw new Bad('stage must be a number from 0 to 4');
+    const s = Engine.stage(stage);
     const r = this.row(id);
-    if (r.stage === stage && r.closed_reason === null) return this.getJob(id);
+    if (r.stage === s && r.closed_reason === null) return this.getJob(id);
     const wasClosed = r.closed_reason !== null, from = r.stage;
-    r.stage = stage; r.max_stage = Math.max(r.max_stage, stage); r.closed_reason = null; r.stage_changed_at = r.updated_at = this.now();
-    this.event(id, wasClosed ? 'reopened' : 'stage', wasClosed ? `Reopened at ${STAGES[stage]}.` : `Moved from ${STAGES[from]} to ${STAGES[stage]}.`);
+    r.stage = s; r.max_stage = Math.max(r.max_stage, s); r.closed_reason = null; r.stage_changed_at = r.updated_at = this.now();
+    this.event(id, wasClosed ? 'reopened' : 'stage', wasClosed ? `Reopened at ${STAGES[s]}.` : `Moved from ${STAGES[from]} to ${STAGES[s]}.`);
     return this.getJob(id);
   }
   updateJob(id: number, p: unknown) {
     if (!p || typeof p !== 'object') throw new Bad('Expected an object');
     const o = p as Record<string, unknown>, r = this.row(id);
+    // Every value is checked before the row is touched, so a PATCH with a good company and a bad
+    // stage is refused whole: the job is left exactly as it was, never half-updated. The Python
+    // service (Tracker.update_job) works the same way.
     const next: Partial<Record<Editable, string>> = {};
     let changed = false;
     for (const f of EDITABLE) if (f in o) { next[f] = this.clean(f, o[f]); changed = true; }
     let fu: string | null = null;
     if ('follow_up_on' in o) { fu = this.follow(o.follow_up_on); changed = true; }
+    const stage = 'stage' in o ? Engine.stage(o.stage) : null;
     Object.assign(r, next);
     if ('follow_up_on' in o) r.follow_up_on = fu;
     if (changed) { this.touch(r); if ('follow_up_on' in o) this.event(id, 'follow_up', fu ? `Follow-up set for ${fu}.` : 'Follow-up date cleared.'); }
-    if ('stage' in o) this.move(id, o.stage);
+    if (stage !== null) this.move(id, stage);
     return this.getJob(id);
   }
   close(id: number, reason: unknown) {

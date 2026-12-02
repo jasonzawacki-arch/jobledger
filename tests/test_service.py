@@ -1,3 +1,8 @@
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
 import csv, datetime as dt, io, json, unittest, zoneinfo
 from jobledger.db import Database
 from jobledger.service import DAY, NotFound, Tracker, ValidationError
@@ -41,6 +46,26 @@ class Rules(unittest.TestCase):
         self.assertEqual([e["kind"] for e in got["events"]], ["stage", "stage", "created"])
         with self.assertRaises(ValidationError): t.move(j["id"], 5)
         with self.assertRaises(ValidationError): t.move(j["id"], True)
+
+    def test_rejected_patch_changes_nothing(self):
+        # Reproduces item #37: PATCH {company: 'B', stage: 9} answered 400 but had already saved company.
+        t, c = make()
+        j = t.add_job({"company": "A", "title": "Analyst", "stage": 1})
+        before = t.get_job(j["id"])
+        for bad in ({"company": "B", "stage": 9}, {"company": "B", "stage": True}, {"company": "B", "stage": None},
+                    {"title": "Changed", "follow_up_on": "tomorrow"}, {"company": "B", "stage": 2, "url": "javascript:x"}):
+            with self.assertRaises(ValidationError, msg=bad): t.update_job(j["id"], bad)
+        after = t.get_job(j["id"])
+        self.assertEqual((after["company"], after["title"], after["stage"]), ("A", "Analyst", 1))
+        self.assertEqual(after["stage"], before["stage"])
+        self.assertEqual(after["updated_at"], before["updated_at"])  # not even a timestamp write
+        self.assertEqual([(e["id"], e["kind"], e["text"]) for e in after["events"]],
+                         [(e["id"], e["kind"], e["text"]) for e in before["events"]])  # no stage/follow-up event
+        # a patch that is entirely valid still applies, fields and stage together
+        c.advance(1)
+        got = t.update_job(j["id"], {"company": "B", "stage": 2})
+        self.assertEqual((got["company"], got["stage"]), ("B", 2))
+        self.assertEqual([e["text"] for e in got["events"]][:2], ["Moved from Applied to Screen.", "Applied."])
 
     def test_close_and_reopen(self):
         t, _ = make()
