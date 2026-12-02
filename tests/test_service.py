@@ -1,4 +1,8 @@
+import os, sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
 import csv, datetime as dt, io, json, unittest, zoneinfo
+from jobledger import reminders
 from jobledger.db import Database
 from jobledger.service import DAY, NotFound, Tracker, ValidationError
 
@@ -232,6 +236,54 @@ class Reminders(unittest.TestCase):
         self.assertEqual(q["dates"], ["20270125T090000/20270125T091500"])
         self.assertEqual(q["text"], ["Follow up: Analyst at Acme"])
         self.assertIsNone(t.get_job(t.add_job({"company": "S", "title": "x"})["id"])["calendar_link"])
+
+
+class ControlCharacters(unittest.TestCase):
+    """A stored CR (or other C0 control) must not break out of the .ics line it is written into, and
+    single-line fields may not carry control characters through an import or a PATCH."""
+
+    def test_esc_converts_lone_cr_crlf_and_lf_to_one_escaped_newline(self):
+        self.assertEqual(reminders._esc("a\rb"), "a\\nb")
+        self.assertEqual(reminders._esc("a\r\nb"), "a\\nb")
+        self.assertEqual(reminders._esc("a\nb"), "a\\nb")
+
+    def test_title_with_lone_cr_produces_exactly_one_summary_line_per_event(self):
+        t, _ = make()
+        j = t.add_job({"company": "Acme", "title": "Analyst\rBEGIN:VEVENT", "stage": 1})
+        self.assertEqual(t.get_job(j["id"])["title"], "AnalystBEGIN:VEVENT")  # stored clean
+        # A value stored before the fix is still escaped on the way out.
+        raw = dict(t.get_job(j["id"]), title="Analyst\rBEGIN:VEVENT")
+        cal = t.calendar().replace("\r\n ", "").split("\r\n")
+        self.assertEqual(sum(1 for ln in cal if ln.startswith("SUMMARY:")), 1)
+        self.assertIn("SUMMARY:Follow up: AnalystBEGIN:VEVENT at Acme", cal)
+        text = reminders.ics([raw], T0)
+        lines = text.replace("\r\n ", "").split("\r\n")
+        self.assertEqual(sum(1 for ln in lines if ln.startswith("SUMMARY:")), 1)
+        self.assertEqual(sum(1 for ln in lines if ln == "BEGIN:VEVENT"), 1)
+        self.assertIn("SUMMARY:Follow up: Analyst\\nBEGIN:VEVENT at Acme", lines)
+        self.assertNotIn("\rBEGIN", text)
+
+    def test_control_characters_are_stripped_from_single_line_fields(self):
+        t, _ = make()
+        j = t.add_job({"company": "A\x00cme\tCorp", "title": "Ana\x0blyst", "location": "Bos\rton", "stage": 1})
+        got = t.get_job(j["id"])
+        self.assertEqual((got["company"], got["title"], got["location"]), ("AcmeCorp", "Analyst", "Boston"))
+        got = t.update_job(j["id"], {"title": "New\rTitle"})
+        self.assertEqual(got["title"], "NewTitle")
+        got = t.add_contact(j["id"], {"name": "Dana\rLee", "role": "Recruit\ter"})
+        self.assertEqual((got["contacts"][0]["name"], got["contacts"][0]["role"]), ("DanaLee", "Recruiter"))
+        got = t.add_interview(j["id"], {"starts_at": "2027-01-18T14:30", "label": "Panel\rTwo", "place": "Room\x001"})
+        self.assertEqual((got["interviews"][0]["label"], got["interviews"][0]["place"]), ("PanelTwo", "Room1"))
+
+    def test_newline_survives_in_the_description(self):
+        t, _ = make()
+        j = t.add_job({"company": "A", "title": "x", "description": "Requirements:\r\n- Python\n- SQL"})
+        self.assertEqual(t.get_job(j["id"])["description"], "Requirements:\n- Python\n- SQL")
+
+    def test_import_stores_clean_values(self):
+        t, _ = make()
+        t.import_csv("company,title\n\"Acme\tCorp\",\"Ana\x0blyst\"\n")
+        self.assertEqual(t.list_jobs()[0]["company"], "AcmeCorp")
 
 
 class Interviews(unittest.TestCase):

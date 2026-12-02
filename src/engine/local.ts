@@ -50,6 +50,10 @@ export const DEFAULT_PREP = [
   'Plan how you will say you are returning to work after a break',
 ];
 const STAGE_MOVE = /^Moved from (\w+) to (\w+)\.$/;
+// C0 control characters other than newline: stripped from every single-line field, so a stray CR, tab or
+// NUL cannot smuggle a line break into a stored value or a generated .ics line.
+const CONTROL = /[\x00-\x09\x0b-\x1f]/g;
+const stripControls = (s: string): string => s.replace(CONTROL, '');
 
 class Bad extends Error { status = 400; }
 class Missing extends Error { status = 404; constructor(m = 'Not found') { super(m); } }
@@ -81,7 +85,11 @@ function gcal(text: string, start: Date, end: Date, details: string, location?: 
   if (location) q.set('location', location);
   return 'https://calendar.google.com/calendar/render?' + q.toString();
 }
-function icsEsc(s: string): string { return s.replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r\n/g, '\n').replace(/\n/g, '\\n'); }
+/** RFC 5545 text escaping. A lone \r is folded into the same \n as CRLF and LF, so a stored value like
+ * 'A\rBEGIN:VEVENT' cannot break the line it is written into (e.g. a second SUMMARY). */
+function icsEsc(s: string): string {
+  return s.replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/\n/g, '\\n');
+}
 function fold(line: string): string {
   const enc = new TextEncoder(), out: string[] = [];
   let cur = '', size = 0;
@@ -153,7 +161,7 @@ export class Engine {
   private clean(f: Editable, v: unknown): string {
     if (v === null || v === undefined) v = '';
     if (typeof v !== 'string') throw new Bad(`${f} must be text`);
-    const s = v.trim();
+    const s = stripControls(v.trim());
     if (s.length > LIMITS[f]) throw new Bad(`${f} is too long (limit ${LIMITS[f]} characters)`);
     if ((f === 'company' || f === 'title') && !s) throw new Bad(`${f} is required`);
     if (f === 'url' && s && !/^https?:\/\//i.test(s)) throw new Bad('url must start with http:// or https://');
@@ -312,7 +320,7 @@ export class Engine {
       if (!(k in o)) { if (k === 'name' && !partial) throw new Bad('A contact needs a name'); continue; }
       let v = o[k] ?? '';
       if (typeof v !== 'string') throw new Bad(`${k} must be text`);
-      v = v.trim();
+      v = stripControls(v.trim());
       if ((v as string).length > limit) throw new Bad(`${k} is too long (limit ${limit} characters)`);
       if (k === 'name' && !v) throw new Bad('A contact needs a name');
       if (k === 'email' && v && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v as string)) throw new Bad('That email address does not look right');
@@ -349,8 +357,9 @@ export class Engine {
       if (!(k in o)) continue;
       const v = o[k] ?? '';
       if (typeof v !== 'string') throw new Bad(`${k} must be text`);
-      if (v.trim().length > limit) throw new Bad(`${k} is too long (limit ${limit} characters)`);
-      out[k] = v.trim();
+      const s = stripControls(v.trim());
+      if (s.length > limit) throw new Bad(`${k} is too long (limit ${limit} characters)`);
+      out[k] = s;
     }
     return out;
   }

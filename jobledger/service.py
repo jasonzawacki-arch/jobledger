@@ -32,6 +32,13 @@ FIELD_LIMITS = {"company": 120, "title": 160, "location": 120, "pay": 80, "url":
 EDITABLE = ("company", "title", "location", "pay", "url", "posted_on", "description", "source")
 SOURCES = ("LinkedIn", "Indeed", "Company site", "Referral", "Recruiter", "Job board", "Other")  # suggestions; any text is allowed
 STAGE_MOVE = re.compile(r"^Moved from (\w+) to (\w+)\.$")
+CONTROL_CHARS = re.compile(r"[\x00-\x09\x0b-\x1f]")  # C0 controls other than newline (\x0a)
+
+
+def _strip_controls(value: str) -> str:
+    """Remove C0 control characters, keeping newlines. A stray CR, tab or NUL cannot smuggle a line break
+    into a single-line field or into a generated .ics line; description keeps its line breaks."""
+    return CONTROL_CHARS.sub("", value)
 
 
 class ValidationError(ValueError):
@@ -47,7 +54,7 @@ def _clean(field: str, value) -> str:
         value = ""
     if not isinstance(value, str):
         raise ValidationError(f"{field} must be text")
-    value = value.strip()
+    value = _strip_controls(value.strip())
     if len(value) > FIELD_LIMITS[field]:
         raise ValidationError(f"{field} is too long (limit {FIELD_LIMITS[field]} characters)")
     if field in ("company", "title") and not value:
@@ -224,9 +231,10 @@ class Tracker:
                 v = d[k] if d[k] is not None else ""
                 if not isinstance(v, str):
                     raise ValidationError(f"{k} must be text")
-                if len(v.strip()) > limit:
+                v = _strip_controls(v.strip())
+                if len(v) > limit:
                     raise ValidationError(f"{k} is too long (limit {limit} characters)")
-                out[k] = v.strip()
+                out[k] = v
         return out
 
     def _interview_view(self, r: dict, job: dict) -> dict:
@@ -491,7 +499,7 @@ class Tracker:
             v = d[k] if d[k] is not None else ""
             if not isinstance(v, str):
                 raise ValidationError(f"{k} must be text")
-            v = v.strip()
+            v = _strip_controls(v.strip())
             if len(v) > limit:
                 raise ValidationError(f"{k} is too long (limit {limit} characters)")
             if k == "name" and not v:
