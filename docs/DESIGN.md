@@ -13,7 +13,7 @@ Status: DRAFT for Jason's review. Codifies the interface that exists (liquid-gla
 - **Type.** Display face `Avenir Next` / `Segoe UI Variable Display` / system sans for headings (negative letter-spacing, balanced wrap); body system sans 15px; `--mono` (`JetBrains Mono` or system mono) 11.5px uppercase for eyebrow labels.
 - **Shape.** Panels and columns 14 px radius, tabs and inputs 9 to 12 px, logo tile 9 px. Max content width 1200 px. Board is five columns of at least 220 px with horizontal scroll.
 - **Focus.** `:focus-visible` 2 px accent outline with 2 px offset on buttons, links, inputs.
-- **Haptics.** Normative vocabulary in `docs/SPEC.md` (confirm-type on primary confirms, light ticks on steppers, none on passive reading). Per that addendum, no haptic calls exist yet; binding is owed.
+- **Haptics.** Normative vocabulary in `docs/SPEC.md` (confirm-type feedback is the canonical `confirm`, light ticks are the canonical `tick`, none on passive reading; `toggle` and `warn` per the portfolio vocabulary, Decision log 2026-12-02; no haptic on ordinary taps). Per that addendum, no haptic calls exist yet; binding is owed.
 
 ## 2. UX quality bar
 
@@ -89,6 +89,25 @@ No JobLedger-specific wow or visual-style document was found anywhere; the visua
 5. Does every control have a `:focus-visible` outline, a label and a correct ARIA role or state?
 6. Is a stage, due or error state conveyed by more than colour (name, icon, position or text)?
 7. Does it have designed empty, error and no-results states with a next action?
-8. If it adds a confirm or stepper, does it follow the haptics addendum surface lists, with no haptic on passive surfaces?
+8. If it adds a confirm or stepper, does it follow the haptics addendum surface lists using only canonical `confirm`, `tick`, `toggle`, `warn`, with no haptic on ordinary taps or passive surfaces?
 9. Does the copy avoid inflated matching claims and "AI-powered" language?
 10. Does the PR show phone-width and desktop screenshots (light and dark), or name what was not run?
+
+## Decision log
+
+Every design or UX decision goes here, dated, with who decided it and where it is recorded. A decision that changes older text must also fix that text or point here. Newest decisions are authoritative.
+
+### Open decisions (needs Jason)
+
+- **Liquid glass vs the portfolio flat rule (visual direction):** JobLedger ships liquid glass over a gradient (README, `src/style.css`), while the portfolio decision of 2026-12-02 is flat token surfaces with no glass or blur under data. Until Jason answers, builders keep JobLedger as built and neither add nor remove glass.
+- **Drive sync in v1:** Option A (on, opt-in, with OAuth verification) or Option B (file-only) (`BRIEF.md` open question 1; scope).
+- **Pro gate:** free application cap and whether job-fit matching is Pro or free (`BRIEF.md` open question 2; pricing).
+- **Pro price point** inside $9.99 to $14.99 one-time (`BRIEF.md` open question 3; pricing).
+- **Listing name:** plain "JobLedger", subject to the Play Store collision check (`BRIEF.md` open question 4; brand).
+
+| Date | Decision | Decided by | Source | Supersedes |
+|---|---|---|---|---|
+| 2026-10-22 | Desktop capture companion (bookmarklet to own-device handoff) is in v1 scope; production appId com.jasonzawacki.jobledger is permanent | Jason | docs/SPEC.md decisions added 2026-10-22 | - |
+| 2026-11-24 | Haptics are a portfolio-wide design standard: confirm-type on primary confirms, light ticks on steppers, none on passive reading | Jason | BRIEF.md Haptics section; docs/SPEC.md addendum H-1 to H-5 | - |
+| 2026-12-02 | SPEC and BRIEF haptic wording now names the canonical confirm and tick | ops seat, per the canonical haptics decision confirmed by Jason the same day | ops-seat sweep 2026-12-02 (BRIEF.md, docs/SPEC.md H-1) | supersedes the unnamed confirm-type and light-tick wording |
+| 2026-12-02 | Canonical haptics: confirm/tick/toggle/warn -> Android CONFIRM/SEGMENT_TICK/TOGGLE_ON\|OFF/REJECT; confirmSuccess->confirm, selectionTick->tick, tapLight removed (no haptic on ordinary taps) | Jason (ops-seat chat 2026-12-02) | ops-seat chat 2026-12-02 | supersedes the Wow-spec names |

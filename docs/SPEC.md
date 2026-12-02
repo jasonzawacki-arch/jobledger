@@ -143,8 +143,8 @@ Scope clarification (Jason, 2026-10-22): Play supersedes this wherever Play dist
 Haptics are a portfolio-wide design standard (Jason, 2026-11-24). This section states the vocabulary as the **normative standard for JobLedger**. It is a to-be-bound standard: it binds every future build and audit, and it does **not** claim haptic calls exist in the code today (none do). A call-site binding item is owed once haptic calls land in the code.
 
 **H-1 — vocabulary.**
-1. Confirm-type feedback on primary confirms.
-2. Light ticks on steppers.
+1. Confirm-type feedback on primary confirms (canonical `confirm`, Android CONFIRM).
+2. Light ticks on steppers (canonical `tick`, Android SEGMENT_TICK).
 3. No haptics on passive reading surfaces.
 
 **H-2 — primary confirm surfaces:**

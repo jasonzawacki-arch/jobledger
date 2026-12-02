@@ -116,8 +116,8 @@ Job searching is **episodic**: an active search runs roughly 2–4 months, then 
 Haptics are a portfolio-wide design standard, and this section states the vocabulary as the **normative standard for JobLedger**. It is a to-be-bound standard: it binds every future build and audit of this app. It does **not** claim that haptic calls exist in the code today (they do not); a call-site binding item follows once haptic calls land.
 
 **Vocabulary**
-- **Confirm-type feedback** on primary confirms: the action the user deliberately commits.
-- **Light ticks** on steppers: stepwise controls that move a value one notch at a time.
+- **Confirm-type feedback** (canonical `confirm`, Android CONFIRM) on primary confirms: the action the user deliberately commits.
+- **Light ticks** (canonical `tick`, Android SEGMENT_TICK) on steppers: stepwise controls that move a value one notch at a time.
 - **No haptics on passive reading surfaces.**
 
 **Primary confirm surfaces (confirm-type feedback applies)**
