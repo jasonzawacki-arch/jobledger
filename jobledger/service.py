@@ -66,6 +66,36 @@ def _date(value: str, field: str) -> dt.date:
         raise ValidationError(f"{field} must be a date like 2026-10-24") from None
 
 
+def normalize_url(url: str) -> str:
+    """A posting link however it was typed: any case, no #fragment, no trailing slashes. Same rule as src/engine/duplicates.ts."""
+    return url.strip().lower().split("#", 1)[0].rstrip("/")
+
+
+def normalize_text(text: str) -> str:
+    """Company or title for comparison: case and runs of spaces ignored. Same rule as src/engine/duplicates.ts."""
+    return " ".join(text.split()).lower()
+
+
+def find_duplicate(existing, company: str, title: str, url: str):
+    """The first job (lowest id) that is this posting: the same normalized link, or the same company and title.
+    Open and closed jobs both count. `existing` rows need id, company, title and url keys."""
+    want_url, want_company, want_title = normalize_url(url), normalize_text(company), normalize_text(title)
+    for r in sorted(existing, key=lambda r: r["id"]):
+        if want_url and normalize_url(r["url"]) == want_url:
+            return r
+        if normalize_text(r["company"]) == want_company and normalize_text(r["title"]) == want_title:
+            return r
+    return None
+
+
+class DuplicateJob(Exception):
+    """The posting is already tracked. The API answers 409 with the existing job so the form can offer Open existing."""
+
+    def __init__(self, job: dict):
+        super().__init__("Looks like a job you already track")
+        self.job = job
+
+
 class Tracker:
     def __init__(self, db: Database, clock: Callable[[], float] = time.time, stale_days: int = STALE_DAYS,
                  tz: Optional[dt.tzinfo] = None):
@@ -118,7 +148,8 @@ class Tracker:
         self.db.conn.execute("UPDATE jobs SET updated_at = ? WHERE id = ?", (self.clock(), job_id))
 
     # ---- jobs
-    def add_job(self, data: dict) -> dict:
+    def add_job(self, data: dict, force: bool = False) -> dict:
+        """force=True adds the posting even when it is already tracked (the form's Add anyway)."""
         vals = {f: _clean(f, data.get(f)) for f in EDITABLE}
         stage = data.get("stage", 0)
         if not isinstance(stage, int) or isinstance(stage, bool) or stage not in (0, 1):
@@ -127,6 +158,12 @@ class Tracker:
         now = self.clock()
         with self.db.lock:
             c = self.db.conn
+            if not force:
+                rows = c.execute("SELECT id, company, title, url, stage, closed_reason FROM jobs ORDER BY id").fetchall()
+                dup = find_duplicate(rows, vals["company"], vals["title"], vals["url"])
+                if dup is not None:
+                    raise DuplicateJob({"id": dup["id"], "company": dup["company"], "title": dup["title"],
+                                        "stage_name": STAGES[dup["stage"]], "closed_reason": dup["closed_reason"]})
             c.execute("BEGIN")
             try:
                 cur = c.execute(
@@ -602,7 +639,7 @@ class Tracker:
         if not rows:
             raise ValidationError("No jobs found in the file")
         for vals, follow, stage, status in rows:
-            j = self.add_job({**vals, "stage": min(stage, 1), "follow_up_on": follow})
+            j = self.add_job({**vals, "stage": min(stage, 1), "follow_up_on": follow}, force=True)  # imports keep every row, as before
             if stage > 1:
                 self.move(j["id"], stage)
             if status != "active":

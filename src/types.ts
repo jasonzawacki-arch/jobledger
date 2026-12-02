@@ -6,6 +6,8 @@ export interface Job {
   interviews?: Interview[];
   events?: JobEvent[]; contacts?: Contact[]; prep?: PrepItem[];
 }
+/** Issue #48: the job a new posting duplicates, as the server reports it with a 409. */
+export interface DuplicateJob { id: number; company: string; title: string; stage_name: string; closed_reason: string | null }
 export interface Interview { id: number; starts_at: string; minutes: number; label: string; place: string; past: boolean; calendar_link: string }
 export interface Upcoming { id: number; job_id: number; starts_at: string; minutes: number; label: string; place: string; company: string; title: string; calendar_link: string }
 export interface Contact { id: number; name: string; role: string; email: string; last_contacted_on: string }

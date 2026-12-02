@@ -283,6 +283,33 @@ class UI(unittest.TestCase):
         pg.wait_for_selector("[data-col='3'] .card")
         self.assertEqual(pg.locator("[data-col='3'] .card").count(), 1)
 
+    def test_duplicate_posting_asks_before_adding(self):
+        # Issue #48: a second add of the same company and title stops with a question; the typed fields stay in the form
+        pg = self.page()
+        self.add(pg, "Acme Corp", "Data Analyst")
+        pg.click("[data-add]")
+        pg.fill("input[name=company]", "acme corp"); pg.fill("input[name=title]", "Data Analyst")
+        pg.click("form[data-form=add] button[type=submit]")
+        pg.wait_for_selector(".dupe")
+        self.assertIn("Looks like a job you already track", pg.inner_text(".dupe"))
+        self.assertEqual(pg.input_value("input[name=company]"), "acme corp")
+        pg.click("[data-dupe-open]")  # Open existing goes to the job already tracked
+        pg.wait_for_selector(".hero h2")
+        pg.click("[data-go=board]")
+        self.assertEqual(pg.locator(".card").count(), 1)
+
+    def test_add_anyway_adds_the_duplicate(self):
+        pg = self.page()
+        self.add(pg, "Acme Corp", "Data Analyst")
+        pg.click("[data-add]")
+        pg.fill("input[name=company]", "Acme Corp"); pg.fill("input[name=title]", "Data Analyst")
+        pg.click("form[data-form=add] button[type=submit]")
+        pg.wait_for_selector(".dupe")
+        pg.click("[data-dupe-add]")
+        pg.wait_for_selector(".hero h2")
+        pg.click("[data-go=board]")
+        self.assertEqual(pg.locator(".card").count(), 2)
+
     def test_validation_error_shown(self):
         pg = self.page()
         pg.click("[data-add]")

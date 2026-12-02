@@ -1,6 +1,6 @@
 import csv, datetime as dt, io, json, unittest, zoneinfo
 from jobledger.db import Database
-from jobledger.service import DAY, NotFound, Tracker, ValidationError
+from jobledger.service import DAY, DuplicateJob, NotFound, Tracker, ValidationError
 
 T0 = 1_800_000_000.0  # fixed start
 
@@ -439,3 +439,59 @@ class Extras(unittest.TestCase):
         self.assertEqual(len(got["prep"]), len(t.get_job(j["id"])["prep"]))
         snap["contacts"][0]["job_id"] = 999
         with self.assertRaises(ValidationError): t2.restore(snap)
+
+
+class Duplicates(unittest.TestCase):
+    """Issue #48: the add form warns about a posting already tracked, open or closed. Same rule as src/engine/duplicates.ts."""
+
+    def test_same_link_is_a_duplicate_however_it_is_typed(self):
+        t, _ = make()
+        j = t.add_job({"company": "Acme", "title": "Analyst", "url": "https://jobs.example.com/req/7/"})
+        for url in ("HTTPS://Jobs.Example.com/req/7", " https://jobs.example.com/req/7#apply ", "https://jobs.example.com/req/7//"):
+            with self.assertRaises(DuplicateJob) as cm:
+                t.add_job({"company": "Someone Else", "title": "Other Role", "url": url})
+            self.assertEqual(cm.exception.job["id"], j["id"])
+
+    def test_same_company_and_title_ignores_case_and_spacing(self):
+        t, _ = make()
+        j = t.add_job({"company": "Acme Corp", "title": "Data Analyst"})
+        with self.assertRaises(DuplicateJob) as cm:
+            t.add_job({"company": "  acme   CORP ", "title": "data analyst"})
+        self.assertEqual(cm.exception.job, {"id": j["id"], "company": "Acme Corp", "title": "Data Analyst", "stage_name": "Saved", "closed_reason": None})
+
+    def test_different_title_or_company_is_not_a_duplicate(self):
+        t, _ = make()
+        t.add_job({"company": "Acme", "title": "Data Analyst", "url": "https://jobs.example.com/req/7"})
+        t.add_job({"company": "Acme", "title": "Data Engineer"})  # same company, other role
+        t.add_job({"company": "Acme Labs", "title": "Data Analyst"})  # other company, same role
+        t.add_job({"company": "Acme", "title": "Data Analyst", "url": "https://jobs.example.com/req/8"})  # same role, other posting
+        self.assertEqual(len(t.list_jobs(include_closed=True)), 4)
+
+    def test_blank_links_never_match_each_other(self):
+        t, _ = make()
+        t.add_job({"company": "Acme", "title": "Analyst"})
+        t.add_job({"company": "Beta", "title": "Engineer"})
+        self.assertEqual(len(t.list_jobs()), 2)
+
+    def test_closed_jobs_count_and_force_adds_anyway(self):
+        t, _ = make()
+        j = t.add_job({"company": "Acme", "title": "Analyst", "url": "https://jobs.example.com/req/7"})
+        t.close(j["id"], "rejected")
+        with self.assertRaises(DuplicateJob): t.add_job({"company": "Acme", "title": "Analyst"})
+        again = t.add_job({"company": "Acme", "title": "Analyst", "url": "https://jobs.example.com/req/7"}, force=True)
+        self.assertNotEqual(again["id"], j["id"])
+        self.assertEqual(len(t.list_jobs(include_closed=True)), 2)
+
+    def test_csv_import_keeps_every_row(self):
+        t, _ = make()
+        t.add_job({"company": "Acme", "title": "Analyst"})
+        t.import_csv("company,title\nAcme,Analyst\n")
+        self.assertEqual(len(t.list_jobs()), 2)
+
+    def test_rule_helpers(self):
+        from jobledger.service import find_duplicate, normalize_text, normalize_url
+        self.assertEqual(normalize_url(" HTTPS://X.test/a/#top "), "https://x.test/a")
+        self.assertEqual(normalize_text(" Data \t Analyst "), "data analyst")
+        rows = [{"id": 1, "company": "A", "title": "B", "url": "https://x.test/1"}, {"id": 2, "company": "A", "title": "B", "url": "https://x.test/2"}]
+        self.assertEqual(find_duplicate(rows, "a", "b", "")["id"], 1)  # company and title match row 1 first
+        self.assertIsNone(find_duplicate(rows, "A", "C", ""))

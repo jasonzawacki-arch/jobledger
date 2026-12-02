@@ -3,6 +3,7 @@
 // demo preview (sample data, nothing saved). The data is kept in the same shape as a backup file, so a
 // backup moves freely between the phone and the server.
 import { match as runMatch } from './matcher';
+import { findDuplicate } from './duplicates';
 import { DEFAULT_MODEL, SYSTEM, diffParts, guard } from './rewrite';
 import { gateMessage, importGateMessage, isPro } from '../pro';
 
@@ -53,6 +54,8 @@ const STAGE_MOVE = /^Moved from (\w+) to (\w+)\.$/;
 
 class Bad extends Error { status = 400; }
 class Missing extends Error { status = 404; constructor(m = 'Not found') { super(m); } }
+/** Issue #48: the posting is already tracked. Answered as 409 with the existing job, as jobledger/api.py does. */
+class Duplicate extends Error { status = 409; constructor(public job: unknown) { super('Looks like a job you already track'); } }
 
 // ---------- dates (local wall-clock, like the server with its own time zone)
 const pad = (n: number): string => (n < 10 ? '0' : '') + n;
@@ -254,6 +257,11 @@ export class Engine {
     const stage = o.stage === undefined ? 0 : o.stage;
     if (stage !== 0 && stage !== 1) throw new Bad('A new job starts as Saved or Applied');
     const follow = this.follow(o.follow_up_on);
+    // Issue #48: same rule as jobledger/service.py. The form's Add anyway sends force: true.
+    if (o.force !== true) {
+      const dup = findDuplicate(this.d.jobs, vals);
+      if (dup) throw new Duplicate({ id: dup.id, company: dup.company, title: dup.title, stage_name: STAGES[dup.stage], closed_reason: dup.closed_reason });
+    }
     const n = this.now(), id = this.nextId(this.d.jobs);
     this.d.jobs.push({ ...vals, id, stage, max_stage: stage, closed_reason: null, follow_up_on: follow, stage_changed_at: n, created_at: n, updated_at: n });
     this.event(id, 'created', stage === 0 ? 'Saved the posting.' : 'Applied.');
@@ -526,7 +534,7 @@ export class Engine {
     const before = JSON.parse(JSON.stringify(this.d)) as Data;
     try {
       for (const { vals, follow, stage, status } of rows) {
-        const j = this.addJob({ ...vals, stage: Math.min(stage, 1), follow_up_on: follow });
+        const j = this.addJob({ ...vals, stage: Math.min(stage, 1), follow_up_on: follow, force: true }); // imports keep every row, as before
         if (stage > 1) this.move(j.id, stage);
         if (status !== 'active') this.close(j.id, status);
       }
@@ -636,6 +644,7 @@ export class Engine {
       const r = await this.route(method, path, query, body, headers);
       return r;
     } catch (e) {
+      if (e instanceof Duplicate) return { status: 409, json: { error: e.message, duplicate: e.job } };
       if (e instanceof Bad || e instanceof Missing) return { status: e.status, json: { error: e.message } };
       console.error(e);
       return { status: 500, json: { error: 'Something went wrong. Your last change may not have been saved.' } };

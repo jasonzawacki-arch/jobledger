@@ -19,7 +19,7 @@ from starlette.routing import Route
 from . import posting
 from . import rewrite as rw
 from .db import Database
-from .service import NotFound, Tracker, ValidationError
+from .service import DuplicateJob, NotFound, Tracker, ValidationError
 
 MAX_BODY = 5_000_000
 LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -120,7 +120,10 @@ def make_app(db_path: str = ":memory:", token: Optional[str] = None, static_dir:
             d = await body(req)
             if not isinstance(d, dict):
                 raise ValidationError("Expected an object")
-            return JSONResponse(tracker.add_job(d), status_code=201)
+            try:
+                return JSONResponse(tracker.add_job(d, force=d.get("force") is True), status_code=201)
+            except DuplicateJob as e:
+                return JSONResponse({"error": str(e), "duplicate": e.job}, status_code=409)
         return JSONResponse(tracker.list_jobs(include_closed=req.query_params.get("closed") == "1"))
 
     async def job(req):

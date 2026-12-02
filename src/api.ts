@@ -1,7 +1,7 @@
 import type { Job, Match, Pulse, Rewrite } from './types';
 
 export class ApiError extends Error {
-  constructor(public status: number, message: string) { super(message); }
+  constructor(public status: number, message: string, public data?: unknown) { super(message); }
 }
 const KEY = 'jobledger.token';
 export const getToken = (): string => { try { return localStorage.getItem(KEY) || ''; } catch { return ''; } };
@@ -23,9 +23,9 @@ async function raw(method: string, path: string, body?: unknown, extra: Record<s
     throw new ApiError(0, 'Cannot reach the server. Is it running?');
   }
   if (!res.ok) {
-    let msg = `Request failed (${res.status})`;
-    try { msg = (await res.json()).error || msg; } catch { /* not json */ }
-    throw new ApiError(res.status, msg);
+    let msg = `Request failed (${res.status})`, data: unknown;
+    try { data = await res.json(); msg = (data as { error?: string }).error || msg; } catch { /* not json */ }
+    throw new ApiError(res.status, msg, data);
   }
   return res;
 }
