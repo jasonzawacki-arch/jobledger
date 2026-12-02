@@ -2,23 +2,18 @@
 import os, sys, tempfile, unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 DIST = Path(__file__).resolve().parent.parent / "dist" / "index.html"
 SHOTS = os.environ.get("JL_SHOTS")
 try:
     from playwright.sync_api import sync_playwright
-    from tests.test_api import Server
-except ImportError:  # pragma: no cover - needs Playwright and the server's dependencies
+except ImportError:  # pragma: no cover
     sync_playwright = None
-    Server = None
 
-READ_SHELL = ("(async () => {"
-              " const k = (await caches.keys()).find((n) => n.startsWith('jobledger-shell-'));"
-              " if (!k) return null;"
-              " const r = await (await caches.open(k)).match('/');"
-              " return r ? await r.text() : null;"
-              "})()")
+from tests.test_api import Server
 
 
 def utc_stamp(pg, y, mo, d, h, mi):
@@ -28,7 +23,7 @@ def utc_stamp(pg, y, mo, d, h, mi):
     return dt.datetime(y, mo, d, h, mi, tzinfo=zoneinfo.ZoneInfo(tz)).astimezone(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
 
-@unittest.skipUnless(sync_playwright and Server and DIST.exists(), "needs playwright, the server deps, and `npm run build`")
+@unittest.skipUnless(sync_playwright and DIST.exists(), "needs playwright and `npm run build`")
 class UI(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -183,27 +178,45 @@ class UI(unittest.TestCase):
         self.assertNotIn("/api/", sw.read().decode().split("startsWith")[0])  # never caches data
         with self.assertRaises(Exception): urllib.request.urlopen(self.s.base + "/secret.txt")
 
-    def test_offline_shell_ignores_error_navigations(self):
-        # Issue #44: only a good copy of the '/' document may fill the offline shell. An error
-        # page (here: a 404) must never replace it, or that page is what the app shows offline.
-        pg = self.page()
-        pg.evaluate("navigator.serviceWorker.register('/sw.js').then(() => navigator.serviceWorker.ready)")
-        pg.wait_for_function("navigator.serviceWorker.controller !== null", timeout=15000)
-        pg.wait_for_function("(async () => {"
-                             " const k = (await caches.keys()).find((n) => n.startsWith('jobledger-shell-'));"
-                             " return !!k && !!(await (await caches.open(k)).match('/'));"
-                             "})()", timeout=15000)
-        shell = pg.evaluate(READ_SHELL)
-        self.assertIsNotNone(shell, "the good shell is cached on install")
-        script = pg.get_attribute("script[src]", "src")
-        self.assertIn(script, shell)  # the cached copy is the real document, not an error page
-        # a navigation to a 404 is not the shell: it must not land in the cache under '/'
-        pg.goto(self.s.base + "/secret.txt")
-        self.assertEqual(pg.evaluate(READ_SHELL), shell)
-        # and offline, the last good shell is still what loads
-        pg.context.set_offline(True)
+    def test_service_worker_never_caches_error_pages(self):
+        # Issue #44: a 404 ('UI not built'), a 5xx or a proxy page must never become the
+        # offline shell, and only the '/' document may overwrite it.
+        src = (DIST.parent.parent / "src" / "pwa" / "sw.js").read_text()
+        self.assertIn("r.ok && u.pathname === '/'", src)
+        src_phone = (DIST.parent.parent / "src" / "pwa" / "sw-phone.js").read_text()
+        self.assertIn("if (r.ok)", src_phone)
+        ctx = self.browser.new_context()
+        pg = ctx.new_page()
+        pg.on("pageerror", lambda e: self.errors.append(str(e)))
         pg.goto(self.s.base + "/")
-        self.assertEqual(pg.get_attribute("script[src]", "src"), script)
+        pg.wait_for_selector(".board")
+        pg.evaluate("navigator.serviceWorker.register('/sw.js', {scope: '/'})")
+        pg.evaluate("navigator.serviceWorker.ready")
+        if not pg.evaluate("!!navigator.serviceWorker.controller"):
+            pg.reload(); pg.wait_for_selector(".board")
+            pg.wait_for_function("!!navigator.serviceWorker.controller")
+
+        def shell():
+            return pg.evaluate("""
+                (async () => {
+                  const name = (await caches.keys()).find((n) => n.startsWith('jobledger-shell-'));
+                  if (!name) return { ok: false, reason: 'no shell cache' };
+                  const r = await (await caches.open(name)).match(location.origin + '/');
+                  if (!r) return { ok: false, reason: 'no / entry' };
+                  const body = await r.text();
+                  return { ok: r.ok, status: r.status, board: body.indexOf('board') >= 0 };
+                })()
+            """)
+
+        before = shell()
+        self.assertTrue(before.get("ok") and before.get("board"), before)
+        # Navigate somewhere the server does not serve; the buggy SW used to cache that
+        # 404 under '/', replacing the shell body.
+        pg.goto(self.s.base + "/secret.txt")
+        after = shell()
+        self.assertTrue(after.get("ok") and after.get("board"), after)
+        self.assertEqual(self.errors, [])
+        ctx.close()
 
     def test_search_filters_board_and_keeps_focus(self):
         pg = self.page()

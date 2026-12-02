@@ -8,9 +8,9 @@ self.addEventListener('fetch', (e) => {
   const u = new URL(e.request.url);
   if (e.request.method !== 'GET' || u.origin !== location.origin || u.pathname.startsWith('/api/')) return;
   if (e.request.mode === 'navigate') {
+    // Only a successful '/' document refreshes the offline shell. A 404 ('UI not built'), a 5xx or a
+    // proxy error page must never replace it, and no other navigation path may overwrite it either.
     e.respondWith(fetch(e.request).then((r) => {
-      // Only a good copy of the '/' document fills the shell: an error page (404, 5xx, a proxy
-      // page) and any other navigation must never replace the last good copy served offline.
       if (r.ok && u.pathname === '/') { const copy = r.clone(); caches.open(CACHE).then((c) => c.put('/', copy)); }
       return r;
     }).catch(() => caches.match('/')));
