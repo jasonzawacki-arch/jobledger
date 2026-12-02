@@ -1,16 +1,21 @@
 """Google Drive sync in the phone app, against a stand-in for Google (sign-in and Drive are faked in the browser):
 not offered without a client ID or in the demo, turn on, jobs sync between devices both ways, deletes travel,
 records from two devices with the same id are renumbered on the first Combine, conflicting edits resolve
-per-record last-writer-wins (ties go to the remote copy, as mergeItems() implements), and expired access shows
-a Sync button. Skipped when Playwright or the built files are missing.
+per-record last-writer-wins (ties go to the remote copy, as mergeItems() implements), a data save that throws
+while a sync is being applied does not silence later syncs, and expired access shows a Sync button. Skipped when
+Playwright or the built files are missing.
 
 Standalone-run prerequisite: the demo check in test_not_offered_without_client_id_or_in_demo loads
 `demo/` served next to the phone app, and that folder only exists after `python preview/build_preview.py`
 (which itself needs `npm run build` first). Run `npm run build && python preview/build_preview.py` before
 running this module on its own. CI's browser job does exactly that, then runs this module with the others."""
-import json, os, re, unittest
+import json, os, re, sys, unittest
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
+
+# Running the file directly (`python tests/test_gsync.py`) puts tests/ first on sys.path; the tests and the
+# jobledger package both import from the repo root, so put it there too.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from tests.test_phone import APP, ROOT, Static, sync_playwright
 
@@ -19,6 +24,22 @@ FAKE_GSI = """window.google = { accounts: { oauth2: {
     setTimeout(() => cfg.callback({ access_token: 'tok' + Date.now(), expires_in: window.__expIn || 3600 }), 20); } }; },
   revoke(t, cb) { cb && cb(); } } } };"""
 CORS = {"access-control-allow-origin": "*", "access-control-allow-headers": "authorization, content-type", "access-control-allow-methods": "GET, POST, PATCH, OPTIONS"}
+
+# Issue #42: makes the data-set save inside adapter.apply throw once. store.save() deep-copies the whole
+# data set with JSON.stringify before its (error-swallowing) IndexedDB write, so a throw there is the one
+# storage error that reaches adapter.apply's caller. The stand-in throws only for the data set itself (the
+# per-record and change-time copies have no jobs/resume), records that it fired, then steps aside.
+FAIL_SAVE_ONCE = """() => {
+  if (window.__failSave) return;
+  const orig = JSON.stringify, flag = window.__failSave = { done: false };
+  JSON.stringify = function(v, ...rest) {
+    if (!flag.done && v && typeof v === 'object' && Array.isArray(v.jobs) && Array.isArray(v.events) && 'resume' in v) {
+      flag.done = true;
+      throw new DOMException('forced save failure for test', 'DataCloneError');
+    }
+    return orig.call(this, v, ...rest);
+  };
+}"""
 
 
 class FakeDrive:
@@ -424,6 +445,38 @@ class GoogleDriveSync(unittest.TestCase):
         self.install_idb_gate(a)
         self.gated_edit_then_restore(a, backup, mode="fail")
         self.assertEqual(a.evaluate("localStorage.getItem('jobledger.data.mt')"), "{}")
+        self.assertEqual(self.errors, [])
+
+    def test_save_failure_during_apply_does_not_stop_later_syncs(self):
+        # Issue #42: adapter.apply sets `applying` so the engine's own save does not
+        # count as a change. A save that throws used to leave it set for the life of
+        # the page, so __JL_SYNC_CHANGED__ ignored every later edit and auto-sync
+        # silently stopped until reload.
+        a = self.device()
+        self.add(a, "Acme")
+        self.turn_on(a)
+        a.wait_for_timeout(1500)  # first sync uploads the starting record
+        rec = self.drive.items()["jobs:1"]
+        self.assertEqual(rec["v"]["company"], "Acme")
+
+        # another device synced a newer copy: the next sync applies it, and that
+        # apply's data save throws once (after the values were applied locally)
+        newer = dict(rec["v"]); newer["description"] = "from the other device"
+        self.set_remote("jobs:1", a.evaluate("Date.now()"), newer)
+        a.evaluate(FAIL_SAVE_ONCE)
+        self.sync_now(a)
+        self.assertTrue(a.evaluate("window.__failSave.done"), "expected the forced save failure to fire")
+        a.click("[data-view=board]")
+        a.click(".card >> text=Acme"); a.click("[data-edit]")
+        self.assertEqual(a.input_value("textarea[name=description]"), "from the other device")
+        a.click("form[data-form=edit] button[type=submit]")
+        a.wait_for_selector(".hero h2")
+        a.click("[data-go=board]")
+
+        # a later edit must still reach Drive on its own: sync.changed() was not ignored
+        self.edit_description(a, "Acme", "edited after the failed save")
+        a.wait_for_timeout(5500)
+        self.assertEqual(self.drive.items()["jobs:1"]["v"]["description"], "edited after the failed save")
         self.assertEqual(self.errors, [])
 
     def test_conflicting_edits_resolve_per_record_lww_tie_goes_remote(self):
