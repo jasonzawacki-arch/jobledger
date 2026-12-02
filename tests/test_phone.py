@@ -1,9 +1,10 @@
 """Browser tests for the phone app (dist/app, served as plain static files with no JobLedger server) and the
 demo preview. Skipped when Playwright or the built files are missing."""
-import functools, http.server, json, os, tempfile, threading, unittest
+import functools, http.server, json, os, sys, tempfile, threading, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))  # so `python tests/test_phone.py` finds the jobledger package
 APP = ROOT / "dist" / "app"
 try:
     from playwright.sync_api import sync_playwright
@@ -272,6 +273,43 @@ class Phone(unittest.TestCase):
         pg.click("form[data-form=add] button[type=submit]"); pg.wait_for_selector(".req")
         self.assertIn("Strong SQL skills", pg.inner_text(".panel:has(h3:text('How the posting matches'))"))
         ctx.close()
+        self.assertEqual((self.errors, self.api_calls), ([], []))
+
+    def test_sample_buttons_only_appear_when_samples_can_help(self):
+        # an empty board offers the load button; a board with a real job offers neither button
+        pg = self.open()
+        pg.wait_for_selector("[data-load-samples]")
+        self.assertEqual(pg.locator("[data-clear-samples]").count(), 0)
+        self.add(pg, "Initech", "Analyst")
+        self.assertEqual(pg.locator("[data-load-samples]").count(), 0)
+        self.assertEqual(pg.locator("[data-clear-samples]").count(), 0)
+        self.assertEqual((self.errors, self.api_calls), ([], []))
+
+    def test_sample_data_loads_and_clears_without_touching_user_jobs(self):
+        pg = self.open()
+        pg.wait_for_selector("[data-load-samples]")
+        pg.click("[data-load-samples]")
+        pg.wait_for_selector("[data-clear-samples]")
+        banner = pg.inner_text(".samples-banner")
+        self.assertIn("Sample jobs", banner)  # labelled as samples, with the clear button beside it
+        board = pg.inner_text(".board")
+        for company in ("Northwind Analytics", "Fabrikam Logistics", "Contoso Health", "Tailspin Energy", "Adventure Works"):
+            self.assertIn(company, board)
+        # the sample resume came along
+        pg.click("[data-view=data]")
+        self.assertIn("weekly sales dashboards", pg.eval_on_selector("textarea[name=text]", "el => el.value"))
+        pg.click("[data-view=board]")
+        # a job the user adds while the samples are loaded survives the clear
+        self.add(pg, "Initech", "Analyst")
+        self.assertEqual(pg.locator("[data-clear-samples]").count(), 1)
+        pg.click("[data-clear-samples]")
+        pg.wait_for_selector("[data-clear-samples]", state="detached")
+        board = pg.inner_text(".board")
+        self.assertIn("Initech", board)
+        self.assertNotIn("Northwind", board)
+        # the untouched sample resume went with them
+        pg.click("[data-view=data]")
+        self.assertEqual(pg.eval_on_selector("textarea[name=text]", "el => el.value"), "")
         self.assertEqual((self.errors, self.api_calls), ([], []))
 
 

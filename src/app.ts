@@ -1,5 +1,6 @@
 import { api, ApiError, getAiKey, getToken, setAiKey, setToken } from './api';
 import { FREE_JOB_CAP, isPro } from './pro';
+import { SAMPLE_COMPANIES, SAMPLE_POSTINGS, SAMPLE_RESUME, SAMPLES } from './engine/samples';
 import { CLOSED_LABEL, Job, Match, Pulse, Rewrite, SOURCES, STAGES } from './types';
 import { checkForUpdate, snoozeVersion, ReleaseInfo } from './update';
 import { calLink, esc, userTimeZone, isoDay, plural, safeUrl, shortDate, tile, whenLocal } from './util';
@@ -70,6 +71,13 @@ function toast(msg: string): void {
 const active = () => S.jobs.filter((j) => !j.closed_reason);
 const closed = () => S.jobs.filter((j) => j.closed_reason);
 
+/** True while this device has loaded the samples (Issue #47). Content and the local flag must both match, so a real
+ * job at a company that happens to share a sample company's name is never deleted by "Clear sample data". */
+function hasSamples(): boolean {
+  try { if (localStorage.getItem('jobledger.samples') !== '1') return false; } catch { return false; }
+  return S.jobs.some((j) => SAMPLE_COMPANIES.has(j.company));
+}
+
 async function guard<T>(fn: () => Promise<T>): Promise<T | undefined> {
   try {
     S.error = '';
@@ -94,6 +102,46 @@ async function refresh(): Promise<void> {
 }
 async function reload(): Promise<void> { await guard(refresh); render(); }
 function setDetail(j: Job): void { S.detail = j; S.sel = j.id; }
+
+/* ---------- sample data (Issue #47): the empty board offers a secondary button that loads five sample
+   jobs and a sample resume, so a fresh install has something to look at. Every load uses the normal
+   add/move/close/note calls, so validation and the Play build's free-tier cap apply like any real job.
+   "Clear sample data" removes exactly the companies in the sample set, and only clears the resume if
+   it still holds the untouched sample text. */
+function sampleDate(offsetDays: number): string {
+  const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() + offsetDays);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+async function loadSamplesData(): Promise<number> {
+  if (S.jobs.length > 0) return 0; // no effect when jobs already exist
+  const created: number[] = [];
+  try {
+    for (const s of SAMPLES) {
+      const j = await api.add({ company: s.company, title: s.title, location: s.location, pay: s.pay, stage: Math.min(s.stage, 1), description: SAMPLE_POSTINGS[s.company] ?? '' });
+      created.push(j.id);
+      if (s.stage > 1) await api.move(j.id, s.stage);
+      if (s.closed) await api.close(j.id, s.closed);
+      if (s.follow_offset !== null) await api.update(j.id, { follow_up_on: sampleDate(s.follow_offset) });
+      if (s.note) await api.note(j.id, s.note);
+    }
+    if (!(await api.resume()).text.trim()) await api.saveResume(SAMPLE_RESUME);
+    return created.length;
+  } catch (e) {
+    // Sample loading must not leave a half-loaded board behind on a mid-way failure.
+    for (const id of created) { try { await api.remove(id); } catch { /* best effort */ } }
+    throw e;
+  }
+}
+async function clearSamplesData(): Promise<number> {
+  let removed = 0;
+  for (const j of S.jobs.filter((x) => SAMPLE_COMPANIES.has(x.company))) {
+    try { await api.remove(j.id); removed++; } catch { /* keep going */ }
+  }
+  if (S.resume && S.resume.trim() === SAMPLE_RESUME.trim()) {
+    try { await api.saveResume(''); } catch { /* keep going */ }
+  }
+  return removed;
+}
 
 /* ---------- views */
 function renderTabs(): void {
@@ -146,9 +194,16 @@ function board(): string {
   const search = S.jobs.length
     ? `<label class="search"><span class="sr">Search jobs</span><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="m20 20-4-4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><input type="search" data-search placeholder="Search company, title, notes, people" value="${esc(S.query)}" autocomplete="off" enterkeyhint="search"></label>` : '';
   const proHint = BUILD === 'play' && !isPro() ? `<span class="hint mono" style="margin:0 0 0 8px" role="status">Free tier: ${S.jobs.length}/${FREE_JOB_CAP} applications</span>` : '';
+  const samplesBanner = hasSamples()
+    ? `<div class="banner samples-banner" role="note" style="margin-bottom:10px"><span>Sample jobs are loaded so you can look around. Clearing removes exactly the sample jobs and the sample resume — anything you added yourself stays.</span><button class="btn" data-clear-samples>Clear sample data</button></div>`
+    : '';
+  const samplesEmpty = S.jobs.length === 0 && S.loaded
+    ? `<div class="empty" style="margin-bottom:12px"><span>Nothing tracked yet. Add your first job to get started, or try it with sample data.</span><div class="btns" style="justify-content:center;margin-top:10px"><button class="btn" data-load-samples aria-label="Load 5 sample jobs and a sample resume">Load sample jobs and a sample resume</button></div></div>`
+    : '';
   return `<div class="row toolbar">${search}<button class="btn pri" data-add>Add job</button>${proHint}</div>
+    ${samplesBanner}
     <p class="hint" style="margin:0 0 10px">${TOUCH ? 'Tap a stage above to jump to its column, tap a card to open it, or use its Move button to change stage.' : 'Drag a card to another column to move it, or tap it to open.'}</p>${S.form === 'add' ? jobForm(null) : ''}
-    ${S.jobs.length === 0 && S.loaded ? '<div class="empty" style="margin-bottom:12px">Nothing tracked yet. Add your first job to get started.</div>' : ''}
+    ${samplesEmpty}
     <div data-results>${boardResults()}</div>`;
 }
 function jobForm(j: Job | null): string {
@@ -449,7 +504,7 @@ function formData(f: HTMLFormElement): Record<string, unknown> {
 }
 
 document.addEventListener('click', async (ev) => {
-  const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-view],[data-open],[data-go],[data-add],[data-cancel-form],[data-toggle-closed],[data-stage],[data-close],[data-reopen],[data-edit],[data-delete],[data-delete-yes],[data-delete-no],[data-fu-clear],[data-export-csv],[data-backup],[data-restore-yes],[data-restore-no],[data-signout],[data-contacted],[data-del-contact],[data-del-prep],[data-prep-defaults],[data-draft],[data-draft-close],[data-copy-draft],[data-suggest],[data-copy-suggestion],[data-key-remove],[data-search-clear],[data-ics],[data-ics-all],[data-fill-link],[data-paste-posting],[data-del-interview],[data-use-phone],[data-gs-on],[data-gs-now],[data-gs-off],[data-gs-ch],[data-move],[data-move-to],[data-jump],[data-update-dismiss]');
+  const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-view],[data-open],[data-go],[data-add],[data-cancel-form],[data-toggle-closed],[data-stage],[data-close],[data-reopen],[data-edit],[data-delete],[data-delete-yes],[data-delete-no],[data-fu-clear],[data-export-csv],[data-backup],[data-restore-yes],[data-restore-no],[data-signout],[data-contacted],[data-del-contact],[data-del-prep],[data-prep-defaults],[data-draft],[data-draft-close],[data-copy-draft],[data-suggest],[data-copy-suggestion],[data-key-remove],[data-search-clear],[data-ics],[data-ics-all],[data-fill-link],[data-paste-posting],[data-del-interview],[data-use-phone],[data-gs-on],[data-gs-now],[data-gs-off],[data-gs-ch],[data-move],[data-move-to],[data-jump],[data-update-dismiss],[data-load-samples],[data-clear-samples]');
   if (!t) return;
   const d = t.dataset;
   if (d.updateDismiss !== undefined) { // Issue #26: snooze this version; a newer one re-prompts
@@ -477,6 +532,24 @@ document.addEventListener('click', async (ev) => {
   if (d.gsNow !== undefined) { void gsync()?.now(true); return; }
   if (d.gsOff !== undefined) { gsync()?.off(); return; }
   if (d.gsCh) { void gsync()?.choose(d.gsCh); return; }
+  if (d.loadSamples !== undefined) { // Issue #47
+    const loaded = await guard(loadSamplesData);
+    if (loaded !== undefined && loaded > 0) {
+      try { localStorage.setItem('jobledger.samples', '1'); } catch { /* ignore */ }
+      toast(`Loaded ${plural(loaded, 'sample job')}.`);
+      await reload();
+    }
+    return;
+  }
+  if (d.clearSamples !== undefined) { // Issue #47
+    const removed = await guard(clearSamplesData);
+    if (removed !== undefined) {
+      try { localStorage.removeItem('jobledger.samples'); } catch { /* ignore */ }
+      toast(removed ? `Cleared ${plural(removed, 'sample job')}.` : 'No sample data to remove.');
+      await reload();
+    }
+    return;
+  }
   if (d.view) {
     S.view = d.view as View; S.form = null; S.error = ''; S.whereError = false;
     if (S.view === 'job' && !S.detail && S.jobs.length) { await open((active()[0] ?? S.jobs[0]).id); return; }
