@@ -75,6 +75,7 @@ class DriveFile {
   private async call(url: string, init: RequestInit = {}): Promise<Response> {
     const r = await fetch(url, { ...init, headers: { Authorization: 'Bearer ' + this.tok(), ...(init.headers || {}) } });
     if (r.status === 401) throw Object.assign(new Error('Google access expired.'), { expired: true });
+    if (r.status === 404) throw Object.assign(new Error('Google Drive answered 404.'), { missing: true });
     if (!r.ok) throw new Error('Google Drive answered ' + r.status + '.');
     return r;
   }
@@ -83,13 +84,17 @@ class DriveFile {
     const r = await (await this.call(`${API}/drive/v3/files?spaces=appDataFolder&q=${q}&fields=files(id)&orderBy=modifiedTime desc`)).json();
     return (r.files && r.files[0] && r.files[0].id) || null;
   }
-  async read(id: string): Promise<SyncFile | null> {
+  /** Throws when the body is not a sync file: a null here would let a merge overwrite the remote copy. */
+  async read(id: string): Promise<SyncFile> {
     const r = await this.call(`${API}/drive/v3/files/${id}?alt=media`);
+    let doc: any = null;
     try {
-      return (await r.json()) as SyncFile;
-    } catch (e) {
-      return null;
+      doc = await r.json();
+    } catch (e) {}
+    if (!doc || typeof doc !== 'object' || !doc.items || typeof doc.items !== 'object') {
+      throw new Error("The file in Drive could not be read. Sync stopped and nothing was changed in Drive.");
     }
+    return doc as SyncFile;
   }
   async write(id: string | null, body: SyncFile): Promise<string> {
     const json = JSON.stringify(body);
@@ -255,6 +260,11 @@ export class Sync {
       }
       this.set({ busy: false, last: Date.now(), tap: false, msg: '' });
     } catch (e: any) {
+      if (e && e.missing) {
+        // the Drive copy was deleted while the question was open: the next sync looks again and asks afresh
+        this.forget();
+        return this.set({ busy: false, msg: 'The copy in your Google Drive was deleted. Tap Sync now to try again.' });
+      }
       this.fail(e);
     }
   }
@@ -265,6 +275,11 @@ export class Sync {
     }
     this.set({ busy: false, msg: 'Sync failed: ' + ((e && e.message) || e) });
   }
+  /** Forgets the saved file id (Drive answered 404: the file was deleted) so the next lookup starts from find(). */
+  private forget() {
+    this.fileId = null;
+    this.save();
+  }
   private async upload(items: Items) {
     this.fileId = await this.file.write(this.fileId, { app: this.app, version: 1, at: Date.now(), items });
   }
@@ -274,7 +289,8 @@ export class Sync {
     if (r.toLocal.length) await this.adapter.apply(r.merged, r.toLocal);
     if (r.toRemote || !remote) await this.upload(r.merged);
   }
-  private async run() {
+  /** A 404 on the read or the write means the saved file is gone: the sync runs once more from find(), reading fresh. */
+  private async run(again = true) {
     this.set({ busy: true, msg: 'Syncing...' });
     try {
       if (!this.fileId) this.fileId = await this.file.find();
@@ -290,6 +306,10 @@ export class Sync {
       await this.merge(remote);
       this.set({ busy: false, last: Date.now(), tap: false, msg: '' });
     } catch (e: any) {
+      if (e && e.missing && again) {
+        this.forget();
+        return this.run(false);
+      }
       this.fail(e);
     }
   }

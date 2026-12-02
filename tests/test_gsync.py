@@ -1,8 +1,9 @@
 """Google Drive sync in the phone app, against a stand-in for Google (sign-in and Drive are faked in the browser):
 not offered without a client ID or in the demo, turn on, jobs sync between devices both ways, deletes travel,
 records from two devices with the same id are renumbered on the first Combine, conflicting edits resolve
-per-record last-writer-wins (ties go to the remote copy, as mergeItems() implements), and expired access shows
-a Sync button. Skipped when Playwright or the built files are missing.
+per-record last-writer-wins (ties go to the remote copy, as mergeItems() implements), expired access shows
+a Sync button, a corrupt Drive copy stops the sync with nothing uploaded, and a file deleted in Drive is
+re-created from this device. Skipped when Playwright or the built files are missing.
 
 Standalone-run prerequisite: the demo check in test_not_offered_without_client_id_or_in_demo loads
 `demo/` served next to the phone app, and that folder only exists after `python preview/build_preview.py`
@@ -24,6 +25,7 @@ CORS = {"access-control-allow-origin": "*", "access-control-allow-headers": "aut
 class FakeDrive:
     def __init__(self):
         self.files = {}
+        self.seq = 0
 
     def items(self):
         f = [x for x in self.files.values() if x["name"] == "jobledger-sync.json"]
@@ -44,9 +46,13 @@ class FakeDrive:
             return j({"files": [{"id": i} for i, f in self.files.items() if f["name"] == name]})
         m = re.match(r"^/drive/v3/files/([^/]+)$", u.path)
         if m and req.method == "GET":
+            if m.group(1) not in self.files:  # deleted in Drive
+                return route.fulfill(status=404, headers=CORS, body="{}")
             return route.fulfill(status=200, headers={**CORS, "content-type": "application/json"}, body=self.files[m.group(1)]["body"])
         m = re.match(r"^/upload/drive/v3/files/([^/]+)$", u.path)
         if m and req.method == "PATCH":
+            if m.group(1) not in self.files:
+                return route.fulfill(status=404, headers=CORS, body="{}")
             self.files[m.group(1)]["body"] = req.post_data
             return j({"id": m.group(1)})
         if u.path == "/upload/drive/v3/files" and req.method == "POST":
@@ -54,7 +60,8 @@ class FakeDrive:
             parts = [p for p in req.post_data.split("--" + b) if p.strip() and p.strip() != "--"]
             meta = json.loads(parts[0].split("\r\n\r\n", 1)[1].strip())
             assert meta["parents"] == ["appDataFolder"], meta
-            fid = "f%d" % (len(self.files) + 1)
+            self.seq += 1
+            fid = "f%d" % self.seq
             self.files[fid] = {"name": meta["name"], "body": parts[1].split("\r\n\r\n", 1)[1].rstrip("\r\n")}
             return j({"id": fid})
         return route.fulfill(status=404, headers=CORS, body="{}")
@@ -471,6 +478,45 @@ class GoogleDriveSync(unittest.TestCase):
         self.assertEqual(a.evaluate("window.__gsi"), before + 1)
         self.assertIn("Initech", [v["v"]["company"] for k, v in self.drive.items().items() if k.startswith("jobs:") and v["v"]])
         self.assertNotIn("tok", a.evaluate("JSON.stringify(localStorage)"))
+        self.assertEqual(self.errors, [])
+
+    def remote_ids(self):
+        return [fid for fid, f in self.drive.files.items() if f["name"] == "jobledger-sync.json"]
+
+    def test_corrupt_remote_file_stops_sync_and_uploads_nothing(self):
+        # A transient or corrupt read of the Drive copy must never be treated as "empty" (that would upload
+        # this device over the other device's history). Sync says so and leaves Drive exactly as it was.
+        a = self.device()
+        self.add(a, "Acme")
+        self.turn_on(a)
+        (fid,) = self.remote_ids()
+        corrupt = "{not json"
+        self.drive.files[fid]["body"] = corrupt
+        self.sync_now(a)
+        self.assertIn("could not be read", a.inner_text("section:has(h3:text('Sync with Google Drive'))"))
+        self.assertEqual(self.drive.files[fid]["body"], corrupt)
+        self.assertEqual(self.remote_ids(), [fid])
+        # a local change while the Drive copy is corrupt: the automatic sync stops too
+        self.add(a, "Zeta"); a.wait_for_timeout(5500)
+        self.assertEqual(self.drive.files[fid]["body"], corrupt)
+        self.assertIn("Acme", self.board(a)); self.assertIn("Zeta", self.board(a))
+        self.assertEqual(self.errors, [])
+
+    def test_remote_file_deleted_in_drive_is_recreated_from_this_device(self):
+        # The saved file id points at a file Drive no longer has: sync forgets it, looks again, and
+        # creates the file from this device's data. Exactly one sync file remains, under a new id.
+        a = self.device()
+        self.add(a, "Acme")
+        self.turn_on(a)
+        (old_id,) = self.remote_ids()
+        del self.drive.files[old_id]
+        self.sync_now(a)
+        ids = self.remote_ids()
+        self.assertEqual(len(ids), 1)
+        self.assertNotEqual(ids[0], old_id)
+        self.assertIn("Acme", [v["v"]["company"] for k, v in self.drive.items().items() if k.startswith("jobs:") and v["v"]])
+        self.assertNotIn("could not be read", a.inner_text("section:has(h3:text('Sync with Google Drive'))"))
+        self.assertIn("Acme", self.board(a))
         self.assertEqual(self.errors, [])
 
 
