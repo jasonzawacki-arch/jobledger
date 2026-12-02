@@ -1,5 +1,8 @@
 """Reading a job from its link. The network is faked: tests never leave this machine."""
-import json, unittest
+import json, os, sys, unittest
+from unittest.mock import patch
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # importable when run as a file
 from jobledger import posting as p
 
 GREENHOUSE_LIKE = """<!doctype html><html><head><title>Data Analyst - Initech Careers</title>
@@ -20,6 +23,42 @@ NO_LD = """<html><head><title>  Senior PM   | Globex </title><meta property="og:
 <meta name="description" content="Lead product for our &amp; billing team."></head><body></body></html>"""
 
 PUBLIC = lambda host: ["93.184.216.34"]
+
+
+class _Reply:
+    status = 200
+
+    def __init__(self, body):
+        self._body = body
+
+    def read(self, n):
+        return self._body
+
+    def getheaders(self):
+        return [("Content-Type", "text/html; charset=utf-8")]
+
+
+class _PinnedRecorder:
+    instances = []
+
+    def __init__(self, host, port=None, *, pin_host, server_hostname=None, timeout=None):
+        self.host = host
+        self.port = port
+        self.pin_host = pin_host
+        self.server_hostname = server_hostname
+        self.timeout = timeout
+        self.requests = []
+        self.closed = False
+        _PinnedRecorder.instances.append(self)
+
+    def request(self, method, path, headers):
+        self.requests.append((method, path, dict(headers)))
+
+    def getresponse(self):
+        return _Reply(b"<html><head><title>Pinned</title></head></html>")
+
+    def close(self):
+        self.closed = True
 
 
 def page(body, status=200, ctype="text/html; charset=utf-8", headers=None):
@@ -78,6 +117,28 @@ class Addresses(unittest.TestCase):
     def test_accepts_public(self):
         self.assertEqual(p.check_url(" https://jobs.example.com/1 ", PUBLIC), "https://jobs.example.com/1")
 
+    def test_connects_to_the_checked_address_not_a_second_lookup(self):
+        for scheme, attr, port in (("http", "_PinnedHTTPConnection", 80), ("https", "_PinnedHTTPSConnection", 443)):
+            with self.subTest(scheme=scheme):
+                lookups = []
+                answers = [["93.184.216.34"]]
+
+                def resolve(host):
+                    lookups.append(host)
+                    return answers.pop(0) if answers else ["127.0.0.1"]  # a second lookup would be loopback
+
+                _PinnedRecorder.instances.clear()
+                with patch.object(p, attr, _PinnedRecorder):
+                    p.fetch(f"{scheme}://rebind.example/jobs?id=1", resolve=resolve)
+                self.assertEqual(lookups, ["rebind.example"])
+                self.assertEqual(len(_PinnedRecorder.instances), 1)
+                conn = _PinnedRecorder.instances[0]
+                self.assertEqual((conn.host, conn.port), ("rebind.example", port))
+                self.assertEqual(conn.pin_host, "93.184.216.34")
+                self.assertEqual(conn.server_hostname, "rebind.example")
+                self.assertEqual(conn.requests[0][1], "/jobs?id=1")
+                self.assertTrue(conn.closed)
+
     def test_redirect_to_private_is_refused(self):
         hops = {"https://short.example/a": (302, {"location": "http://192.168.0.1/admin"}, b"")}
         get = lambda url: hops[url]
@@ -113,6 +174,50 @@ class Addresses(unittest.TestCase):
         r = p.from_url("https://jobs.example.com/1?ref=me", page(GREENHOUSE_LIKE), PUBLIC)
         self.assertEqual(r["fields"]["url"], "https://jobs.example.com/1?ref=me")
         self.assertEqual(r["fields"]["company"], "Initech")
+
+
+class _FakeSock:
+    pass
+
+
+class Pinning(unittest.TestCase):
+    """The real connect() path must dial the checked IP, never resolve again."""
+
+    def test_http_connect_uses_the_pinned_address(self):
+        made = []
+        sock = _FakeSock()
+
+        def create(addr, timeout=None, source_address=None):
+            made.append((addr, timeout, source_address))
+            return sock
+
+        conn = p._PinnedHTTPConnection("rebind.example", 80, pin_host="93.184.216.34", timeout=5)
+        with patch.object(p.socket, "create_connection", create):
+            conn.connect()
+        self.assertEqual(made, [(('93.184.216.34', 80), 5, None)])
+        self.assertIs(conn.sock, sock)
+        self.assertEqual(conn.host, "rebind.example")  # Host header keeps the URL's host
+
+    def test_https_connect_pins_the_address_and_keeps_sni(self):
+        made, wrapped = [], []
+        sock = _FakeSock()
+
+        class FakeContext:
+            def wrap_socket(self, s, server_hostname=None):
+                wrapped.append(server_hostname)
+                return "tls"
+
+        def create(addr, timeout=None, source_address=None):
+            made.append((addr, timeout, source_address))
+            return sock
+
+        conn = p._PinnedHTTPSConnection("rebind.example", 443, pin_host="93.184.216.34", timeout=5)
+        conn._context = FakeContext()
+        with patch.object(p.socket, "create_connection", create):
+            conn.connect()
+        self.assertEqual(made, [(('93.184.216.34', 443), 5, None)])
+        self.assertEqual(wrapped, ["rebind.example"])  # SNI / cert name is the URL's host, not the IP
+        self.assertEqual(conn.sock, "tls")
 
 
 if __name__ == "__main__":
