@@ -5,8 +5,7 @@ JobPosting data for search engines. We read that first; otherwise we fall back t
 
 The server fetches the page, so the address is checked first: only http(s), and never an address on this
 computer or the local network (that would let a pasted link probe your router or other devices). Redirects
-are checked the same way, the download is size-capped, and nothing is fetched unless you ask. The checked
-address is the address we connect to, so a second lookup cannot swap in a local address.
+are checked the same way, the download is size-capped, and nothing is fetched unless you ask.
 """
 from __future__ import annotations
 
@@ -17,7 +16,8 @@ import ipaddress
 import json
 import re
 import socket
-from dataclasses import dataclass
+import urllib.error
+import urllib.request
 from html.parser import HTMLParser
 from typing import Callable, Optional
 from urllib.parse import urljoin, urlsplit
@@ -41,17 +41,8 @@ def _resolve(host: str) -> list[str]:
     return sorted({ai[4][0] for ai in socket.getaddrinfo(host, None)})
 
 
-@dataclass(frozen=True)
-class _Target:
-    """A URL whose host has already been resolved and whose addresses have all been checked."""
-    url: str
-    scheme: str
-    host: str
-    port: int
-    addresses: tuple[str, ...]
-
-
-def _target(url: str, resolve: Resolver = _resolve) -> _Target:
+def check_url(url: str, resolve: Resolver = _resolve) -> str:
+    """Returns the URL if it is safe to fetch, otherwise raises PostingError saying why."""
     if not isinstance(url, str) or not url.strip():
         raise PostingError("Paste the posting's web address")
     url = url.strip()
@@ -65,10 +56,12 @@ def _target(url: str, resolve: Resolver = _resolve) -> _Target:
         raise PostingError("That link has no site name")
     if parts.username or parts.password:
         raise PostingError("Links with a user name or password are not allowed")
-    try:
-        port = parts.port
-    except ValueError:
-        raise PostingError("That link has an invalid port") from None
+    _addresses(host, resolve)
+    return url
+
+
+def _addresses(host: str, resolve: Resolver) -> list[str]:
+    """Resolves the host and refuses the whole set if any address is not public."""
     try:
         addrs = [host] if _is_ip(host) else resolve(host)
     except (socket.gaierror, UnicodeError, OSError):
@@ -81,12 +74,7 @@ def _target(url: str, resolve: Resolver = _resolve) -> _Target:
             ip = ip.ipv4_mapped
         if not ip.is_global or ip.is_multicast:
             raise PostingError("That address is on this computer or your local network, so it is not fetched")
-    return _Target(url, parts.scheme, host, port or (443 if parts.scheme == "https" else 80), tuple(addrs))
-
-
-def check_url(url: str, resolve: Resolver = _resolve) -> str:
-    """Returns the URL if it is safe to fetch, otherwise raises PostingError saying why."""
-    return _target(url, resolve).url
+    return addrs
 
 
 def _is_ip(host: str) -> bool:
@@ -99,74 +87,68 @@ def _is_ip(host: str) -> bool:
 
 # ---------- fetching
 
-class _PinnedHTTPConnection(http.client.HTTPConnection):
-    """HTTPConnection that connects to a checked IP while keeping the URL's host for the Host header."""
-
-    def __init__(self, host, port=None, *, pin_host, server_hostname=None, timeout=None):
-        self._pin_host = pin_host
-        self._server_hostname = server_hostname or host
-        super().__init__(host, port, timeout=timeout)
-
-    def connect(self):
-        self.sock = socket.create_connection((self._pin_host, self.port), self.timeout, self.source_address)
-        if self._tunnel_host:
-            self._tunnel()
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None  # we follow redirects ourselves so each hop is checked
 
 
-class _PinnedHTTPSConnection(http.client.HTTPSConnection):
-    """HTTPS version: the certificate and SNI still use the original host name, not the pinned IP."""
-
-    def __init__(self, host, port=None, *, pin_host, server_hostname=None, timeout=None, context=None):
-        self._pin_host = pin_host
-        self._server_hostname = server_hostname or host
-        super().__init__(host, port, timeout=timeout, context=context)
-
-    def connect(self):
-        self.sock = socket.create_connection((self._pin_host, self.port), self.timeout, self.source_address)
-        if self._tunnel_host:
-            self._tunnel()
-        self.sock = self._context.wrap_socket(self.sock, server_hostname=self._server_hostname)
+Dialer = Callable[[tuple[str, int], float], socket.socket]
 
 
-def _request_path(url: str) -> str:
-    parts = urlsplit(url)
-    return (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+def _opener(resolve: Resolver, dial: Dialer) -> urllib.request.OpenerDirector:
+    """An opener whose connections go to the address that was validated, not to whatever the name resolves to later.
 
+    The host is resolved and checked once, inside connect(), and the socket is opened to that address. The Host
+    header and TLS server name (SNI and certificate check) still use the original host name.
+    """
+    class Http(http.client.HTTPConnection):
+        def connect(self):
+            ip = _addresses(self.host, resolve)[0]
+            self.sock = dial((ip, self.port), self.timeout)
 
-def _http_get(target: _Target) -> tuple[int, dict, bytes]:
-    cls = _PinnedHTTPSConnection if target.scheme == "https" else _PinnedHTTPConnection
-    conn = cls(target.host, target.port, pin_host=target.addresses[0],
-               server_hostname=target.host, timeout=TIMEOUT)
-    try:
-        conn.request("GET", _request_path(target.url), headers={
-            "User-Agent": UA,
-            "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5",
-            "Accept-Language": "en-US,en;q=0.8",
-        })
-        r = conn.getresponse()
-        body = r.read(MAX_BYTES + 1)
-        return r.status, {k.lower(): v for k, v in r.getheaders()}, body
-    finally:
-        conn.close()
+    class Https(http.client.HTTPSConnection):
+        def connect(self):
+            ip = _addresses(self.host, resolve)[0]
+            self.sock = self._context.wrap_socket(dial((ip, self.port), self.timeout), server_hostname=self.host)
+
+    class HttpHandler(urllib.request.HTTPHandler):
+        def http_open(self, req):
+            return self.do_open(Http, req)
+
+    class HttpsHandler(urllib.request.HTTPSHandler):
+        def https_open(self, req):
+            return self.do_open(Https, req)
+
+    return urllib.request.build_opener(_NoRedirect, HttpHandler, HttpsHandler)
 
 
 Fetcher = Callable[[str], tuple[int, dict, bytes]]
 
 
-def fetch(url: str, get: Optional[Fetcher] = None, resolve: Resolver = _resolve) -> tuple[str, str]:
+def _http_get(url: str, resolve: Resolver = _resolve, dial: Dialer = socket.create_connection) -> tuple[int, dict, bytes]:
+    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5",
+                                               "Accept-Language": "en-US,en;q=0.8"})
+    opener = _opener(resolve, dial)
+    try:
+        with opener.open(req, timeout=TIMEOUT) as r:
+            body = r.read(MAX_BYTES + 1)
+            return r.status, {k.lower(): v for k, v in r.headers.items()}, body
+    except urllib.error.HTTPError as e:
+        return e.code, {k.lower(): v for k, v in (e.headers or {}).items()}, b""
+
+
+def fetch(url: str, get: Optional[Fetcher] = None, resolve: Resolver = _resolve, dial: Dialer = socket.create_connection) -> tuple[str, str]:
     """Downloads a page, following up to five redirects and checking each address. Returns (final url, html)."""
+    get = get or (lambda u: _http_get(u, resolve, dial))
     for _ in range(MAX_REDIRECTS + 1):
-        target = _target(url, resolve)
+        check_url(url, resolve)
         try:
-            if get is None or get is _http_get:
-                status, headers, body = _http_get(target)
-            else:
-                status, headers, body = get(target.url)
-        except (http.client.HTTPException, socket.timeout, TimeoutError, OSError):
+            status, headers, body = get(url)
+        except (urllib.error.URLError, socket.timeout, TimeoutError, OSError):
             raise PostingError("Could not load that page. The site may be down or blocking automatic requests; "
                                "paste the posting text instead.") from None
         if status in (301, 302, 303, 307, 308) and headers.get("location"):
-            url = urljoin(target.url, headers["location"])
+            url = urljoin(url, headers["location"])
             continue
         if status in (401, 403, 429, 999):
             raise PostingError("That site does not allow automatic reading (it asked for a sign-in or blocked the "
@@ -392,8 +374,8 @@ def read(page_html: str, url: str = "") -> dict:
     return {"source": source, "fields": out}
 
 
-def from_url(url: str, get: Optional[Fetcher] = None, resolve: Resolver = _resolve) -> dict:
-    final, page = fetch(url, get, resolve)
+def from_url(url: str, get: Optional[Fetcher] = None, resolve: Resolver = _resolve, dial: Dialer = socket.create_connection) -> dict:
+    final, page = fetch(url, get, resolve, dial)
     r = read(page, final)
     r["fields"]["url"] = url.strip()[:500]  # keep the link as pasted; the final address may carry tracking
     return r
