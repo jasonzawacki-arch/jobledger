@@ -1,0 +1,58 @@
+# JobLedger design constraints
+
+Status: DRAFT for Jason's review. Codifies the interface that exists (liquid-glass TypeScript SPA, `src/style.css`) and the UX review already in `docs/SPEC.md`; no new style is introduced.
+
+## 1. Where the rules already live
+
+- `docs/SPEC.md` section 4 (UX design review of the core flows) and section 5 (UI improvements U-1 to U-5: 44 px targets, phone board layout, text floors, accessibility to protect, icon and splash); section 6 requirements 9 and 12 (touch pipeline, touch sizing).
+- `BRIEF.md` and `docs/SPEC.md` "Haptics standard (RB-1)": the normative haptic vocabulary, confirm surfaces, stepper surfaces, passive surfaces, with the call-site audit lists.
+- `README.md`: "Liquid-glass interface in light and dark, usable at phone width."
+- Portfolio standard: the Wak Design System in the `daily-app` repo (`docs/wds/DESIGN.md`, `docs/wds/tokens.json`, `docs/design-system.md`). SPEC U-1 already adopts Daily Lift's 44 px bar as the house standard.
+- This file adds the visual style in one place, the wow bar and the UI PR checklist.
+
+## 2. Visual style (as built, `src/style.css`)
+
+- **Liquid glass over a soft gradient.** Body is a vertical gradient from `--bg-2` to `--bg`; panels, tabs, stage strip tiles, columns, cards, chips and inputs sit on translucent glass (`--glass` 0.55 and `--glass-2` 0.72 white in light, 0.06 and 0.10 in dark) with a `--glass-edge`, `--glass-line` hairline and an inset top highlight `--hi`. Backdrop blur is `blur(22px) saturate(170%)`. Decorative orbs live in `src/index.template.html`.
+- **Graceful degradation is mandatory.** `@supports not (backdrop-filter)` and `prefers-reduced-transparency: reduce` both fall back to flat `--panel` surfaces with no blur (`src/style.css` end of the glass block). `prefers-reduced-motion` removes transitions.
+- **Palette.** Light: bg `#e9edf4`, panel `#fff`, ink `#101828`, muted `#5a667a`, accent `#3b4fe0`, good `#167a4a`, warn `#92600a`, bad `#b0352d`. Dark: bg `#0c111b`, panel `#162033`, ink `#eaf0fa`, accent `#8195ff`, good `#5fd39a`, warn `#f0be5c`, bad `#ff8d84`. Follows the system scheme unless `data-theme` is set.
+- **Stage colours** `--st0..--st4` (Saved, Applied, Screen, Interview, Offer): `#7a869c`, `#3b4fe0`, `#0f8aa6`, `#a55bd6`, `#1c9a5d` (dark variants lighter). A stage is always paired with its name or position, not colour alone.
+- **Type.** Display face `Avenir Next` / `Segoe UI Variable Display` / system sans for headings (negative letter-spacing, balanced wrap); body system sans 15px; `--mono` (`JetBrains Mono` or system mono) 11.5px uppercase for eyebrow labels.
+- **Shape.** Panels and columns 14 px radius, tabs and inputs 9 to 12 px, logo tile 9 px. Max content width 1200 px. Board is five columns of at least 220 px with horizontal scroll.
+- **Focus.** `:focus-visible` 2 px accent outline with 2 px offset on buttons, links, inputs.
+- **Haptics.** Normative vocabulary in `docs/SPEC.md` (confirm-type on primary confirms, light ticks on steppers, none on passive reading). Per that addendum, no haptic calls exist yet; binding is owed.
+
+## 3. UX standards
+
+- Add a job in one tap to an inline form with only Company and Title required; paste a posting link or text with minimal typing.
+- The pipeline is obvious at a glance: stage strip with counts always visible, five columns, closed jobs behind an explicit toggle.
+- **Touch.** Phone targets at least 44 px (SPEC U-1; use 48 px for new controls to match the portfolio floor) for buttons, tabs, stage steps and inputs. Moving a job between stages costs at most 2 taps on touch devices (SPEC Req. 9); drag-and-drop is never the only path.
+- **Phone text floor.** Labels at least 12 px, hints at least 13 px (SPEC U-3). The board hint text must describe the interaction the device actually has.
+- **Empty and error states** already set the bar: first-run empty state with a next action, per-column and per-panel empties with guidance, search-no-results with the query echoed and a Clear action, inline form errors with `role="alert"`, a specific actionable save-failure toast, restore behind a two-step confirm that names the job count.
+- **Accessibility to protect** (SPEC U-4): ARIA tablist and roles, `aria-pressed` stage steps, labelled icon buttons, live-region toasts, `focus-visible`, reduced motion and reduced transparency. A TalkBack pass on the board and job views is part of on-device QA.
+- **Copy honesty.** Matching claims use the eval number as measured (80% match accuracy, zero false matches, held-out) or nothing; no "AI-powered" language. Local-first wording: data stays on the phone, optional sync goes to the user's own Drive.
+- Free tier is generous and honest; the one-time Pro price and the free limit are stated plainly.
+
+## 4. The wow bar
+
+| # | Criterion | Check |
+|---|---|---|
+| W1 | **Faster than a spreadsheet.** Add a job quickly from the Board (proposed target: under 15 seconds); a stage change from the board in at most 2 taps on touch. | Timed run on the Fold cover screen. |
+| W2 | **The glass is real and survives its fallbacks.** Depth and blur in light and dark; identical legibility with transparency reduced and without backdrop-filter. | Screenshots in four states: light, dark, reduced-transparency, no-backdrop. |
+| W3 | **The pipeline reads in two seconds:** counts per stage and what needs follow-up today are visible without scrolling on the cover screen. | Glance test. |
+| W4 | **Phone board is not a side-scroll exercise:** one column or stacked stage list at 560 px and below, with the strip as navigation (SPEC U-2). | Cover-screen screenshot. |
+| W5 | **Follow-up is the signature moment:** due state shows as a pill on the card and is collected in Pulse with an Open action. | Seed a due follow-up; check card and Pulse. |
+| W6 | **Haptics per the SPEC addendum:** one confirm-type haptic per primary confirm, ticks on steppers, none on reading surfaces; always paired with a visual or ARIA-live equivalent. | Call-site audit against the H-2, H-3, H-4 lists. |
+| W7 | **Numbers and match claims are honest and traceable** (eval figure as measured, requirement matches show the supporting resume line). | Copy review. |
+
+## 5. UI PR checklist
+
+1. Do all colours come from the `:root` tokens (light and dark), with no new hex in the stylesheet or TypeScript?
+2. Does new UI use the glass tokens, and does it fall back to flat `--panel` under `prefers-reduced-transparency` and without `backdrop-filter`?
+3. Are phone targets at least 44 px and the text at least 12 px (labels) and 13 px (hints), at 560 px width?
+4. Can every drag action also be done by tap (at most 2 taps) on touch?
+5. Does every control have a `:focus-visible` outline, a label and a correct ARIA role or state?
+6. Is a stage, due or error state conveyed by more than colour (name, icon, position or text)?
+7. Does it have designed empty, error and no-results states with a next action?
+8. If it adds a confirm or stepper, does it follow the haptics addendum surface lists, with no haptic on passive surfaces?
+9. Does the copy avoid inflated matching claims and "AI-powered" language?
+10. Does the PR show phone-width and desktop screenshots (light and dark), or name what was not run?
