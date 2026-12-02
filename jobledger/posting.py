@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import datetime as dt
 import html
+import http.client
 import ipaddress
 import json
 import re
@@ -106,7 +107,7 @@ def fetch(url: str, get: Fetcher = _http_get, resolve: Resolver = _resolve) -> t
         check_url(url, resolve)
         try:
             status, headers, body = get(url)
-        except (urllib.error.URLError, socket.timeout, TimeoutError, OSError):
+        except (urllib.error.URLError, socket.timeout, TimeoutError, OSError, http.client.HTTPException, ValueError):
             raise PostingError("Could not load that page. The site may be down or blocking automatic requests; "
                                "paste the posting text instead.") from None
         if status in (301, 302, 303, 307, 308) and headers.get("location"):
@@ -236,39 +237,32 @@ def _job_postings(blocks: list[str]):
 
 
 def _s(v) -> str:
+    # Page data is untrusted: a name can be a string, an object, or a list of either. Pick the first usable text.
     if isinstance(v, dict):
-        v = v.get("name") or v.get("@value") or ""
+        return _s(v.get("name") or v.get("@value"))
     if isinstance(v, list):
-        v = next((_s(x) for x in v if _s(x)), "")
-    return " ".join(html.unescape(str(v or "")).split())
-
-
-def _addresses(addr) -> list[str]:
-    """Readable places from a schema.org address: a string, a PostalAddress dict, or a list of either."""
-    if isinstance(addr, str):
-        s = _s(addr)
-        return [s] if s else []
-    if isinstance(addr, list):
-        places: list[str] = []
-        for a in addr:
-            places.extend(_addresses(a))
-        return places
-    if isinstance(addr, dict):
-        city, region = _s(addr.get("addressLocality")), _s(addr.get("addressRegion"))
-        country = _s(addr.get("addressCountry"))
-        p = ", ".join(x for x in (city, region) if x) or country
-        return [p] if p else []
-    return []
+        return next((s for s in (_s(x) for x in v) if s), "")
+    if v is None:
+        return ""
+    return " ".join(html.unescape(str(v)).split())
 
 
 def _location(jp: dict) -> str:
-    places: list[str] = []
+    places = []
     locs = jp.get("jobLocation") or []
     for loc in locs if isinstance(locs, list) else [locs]:
+        # a place holds one address or a list of them; a bare string is taken as the address, anything else is skipped
         addr = loc.get("address", loc) if isinstance(loc, dict) else loc
-        for p in _addresses(addr):
-            if p not in places:
-                places.append(p)
+        for a in addr if isinstance(addr, list) else [addr]:
+            if isinstance(a, str):
+                place = _s(a)
+            elif isinstance(a, dict):
+                city, region = _s(a.get("addressLocality")), _s(a.get("addressRegion"))
+                place = ", ".join(x for x in (city, region) if x) or _s(a.get("addressCountry"))
+            else:
+                continue
+            if place and place not in places:
+                places.append(place)
     remote = "TELECOMMUTE" in str(jp.get("jobLocationType", "")).upper()
     text = "; ".join(places[:3]) + (" +" if len(places) > 3 else "")
     if remote:
@@ -315,41 +309,49 @@ def _date(v) -> str:
         return ""
 
 
+def _posting_fields(jp: dict) -> dict:
+    out: dict = {}
+    out["title"] = _s(jp.get("title"))
+    out["company"] = _s(jp.get("hiringOrganization"))
+    out["location"] = _location(jp)
+    out["pay"] = _pay(jp)
+    out["posted_on"] = _date(jp.get("datePosted"))
+    desc = jp.get("description")
+    out["description"] = html_to_text(desc) if isinstance(desc, str) else ""
+    return out
+
+
+def _page_fields(p: _Page) -> dict:
+    out: dict = {}
+    out["title"] = _s(p.meta.get("og:title") or p.title)
+    out["company"] = _s(p.meta.get("og:site_name"))
+    out["description"] = _s(p.meta.get("og:description") or p.meta.get("description"))
+    return out
+
+
 def read(page_html: str, url: str = "") -> dict:
-    """Pulls the job fields out of a posting page. Only fields actually found are returned."""
+    """Pulls the job fields out of a posting page. Only fields actually found are returned.
+
+    Raises PostingError and nothing else: if the structured data is malformed in any way, the page's own title
+    and description are used instead.
+    """
     p = _Page()
     try:
         p.feed(page_html)
         p.close()
     except Exception:  # pragma: no cover - HTMLParser is forgiving, but never fail the request over markup
         pass
-    jp = next(_job_postings(p.ld), None)
-    out: dict = {}
+    out: Optional[dict] = None
     source = "page"
-    if jp:
-        # The JSON-LD block is page data we do not control; if any field cannot be read, use the page instead of
-        # turning an unexpected value (a list where a dict was expected, say) into a failed request.
-        try:
-            fields = {
-                "title": _s(jp.get("title")),
-                "company": _s(jp.get("hiringOrganization")),
-                "location": _location(jp),
-                "pay": _pay(jp),
-                "posted_on": _date(jp.get("datePosted")),
-                "description": html_to_text(str(jp.get("description") or "")),
-            }
-        except Exception:
-            fields = {}
-        fields = {k: v for k, v in fields.items() if v}
+    try:
+        jp = next(_job_postings(p.ld), None)
+        fields = _posting_fields(jp) if jp else {}
         if fields.get("title") or fields.get("description"):
             out, source = fields, "posting"
-    if source == "page":
-        title = p.meta.get("og:title") or p.title
-        out = {
-            "title": _s(title),
-            "company": _s(p.meta.get("og:site_name")),
-            "description": _s(p.meta.get("og:description") or p.meta.get("description")),
-        }
+    except Exception:  # untrusted structured data must not turn into a server error
+        out = None
+    if out is None:
+        out = _page_fields(p)
     if url:
         out["url"] = url
     limits = {"company": 120, "title": 160, "location": 120, "pay": 80, "description": 60000, "url": 500}

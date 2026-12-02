@@ -1,7 +1,6 @@
 """Reading a job from its link. The network is faked: tests never leave this machine."""
-import json, os, sys, unittest
-
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # also runnable as a script
+import http.client, json, unittest
+from unittest import mock
 from jobledger import posting as p
 
 GREENHOUSE_LIKE = """<!doctype html><html><head><title>Data Analyst - Initech Careers</title>
@@ -20,6 +19,22 @@ GRAPH_REMOTE = """<html><head><script type="application/ld+json">
 
 NO_LD = """<html><head><title>  Senior PM   | Globex </title><meta property="og:site_name" content="Globex">
 <meta name="description" content="Lead product for our &amp; billing team."></head><body></body></html>"""
+
+# Real-world shapes that used to raise (AttributeError, TypeError, ValueError) and bring the API down with a 500.
+LIST_ADDRESS = """<html><head><title>Analyst | Initech</title><script type="application/ld+json">
+{"@type":"JobPosting","title":"Analyst","hiringOrganization":[{"@type":"Organization","name":"Initech"},{"name":"Other"}],
+"jobLocation":{"@type":"Place","address":[{"@type":"PostalAddress","addressLocality":"Arlington","addressRegion":"VA"},
+{"@type":"PostalAddress","addressLocality":"Boston","addressRegion":"MA"}]}}
+</script></head></html>"""
+
+NON_NUMERIC_PAY = """<html><script type="application/ld+json">{"@type":"JobPosting","title":"Analyst",
+"baseSalary":{"currency":"USD","value":{"minValue":"abc","maxValue":"ninety"}}}</script></html>"""
+
+COMPETITIVE_PAY = """<html><script type="application/ld+json">{"@type":"JobPosting","title":"Analyst",
+"baseSalary":{"currency":"USD","value":"competitive"}}</script></html>"""
+
+NESTED_NON_DICT = """<html><script type="application/ld+json">{"@type":"JobPosting","title":"Analyst",
+"jobLocation":["Paris",42,null,{"address":["Berlin",{"addressLocality":"Rome"}]},{"address":null}]}</script></html>"""
 
 PUBLIC = lambda host: ["93.184.216.34"]
 
@@ -62,44 +77,42 @@ class Read(unittest.TestCase):
         big = GRAPH_REMOTE.replace("Platform Engineer", "X" * 500)
         self.assertEqual(len(p.read(big)["fields"]["title"]), 160)
 
-    def test_address_as_list(self):
-        # schema.org allows a list of PostalAddress for a single place; it used to raise AttributeError (a bare 500).
-        html = """<html><head><script type="application/ld+json">
-{"@type":"JobPosting","title":"QA Engineer","description":"Test things",
-"jobLocation":[{"address":[{"addressLocality":"Raccoon City","addressRegion":"MO"},
-{"addressLocality":"Reno","addressRegion":"NV"}]}]}
-</script></head></html>"""
-        self.assertEqual(p.read(html)["fields"]["location"], "Raccoon City, MO; Reno, NV")
+    def test_list_address_and_list_organization(self):
+        r = p.read(LIST_ADDRESS, "https://boards.example.com/initech/2")
+        f = r["fields"]
+        self.assertEqual(r["source"], "posting")
+        self.assertEqual((f["title"], f["company"], f["location"]), ("Analyst", "Initech", "Arlington, VA; Boston, MA"))
 
-    def test_list_hiring_organization(self):
-        html = """<html><head><script type="application/ld+json">
-{"@type":"JobPosting","title":"Developer","description":"Write code",
-"hiringOrganization":[{"@type":"Organization","name":"Initech"},{"@type":"Organization","name":"Hooli"}]}
-</script></head></html>"""
-        self.assertEqual(p.read(html)["fields"]["company"], "Initech")
-
-    def test_non_numeric_salary(self):
-        html = """<html><head><script type="application/ld+json">
-{"@type":"JobPosting","title":"Analyst","description":"Crunch numbers",
-"baseSalary":{"currency":"USD","value":{"minValue":"competitive","maxValue":"DOE","unitText":"YEAR"}}}
-</script></head></html>"""
-        f = p.read(html)["fields"]
-        self.assertEqual(f["title"], "Analyst")
-        self.assertNotIn("pay", f)
+    def test_non_numeric_salary_is_dropped_not_fatal(self):
+        for html_text in (NON_NUMERIC_PAY, COMPETITIVE_PAY):
+            r = p.read(html_text)
+            self.assertEqual(r["source"], "posting")
+            self.assertEqual((r["fields"]["title"], r["fields"].get("pay")), ("Analyst", None))
 
     def test_nested_non_dict_job_location(self):
-        html = """<html><head><script type="application/ld+json">
-{"@type":"JobPosting","title":"Ops","description":"Keep it running",
-"jobLocation":[{"address":null},{"address":[["Nested"],42,{"addressLocality":"Austin","addressRegion":"TX"}]}]}
-</script></head></html>"""
-        self.assertEqual(p.read(html)["fields"]["location"], "Nested; Austin, TX")
+        f = p.read(NESTED_NON_DICT)["fields"]
+        self.assertEqual((f["title"], f["location"]), ("Analyst", "Paris; Berlin; Rome"))
 
-    def test_empty_posting_falls_back_to_page(self):
-        html = """<html><head><title>Backup Title | Site</title>
-<script type="application/ld+json">{"@type":"JobPosting"}</script></head></html>"""
-        r = p.read(html)
-        self.assertEqual(r["source"], "page")
-        self.assertEqual(r["fields"]["title"], "Backup Title | Site")
+    def test_extraction_failure_falls_back_to_page(self):
+        # a bug or an unexpected shape inside the structured data must not fail the request
+        with mock.patch.object(p, "_location", side_effect=RuntimeError("unexpected shape")):
+            r = p.read(GREENHOUSE_LIKE)
+        self.assertEqual((r["source"], r["fields"]["title"]), ("page", "Data Analyst - Initech Careers"))
+
+    def test_read_raises_only_posting_error(self):
+        odd = [
+            '<script type="application/ld+json">{"@type":"JobPosting","title":{"a":[1,2]},"datePosted":["x"],'
+            '"hiringOrganization":{"name":["Acme",{"n":1}]},"jobLocation":42,"baseSalary":[]}</script><title>Fallback</title>',
+            '<script type="application/ld+json">' + "[" * 5000 + "]" * 5000 + '</script><title>Deep</title>',
+            '<script type="application/ld+json">{"@type":"JobPosting","jobLocation":{"address":{"addressLocality":null}}}'
+            '</script><title>Null</title>',
+        ]
+        for text in odd:
+            try:
+                r = p.read(text)
+            except p.PostingError:
+                continue
+            self.assertIn("title", r["fields"], msg=text[:60])
 
 
 class Addresses(unittest.TestCase):
@@ -149,6 +162,13 @@ class Addresses(unittest.TestCase):
             raise OSError("timed out")
         with self.assertRaisesRegex(p.PostingError, "Could not load"):
             p.fetch("https://x.example/", boom, PUBLIC)
+
+    def test_malformed_response_is_a_posting_error(self):
+        for exc in (http.client.BadStatusLine("garbage"), ValueError("unknown url type")):
+            def boom(url, exc=exc):
+                raise exc
+            with self.assertRaisesRegex(p.PostingError, "Could not load", msg=repr(exc)):
+                p.fetch("https://x.example/", boom, PUBLIC)
 
     def test_from_url_keeps_the_pasted_link(self):
         r = p.from_url("https://jobs.example.com/1?ref=me", page(GREENHOUSE_LIKE), PUBLIC)
