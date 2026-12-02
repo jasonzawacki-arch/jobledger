@@ -75,8 +75,7 @@ class DriveFile {
   private async call(url: string, init: RequestInit = {}): Promise<Response> {
     const r = await fetch(url, { ...init, headers: { Authorization: 'Bearer ' + this.tok(), ...(init.headers || {}) } });
     if (r.status === 401) throw Object.assign(new Error('Google access expired.'), { expired: true });
-    if (r.status === 404) throw Object.assign(new Error('Google Drive answered 404.'), { missing: true });
-    if (!r.ok) throw new Error('Google Drive answered ' + r.status + '.');
+    if (!r.ok) throw Object.assign(new Error('Google Drive answered ' + r.status + '.'), { status: r.status });
     return r;
   }
   async find(): Promise<string | null> {
@@ -84,15 +83,17 @@ class DriveFile {
     const r = await (await this.call(`${API}/drive/v3/files?spaces=appDataFolder&q=${q}&fields=files(id)&orderBy=modifiedTime desc`)).json();
     return (r.files && r.files[0] && r.files[0].id) || null;
   }
-  /** Throws when the body is not a sync file: a null here would let a merge overwrite the remote copy. */
+  /** Throws when the file is not a readable sync file: the caller must not overwrite what it could not read. */
   async read(id: string): Promise<SyncFile> {
     const r = await this.call(`${API}/drive/v3/files/${id}?alt=media`);
-    let doc: any = null;
+    let doc: any;
     try {
       doc = await r.json();
-    } catch (e) {}
+    } catch (e) {
+      doc = null;
+    }
     if (!doc || typeof doc !== 'object' || !doc.items || typeof doc.items !== 'object') {
-      throw new Error("The file in Drive could not be read. Sync stopped and nothing was changed in Drive.");
+      throw new Error('The sync file in your Google Drive could not be read. Nothing was changed; try Sync again.');
     }
     return doc as SyncFile;
   }
@@ -260,11 +261,6 @@ export class Sync {
       }
       this.set({ busy: false, last: Date.now(), tap: false, msg: '' });
     } catch (e: any) {
-      if (e && e.missing) {
-        // the Drive copy was deleted while the question was open: the next sync looks again and asks afresh
-        this.forget();
-        return this.set({ busy: false, msg: 'The copy in your Google Drive was deleted. Tap Sync now to try again.' });
-      }
       this.fail(e);
     }
   }
@@ -275,13 +271,26 @@ export class Sync {
     }
     this.set({ busy: false, msg: 'Sync failed: ' + ((e && e.message) || e) });
   }
-  /** Forgets the saved file id (Drive answered 404: the file was deleted) so the next lookup starts from find(). */
-  private forget() {
-    this.fileId = null;
-    this.save();
+  /** Runs one Drive call on the saved file. A 404 means the file is gone (deleted in Drive, or the saved id is stale): forget the id, look the file up again and run the call once more (none found: the call creates it). */
+  private async onFile<T>(op: (id: string | null) => Promise<T>): Promise<T> {
+    try {
+      return await op(this.fileId);
+    } catch (e: any) {
+      if (!e || e.status !== 404) throw e;
+      this.fileId = null;
+      this.save();
+      this.fileId = await this.file.find();
+      this.save();
+      return op(this.fileId);
+    }
+  }
+  private async readRemote(): Promise<SyncFile | null> {
+    if (!this.fileId) this.fileId = await this.file.find();
+    return this.onFile(async (id) => (id ? this.file.read(id) : null));
   }
   private async upload(items: Items) {
-    this.fileId = await this.file.write(this.fileId, { app: this.app, version: 1, at: Date.now(), items });
+    const body: SyncFile = { app: this.app, version: 1, at: Date.now(), items };
+    this.fileId = await this.onFile((id) => this.file.write(id, body));
   }
   private async merge(remote: SyncFile | null) {
     const local = await this.adapter.items();
@@ -289,16 +298,12 @@ export class Sync {
     if (r.toLocal.length) await this.adapter.apply(r.merged, r.toLocal);
     if (r.toRemote || !remote) await this.upload(r.merged);
   }
-  /** A 404 on the read or the write means the saved file is gone: the sync runs once more from find(), reading fresh. */
-  private async run(again = true): Promise<void> {
+  private async run() {
     this.set({ busy: true, msg: 'Syncing...' });
     try {
-      if (!this.fileId) this.fileId = await this.file.find();
-      let remote: SyncFile | null = null;
-      if (this.fileId) {
-        remote = await this.file.read(this.fileId);
-        if (remote && remote.app !== this.app) throw new Error('The file in Drive belongs to another app.');
-      }
+      // A read that fails (unreadable file, network, Drive error) throws here, before anything is written.
+      const remote = await this.readRemote();
+      if (remote && remote.app !== this.app) throw new Error('The file in Drive belongs to another app.');
       if (remote && !this.state.last && this.adapter.hasData() && Object.keys(remote.items || {}).length) {
         this.pendingRemote = remote;
         return this.set({ busy: false, choose: true, msg: '' });
@@ -306,10 +311,6 @@ export class Sync {
       await this.merge(remote);
       this.set({ busy: false, last: Date.now(), tap: false, msg: '' });
     } catch (e: any) {
-      if (e && e.missing && again) {
-        this.forget();
-        return this.run(false);
-      }
       this.fail(e);
     }
   }
