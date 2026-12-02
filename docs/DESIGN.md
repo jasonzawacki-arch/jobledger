@@ -2,6 +2,23 @@
 
 Status: DRAFT for Jason's review. Codifies the interface that exists (liquid-glass TypeScript SPA, `src/style.css`) and the UX review already in `docs/SPEC.md`; no new style is introduced.
 
+**How to read this file.** It is an index and consolidation of design rules that were already written down. Bracketed references name the source. Anything marked *(inferred, confirm with Jason)* is my synthesis from code or neighbouring documents and is not stated in any source I found. Sources listed as *not found* are cited by the repo but absent from every location I could search (see the Sources section).
+
+## 0. Sources of record (found; cite these, do not re-derive)
+
+| Path | Covers |
+|---|---|
+| `BRIEF.md` | Android productize plan (committed 2026-12-01 from the app-plans document `jobledger-android.md`); "Haptics (portfolio design standard, Jason 2026-11-24)" section |
+| `docs/SPEC.md` | Review and refined requirements: section 4 UX review of core flows, section 5 UI improvements U-1 to U-5, requirements 9 and 12, "Haptics standard (RB-1)" addendum H-1 to H-5 |
+| `README.md` | "Liquid-glass interface in light and dark, usable at phone width"; screenshots `docs/board-light.png`, `job-dark.png`, `pulse-phone.png`, `docs/screenshots/` |
+| `src/style.css`, `src/index.template.html` | The glass tokens and orbs as built |
+| `docs/play-listing-copy.md` | Listing copy rules |
+| Drive (app-plans mirror, Oct 30): `jobledger-android.md`, `jobledger-review-and-requirements.md`, `COPILOT-JobLedger.md` | Source of BRIEF.md and SPEC.md |
+| `jasonzawacki-arch/daily-app` `docs/wds/DESIGN.md`, `docs/ux-quality-bar.md` | Portfolio standard and the 44 px bar SPEC U-1 adopts |
+
+Cited but **not found on disk, in Drive, in any branch, or in GitHub issues** (likely lived only in the previous coordinator's workspace or memory): the Portfolio Design Playbook (2026-11-28; cited by WDS steps), the Wow Substrate Spec v1.0 / v1.2 (2026-11-14; cited by the Wow items), and the Maren/Muse `app-plans` workspace copies of the app plans (the Drive folder holds an Oct 30 snapshot only). Their rules survive only where quoted in the repo files and GitHub issues listed here.
+No JobLedger-specific wow or visual-style document was found anywhere; the visual style below is read from `src/style.css` and README.
+
 ## 1. Where the rules already live
 
 - `docs/SPEC.md` section 4 (UX design review of the core flows) and section 5 (UI improvements U-1 to U-5: 44 px targets, phone board layout, text floors, accessibility to protect, icon and splash); section 6 requirements 9 and 12 (touch pipeline, touch sizing).
@@ -36,15 +53,15 @@ Status: DRAFT for Jason's review. Codifies the interface that exists (liquid-gla
 
 | # | Criterion | Check |
 |---|---|---|
-| W1 | **Faster than a spreadsheet.** Add a job quickly from the Board (proposed target: under 15 seconds); a stage change from the board in at most 2 taps on touch. | Timed run on the Fold cover screen. |
-| W2 | **The glass is real and survives its fallbacks.** Depth and blur in light and dark; identical legibility with transparency reduced and without backdrop-filter. | Screenshots in four states: light, dark, reduced-transparency, no-backdrop. |
-| W3 | **The pipeline reads in two seconds:** counts per stage and what needs follow-up today are visible without scrolling on the cover screen. | Glance test. |
-| W4 | **Phone board is not a side-scroll exercise:** one column or stacked stage list at 560 px and below, with the strip as navigation (SPEC U-2). | Cover-screen screenshot. |
-| W5 | **Follow-up is the signature moment:** due state shows as a pill on the card and is collected in Pulse with an Open action. | Seed a due follow-up; check card and Pulse. |
-| W6 | **Haptics per the SPEC addendum:** one confirm-type haptic per primary confirm, ticks on steppers, none on reading surfaces; always paired with a visual or ARIA-live equivalent. | Call-site audit against the H-2, H-3, H-4 lists. |
-| W7 | **Numbers and match claims are honest and traceable** (eval figure as measured, requirement matches show the supporting resume line). | Copy review. |
+| W1 [BRIEF.md/SPEC.md: tracker slower than a spreadsheet loses; Req. 9 at most 2 taps] | **Faster than a spreadsheet.** Add a job quickly from the Board (proposed target: under 15 seconds); a stage change from the board in at most 2 taps on touch. | Timed run on the Fold cover screen. |
+| W2 [README; style.css fallbacks; SPEC U-4] | **The glass is real and survives its fallbacks.** Depth and blur in light and dark; identical legibility with transparency reduced and without backdrop-filter. | Screenshots in four states: light, dark, reduced-transparency, no-backdrop. |
+| W3 (inferred from SPEC section 4, confirm with Jason) | **The pipeline reads in two seconds:** counts per stage and what needs follow-up today are visible without scrolling on the cover screen. | Glance test. |
+| W4 [SPEC U-2] | **Phone board is not a side-scroll exercise:** one column or stacked stage list at 560 px and below, with the strip as navigation (SPEC U-2). | Cover-screen screenshot. |
+| W5 [SPEC section 4 follow-up tracking] | **Follow-up is the signature moment:** due state shows as a pill on the card and is collected in Pulse with an Open action. | Seed a due follow-up; check card and Pulse. |
+| W6 [SPEC haptics addendum] | **Haptics per the SPEC addendum:** one confirm-type haptic per primary confirm, ticks on steppers, none on reading surfaces; always paired with a visual or ARIA-live equivalent. | Call-site audit against the H-2, H-3, H-4 lists. |
+| W7 [BRIEF.md copy rules] | **Numbers and match claims are honest and traceable** (eval figure as measured, requirement matches show the supporting resume line). | Copy review. |
 
-## 5. UI PR checklist
+## 5. UI PR checklist (synthesised from the sources above: inferred, confirm with Jason)
 
 1. Do all colours come from the `:root` tokens (light and dark), with no new hex in the stylesheet or TypeScript?
 2. Does new UI use the glass tokens, and does it fall back to flat `--panel` under `prefers-reduced-transparency` and without `backdrop-filter`?
