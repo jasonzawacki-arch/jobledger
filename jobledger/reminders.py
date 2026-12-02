@@ -36,7 +36,10 @@ def details(job: dict) -> str:
 
 
 def _esc(text: str) -> str:
-    return text.replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\r\n", "\n").replace("\n", "\\n")
+    """RFC 5545 text escaping. A lone \\r is folded into the same \\n as CRLF and LF, so a stored value
+    like 'A\\rBEGIN:VEVENT' cannot break the line it is written into (e.g. a second SUMMARY)."""
+    return (text.replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,")
+            .replace("\r\n", "\n").replace("\r", "\n").replace("\n", "\\n"))
 
 
 def _fold(line: str) -> str:
