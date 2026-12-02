@@ -290,7 +290,7 @@ export class Sync {
     if (r.toRemote || !remote) await this.upload(r.merged);
   }
   /** A 404 on the read or the write means the saved file is gone: the sync runs once more from find(), reading fresh. */
-  private async run(again = true) {
+  private async run(again = true): Promise<void> {
     this.set({ busy: true, msg: 'Syncing...' });
     try {
       if (!this.fileId) this.fileId = await this.file.find();
