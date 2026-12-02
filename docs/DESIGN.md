@@ -2,7 +2,7 @@
 
 Status: DRAFT for Jason's review. Codifies the interface that exists (liquid-glass TypeScript SPA, `src/style.css`) and the UX review already in `docs/SPEC.md`; no new style is introduced.
 
-**How to read this file.** It is an index and consolidation of design rules that were already written down. Bracketed references name the source. Anything marked *(inferred, confirm with Jason)* is my synthesis from code or neighbouring documents and is not stated in any source I found. Sources listed as *not found* are cited by the repo but absent from every location I could search (see section 6).
+**How to read this file.** It is an index and consolidation of design rules that were already written down. Bracketed references name the source. Anything marked *(inferred, confirm with Jason)* is my synthesis from code or neighbouring documents and is not stated in any source I found. The portfolio standard and the app plans are copied into `docs/design/` so every citation resolves inside this repo (section 6).
 
 ## 1. Visual style
 
@@ -32,7 +32,7 @@ Status: DRAFT for Jason's review. Codifies the interface that exists (liquid-gla
 |---|---|---|
 | W1 [BRIEF.md/SPEC.md: tracker slower than a spreadsheet loses; Req. 9 at most 2 taps] | **Faster than a spreadsheet.** Add a job quickly from the Board (proposed target: under 15 seconds); a stage change from the board in at most 2 taps on touch. | Timed run on the Fold cover screen. |
 | W2 [README; style.css fallbacks; SPEC U-4] | **The glass is real and survives its fallbacks.** Depth and blur in light and dark; identical legibility with transparency reduced and without backdrop-filter. | Screenshots in four states: light, dark, reduced-transparency, no-backdrop. |
-| W3 (inferred from SPEC section 4, confirm with Jason) | **The pipeline reads in two seconds:** counts per stage and what needs follow-up today are visible without scrolling on the cover screen. | Glance test. |
+| W3 [`docs/SPEC.md` section 4: the stage strip "is clear at a glance"; `docs/design/portfolio-design-playbook-2026-11-28/portfolio-design-playbook.md` section 2: "The top of the screen is understandable in one to two seconds"] | **The pipeline reads in two seconds:** counts per stage and what needs follow-up today are visible without scrolling on the cover screen. | Glance test. |
 | W4 [SPEC U-2] | **Phone board is not a side-scroll exercise:** one column or stacked stage list at 560 px and below, with the strip as navigation (SPEC U-2). | Cover-screen screenshot. |
 | W5 [SPEC section 4 follow-up tracking] | **Follow-up is the signature moment:** due state shows as a pill on the card and is collected in Pulse with an Open action. | Seed a due follow-up; check card and Pulse. |
 | W6 [SPEC haptics addendum] | **Haptics per the SPEC addendum:** one confirm-type haptic per primary confirm, ticks on steppers, none on reading surfaces; always paired with a visual or ARIA-live equivalent. | Call-site audit against the H-2, H-3, H-4 lists. |
@@ -64,18 +64,19 @@ Every deeper design document found, with what it covers. Existing docs stay as s
 | `README.md` | "Liquid-glass interface in light and dark, usable at phone width"; screenshots `docs/board-light.png`, `job-dark.png`, `pulse-phone.png`, `docs/screenshots/` |
 | `src/style.css`, `src/index.template.html` | The glass tokens and orbs as built |
 | `docs/play-listing-copy.md` | Listing copy rules |
-| Drive (app-plans mirror, Oct 30): `jobledger-android.md`, `jobledger-review-and-requirements.md`, `COPILOT-JobLedger.md` | Source of BRIEF.md and SPEC.md |
-| `jasonzawacki-arch/daily-app` `docs/wds/DESIGN.md`, `docs/ux-quality-bar.md` | Portfolio standard and the 44 px bar SPEC U-1 adopts |
+| `docs/design/jobledger-android.md`, `docs/design/jobledger-review-and-requirements.md` | The app plans BRIEF.md and SPEC.md were committed from: Android productize plan, code review and refined requirements |
+| `docs/design/portfolio-design-playbook-2026-11-28/portfolio-design-playbook.md`, `docs/design/portfolio-design-playbook-2026-11-28/wds/DESIGN.md` | Portfolio standard (Wak Design System v1): ethos, haptics 1.5, habits 1.6, touch floor 48dp, acceptance checklist section 6; SPEC U-1 sets this app's 44 px phone floor |
+| `docs/design/wow-substrate-spec.md` | Pointer to the Wow Substrate Spec v1.2 (kept in the Daily Lift repo) plus the five-token haptic summary; the spec names JobLedger's signature object as the pipeline board |
+| `docs/design/design-first-playbook.md` | Portfolio-wide design-first gate (Jason, 2026-11-08) |
 
-Cited but **not found on disk, in Drive, in any branch, or in GitHub issues** (likely lived only in the previous coordinator's workspace or memory): the Portfolio Design Playbook (2026-11-28; cited by WDS steps), the Wow Substrate Spec v1.0 / v1.2 (2026-11-14; cited by the Wow items), and the Maren/Muse `app-plans` workspace copies of the app plans (the Drive folder holds an Oct 30 snapshot only). Their rules survive only where quoted in the repo files and GitHub issues listed here.
-No JobLedger-specific wow or visual-style document was found anywhere; the visual style below is read from `src/style.css` and README.
+The playbook and app plans were previously only in Maren's workspace; they are now copied verbatim from her 2026-12-02 handover. Paths inside them that name the old workspace are historical. No JobLedger-specific visual-style document exists beyond them; the visual style above is read from `src/style.css` and README.
 
 ### Where the rules live (summary)
 
 - `docs/SPEC.md` section 4 (UX design review of the core flows) and section 5 (UI improvements U-1 to U-5: 44 px targets, phone board layout, text floors, accessibility to protect, icon and splash); section 6 requirements 9 and 12 (touch pipeline, touch sizing).
 - `BRIEF.md` and `docs/SPEC.md` "Haptics standard (RB-1)": the normative haptic vocabulary, confirm surfaces, stepper surfaces, passive surfaces, with the call-site audit lists.
 - `README.md`: "Liquid-glass interface in light and dark, usable at phone width."
-- Portfolio standard: the Wak Design System in the `daily-app` repo (`docs/wds/DESIGN.md`, `docs/wds/tokens.json`, `docs/design-system.md`). SPEC U-1 already adopts Daily Lift's 44 px bar as the house standard.
+- Portfolio standard: the Wak Design System (`docs/design/portfolio-design-playbook-2026-11-28/wds/DESIGN.md`, `docs/design/portfolio-design-playbook-2026-11-28/portfolio-design-playbook.md`). SPEC U-1 already adopts a 44 px phone bar as the house standard.
 - This file adds the visual style in one place, the wow bar and the UI PR checklist.
 
 ## UI PR checklist
@@ -110,4 +111,4 @@ Every design or UX decision goes here, dated, with who decided it and where it i
 | 2026-10-22 | Desktop capture companion (bookmarklet to own-device handoff) is in v1 scope; production appId com.jasonzawacki.jobledger is permanent | Jason | docs/SPEC.md decisions added 2026-10-22 | - |
 | 2026-11-24 | Haptics are a portfolio-wide design standard: confirm-type on primary confirms, light ticks on steppers, none on passive reading | Jason | BRIEF.md Haptics section; docs/SPEC.md addendum H-1 to H-5 | - |
 | 2026-12-02 | SUPERSEDED: canonical haptics confirm/tick/toggle/warn (Android CONFIRM/SEGMENT_TICK/TOGGLE_ON\|OFF/REJECT) | Jason (ops-seat chat 2026-12-02) | ops-seat chat 2026-12-02 | superseded by the revised haptic vocabulary row below |
-| 2026-12-02 | Haptic vocabulary: tapLight/confirmSuccess/selectionTick canonical + warn + toggle added | Jason | ops-seat chat 2026-12-02 | supersedes the earlier confirm/tick/toggle/warn row and the "nothing outside these three tokens ships" line (Wow Substrate Spec v1.2 W-HAPTIC; file: goals/post-beta-app-portfolio-queue/files/wow-substrate-spec.md, being imported from Maren's export) |
+| 2026-12-02 | Haptic vocabulary: tapLight/confirmSuccess/selectionTick canonical + warn + toggle added | Jason | ops-seat chat 2026-12-02 | supersedes the earlier confirm/tick/toggle/warn row and the "nothing outside these three tokens ships" line (Wow Substrate Spec v1.2 W-HAPTIC; amended in the Daily Lift copy, summarised in docs/design/wow-substrate-spec.md) |
