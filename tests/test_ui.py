@@ -1,15 +1,24 @@
 """Browser tests: drive the real UI against a real server. Skipped when Playwright or the built UI is missing."""
-import os, tempfile, unittest
+import os, sys, tempfile, unittest
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 DIST = Path(__file__).resolve().parent.parent / "dist" / "index.html"
 SHOTS = os.environ.get("JL_SHOTS")
 try:
     from playwright.sync_api import sync_playwright
-except ImportError:  # pragma: no cover
+    from tests.test_api import Server
+except ImportError:  # pragma: no cover - needs Playwright and the server's dependencies
     sync_playwright = None
+    Server = None
 
-from tests.test_api import Server
+READ_SHELL = ("(async () => {"
+              " const k = (await caches.keys()).find((n) => n.startsWith('jobledger-shell-'));"
+              " if (!k) return null;"
+              " const r = await (await caches.open(k)).match('/');"
+              " return r ? await r.text() : null;"
+              "})()")
 
 
 def utc_stamp(pg, y, mo, d, h, mi):
@@ -19,7 +28,7 @@ def utc_stamp(pg, y, mo, d, h, mi):
     return dt.datetime(y, mo, d, h, mi, tzinfo=zoneinfo.ZoneInfo(tz)).astimezone(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
 
-@unittest.skipUnless(sync_playwright and DIST.exists(), "needs playwright and `npm run build`")
+@unittest.skipUnless(sync_playwright and Server and DIST.exists(), "needs playwright, the server deps, and `npm run build`")
 class UI(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -173,6 +182,28 @@ class UI(unittest.TestCase):
         sw = urllib.request.urlopen(self.s.base + "/sw.js"); self.assertIn("javascript", sw.headers["Content-Type"])
         self.assertNotIn("/api/", sw.read().decode().split("startsWith")[0])  # never caches data
         with self.assertRaises(Exception): urllib.request.urlopen(self.s.base + "/secret.txt")
+
+    def test_offline_shell_ignores_error_navigations(self):
+        # Issue #44: only a good copy of the '/' document may fill the offline shell. An error
+        # page (here: a 404) must never replace it, or that page is what the app shows offline.
+        pg = self.page()
+        pg.evaluate("navigator.serviceWorker.register('/sw.js').then(() => navigator.serviceWorker.ready)")
+        pg.wait_for_function("navigator.serviceWorker.controller !== null", timeout=15000)
+        pg.wait_for_function("(async () => {"
+                             " const k = (await caches.keys()).find((n) => n.startsWith('jobledger-shell-'));"
+                             " return !!k && !!(await (await caches.open(k)).match('/'));"
+                             "})()", timeout=15000)
+        shell = pg.evaluate(READ_SHELL)
+        self.assertIsNotNone(shell, "the good shell is cached on install")
+        script = pg.get_attribute("script[src]", "src")
+        self.assertIn(script, shell)  # the cached copy is the real document, not an error page
+        # a navigation to a 404 is not the shell: it must not land in the cache under '/'
+        pg.goto(self.s.base + "/secret.txt")
+        self.assertEqual(pg.evaluate(READ_SHELL), shell)
+        # and offline, the last good shell is still what loads
+        pg.context.set_offline(True)
+        pg.goto(self.s.base + "/")
+        self.assertEqual(pg.get_attribute("script[src]", "src"), script)
 
     def test_search_filters_board_and_keeps_focus(self):
         pg = self.page()
