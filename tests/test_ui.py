@@ -1,6 +1,10 @@
 """Browser tests: drive the real UI against a real server. Skipped when Playwright or the built UI is missing."""
-import os, tempfile, unittest
+import json, os, sys, tempfile, unittest
 from pathlib import Path
+
+# `python3 tests/test_ui.py` puts tests/ (not the repo root) on sys.path; add the root so
+# `from tests.test_api import Server` resolves the same way it does under unittest discover.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 DIST = Path(__file__).resolve().parent.parent / "dist" / "index.html"
 SHOTS = os.environ.get("JL_SHOTS")
@@ -44,6 +48,11 @@ class UI(unittest.TestCase):
         pg.goto(self.s.base + "/")
         pg.wait_for_selector(".board")
         return pg
+
+    def listed(self, company):
+        """The job as the board's own list endpoint returns it."""
+        _, raw = self.s.call("GET", "/api/jobs")
+        return next(x for x in json.loads(raw) if x["company"] == company)
 
     def add(self, pg, company, title, stage="Applied"):
         pg.click("[data-add]")
@@ -374,6 +383,48 @@ class UI(unittest.TestCase):
         pg.keyboard.press("Escape")
         pg.wait_for_selector(".movemenu", state="detached")
         self.assertEqual(pg.locator("[data-col='2'] .card").count(), 1)
+        self.assertEqual(self.errors, [])
+
+    def test_board_card_shortcuts(self):
+        # Issue #46 (A-6): the two most frequent maintenance taps sit on the board card itself,
+        # so neither costs opening the job. Contacted is hidden until the job has a person on it.
+        pg = self.page()
+        self.add(pg, "Shortcut Co", "Analyst")
+        card = pg.locator(".card:has-text('Shortcut Co')")
+        self.assertEqual(card.locator("[data-card-contacted]").count(), 0)
+        self.assertEqual(card.locator("[data-card-fu]").count(), 1)
+        self.assertIn("Shortcut Co", card.locator("[data-card-fu]").get_attribute("aria-label"))
+        want = pg.evaluate("(() => { const t = new Date(); t.setDate(t.getDate() + 7);"
+                           " return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; })()")
+        # keyboard reachable, and the tap does not open the job
+        pg.focus(".card:has-text('Shortcut Co') [data-card-fu]")
+        pg.keyboard.press("Enter")
+        pg.wait_for_function("(w) => fetch('/api/jobs').then((r) => r.json())"
+                             ".then((js) => js.some((x) => x.company === 'Shortcut Co' && x.follow_up_on === w))", arg=want)
+        self.assertEqual(pg.locator(".board").count(), 1)  # still on the board
+        self.assertIn("Follow-up set for", pg.inner_text(".toast"))
+        # a job with a person gets the Contacted action; the stamp goes to that first contact
+        pg.click(".card >> text=Shortcut Co")
+        pg.wait_for_selector("[data-contact-form]")
+        pg.fill("[data-contact-form] input[name=name]", "Dana Lee")
+        pg.click("[data-contact-form] button")
+        pg.wait_for_selector("text=Dana Lee")
+        pg.click("[data-go=board]")
+        card = pg.locator(".card:has-text('Shortcut Co')")
+        self.assertEqual(card.locator("[data-card-contacted]").count(), 1)
+        self.assertIn("Dana Lee", card.locator("[data-card-contacted]").get_attribute("aria-label"))
+        today = pg.evaluate("(() => { const t = new Date();"
+                            " return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; })()")
+        pg.click(".card:has-text('Shortcut Co') [data-card-contacted]")
+        pg.wait_for_function("(t) => fetch('/api/jobs').then((r) => r.json())"
+                             ".then((js) => (js.find((x) => x.company === 'Shortcut Co').contacts[0] || {}).last_contacted_on === t)", arg=today)
+        self.assertEqual(pg.locator(".board").count(), 1)
+        self.assertIn("Marked Dana Lee contacted today", pg.inner_text(".toast"))
+        job = self.listed("Shortcut Co")
+        self.assertEqual(job["follow_up_on"], want)
+        self.assertEqual(job["contacts"][0]["last_contacted_on"], today)
+        # the card's other affordances still work: the Move menu opens on the same card
+        self.assertEqual(pg.locator("[data-move]").count(), 1)
         self.assertEqual(self.errors, [])
 
     def test_board_move_menu_keyboard_focus(self):

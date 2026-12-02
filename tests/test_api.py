@@ -75,6 +75,22 @@ class Api(unittest.TestCase):
         self.assertEqual(j(c("POST", "/api/import", {"csv": "company,title\nImported Co,Analyst\n"}))[1], {"imported": 1})
         self.assertEqual(j(c("POST", "/api/import", {"csv": "nope"}))[0], 400)
 
+    def test_listed_jobs_carry_their_people(self):
+        # Issue #46: the board card offers "Contacted" only when the job has someone on it,
+        # so the board's own list has to carry each job's contacts, oldest first.
+        c = self.s.call
+        i = j(c("POST", "/api/jobs", {"company": "Peopleco", "title": "Analyst", "stage": 1}))[1]["id"]
+        self.assertEqual(j(c("GET", f"/api/jobs/{i}"))[1]["contacts"], [])
+        first = j(c("POST", f"/api/jobs/{i}/contacts", {"name": "Dana"}))[1]["contacts"][0]["id"]
+        j(c("POST", f"/api/jobs/{i}/contacts", {"name": "Eli"}))
+        listed = next(x for x in j(c("GET", "/api/jobs"))[1] if x["id"] == i)
+        self.assertEqual([x["name"] for x in listed["contacts"]], ["Dana", "Eli"])
+        self.assertEqual(listed["contacts"][0]["id"], first)
+        # other jobs without people still list, with an empty list rather than a missing key
+        other = j(c("POST", "/api/jobs", {"company": "Lonely", "title": "Analyst"}))[1]["id"]
+        listed = next(x for x in j(c("GET", "/api/jobs"))[1] if x["id"] == other)
+        self.assertEqual(listed["contacts"], [])
+
     def test_errors(self):
         c = self.s.call
         self.assertEqual(j(c("POST", "/api/jobs", {"company": "", "title": "x"}))[0], 400)
