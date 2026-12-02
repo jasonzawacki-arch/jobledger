@@ -243,19 +243,32 @@ def _s(v) -> str:
     return " ".join(html.unescape(str(v or "")).split())
 
 
-def _location(jp: dict) -> str:
-    places = []
-    locs = jp.get("jobLocation") or []
-    for loc in locs if isinstance(locs, list) else [locs]:
-        addr = loc.get("address", loc) if isinstance(loc, dict) else {}
-        if isinstance(addr, str):
-            places.append(addr)
-            continue
+def _addresses(addr) -> list[str]:
+    """Readable places from a schema.org address: a string, a PostalAddress dict, or a list of either."""
+    if isinstance(addr, str):
+        s = _s(addr)
+        return [s] if s else []
+    if isinstance(addr, list):
+        places: list[str] = []
+        for a in addr:
+            places.extend(_addresses(a))
+        return places
+    if isinstance(addr, dict):
         city, region = _s(addr.get("addressLocality")), _s(addr.get("addressRegion"))
         country = _s(addr.get("addressCountry"))
         p = ", ".join(x for x in (city, region) if x) or country
-        if p and p not in places:
-            places.append(p)
+        return [p] if p else []
+    return []
+
+
+def _location(jp: dict) -> str:
+    places: list[str] = []
+    locs = jp.get("jobLocation") or []
+    for loc in locs if isinstance(locs, list) else [locs]:
+        addr = loc.get("address", loc) if isinstance(loc, dict) else loc
+        for p in _addresses(addr):
+            if p not in places:
+                places.append(p)
     remote = "TELECOMMUTE" in str(jp.get("jobLocationType", "")).upper()
     text = "; ".join(places[:3]) + (" +" if len(places) > 3 else "")
     if remote:
@@ -312,21 +325,31 @@ def read(page_html: str, url: str = "") -> dict:
         pass
     jp = next(_job_postings(p.ld), None)
     out: dict = {}
+    source = "page"
     if jp:
-        out["title"] = _s(jp.get("title"))
-        org = jp.get("hiringOrganization")
-        out["company"] = _s(org)
-        out["location"] = _location(jp)
-        out["pay"] = _pay(jp)
-        out["posted_on"] = _date(jp.get("datePosted"))
-        out["description"] = html_to_text(str(jp.get("description") or ""))
-        source = "posting"
-    else:
+        # The JSON-LD block is page data we do not control; if any field cannot be read, use the page instead of
+        # turning an unexpected value (a list where a dict was expected, say) into a failed request.
+        try:
+            fields = {
+                "title": _s(jp.get("title")),
+                "company": _s(jp.get("hiringOrganization")),
+                "location": _location(jp),
+                "pay": _pay(jp),
+                "posted_on": _date(jp.get("datePosted")),
+                "description": html_to_text(str(jp.get("description") or "")),
+            }
+        except Exception:
+            fields = {}
+        fields = {k: v for k, v in fields.items() if v}
+        if fields.get("title") or fields.get("description"):
+            out, source = fields, "posting"
+    if source == "page":
         title = p.meta.get("og:title") or p.title
-        out["title"] = _s(title)
-        out["company"] = _s(p.meta.get("og:site_name"))
-        out["description"] = _s(p.meta.get("og:description") or p.meta.get("description"))
-        source = "page"
+        out = {
+            "title": _s(title),
+            "company": _s(p.meta.get("og:site_name")),
+            "description": _s(p.meta.get("og:description") or p.meta.get("description")),
+        }
     if url:
         out["url"] = url
     limits = {"company": 120, "title": 160, "location": 120, "pay": 80, "description": 60000, "url": 500}

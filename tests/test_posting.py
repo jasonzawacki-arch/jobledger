@@ -1,5 +1,7 @@
 """Reading a job from its link. The network is faked: tests never leave this machine."""
-import json, unittest
+import json, os, sys, unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # also runnable as a script
 from jobledger import posting as p
 
 GREENHOUSE_LIKE = """<!doctype html><html><head><title>Data Analyst - Initech Careers</title>
@@ -59,6 +61,45 @@ class Read(unittest.TestCase):
     def test_long_fields_are_trimmed(self):
         big = GRAPH_REMOTE.replace("Platform Engineer", "X" * 500)
         self.assertEqual(len(p.read(big)["fields"]["title"]), 160)
+
+    def test_address_as_list(self):
+        # schema.org allows a list of PostalAddress for a single place; it used to raise AttributeError (a bare 500).
+        html = """<html><head><script type="application/ld+json">
+{"@type":"JobPosting","title":"QA Engineer","description":"Test things",
+"jobLocation":[{"address":[{"addressLocality":"Raccoon City","addressRegion":"MO"},
+{"addressLocality":"Reno","addressRegion":"NV"}]}]}
+</script></head></html>"""
+        self.assertEqual(p.read(html)["fields"]["location"], "Raccoon City, MO; Reno, NV")
+
+    def test_list_hiring_organization(self):
+        html = """<html><head><script type="application/ld+json">
+{"@type":"JobPosting","title":"Developer","description":"Write code",
+"hiringOrganization":[{"@type":"Organization","name":"Initech"},{"@type":"Organization","name":"Hooli"}]}
+</script></head></html>"""
+        self.assertEqual(p.read(html)["fields"]["company"], "Initech")
+
+    def test_non_numeric_salary(self):
+        html = """<html><head><script type="application/ld+json">
+{"@type":"JobPosting","title":"Analyst","description":"Crunch numbers",
+"baseSalary":{"currency":"USD","value":{"minValue":"competitive","maxValue":"DOE","unitText":"YEAR"}}}
+</script></head></html>"""
+        f = p.read(html)["fields"]
+        self.assertEqual(f["title"], "Analyst")
+        self.assertNotIn("pay", f)
+
+    def test_nested_non_dict_job_location(self):
+        html = """<html><head><script type="application/ld+json">
+{"@type":"JobPosting","title":"Ops","description":"Keep it running",
+"jobLocation":[{"address":null},{"address":[["Nested"],42,{"addressLocality":"Austin","addressRegion":"TX"}]}]}
+</script></head></html>"""
+        self.assertEqual(p.read(html)["fields"]["location"], "Nested; Austin, TX")
+
+    def test_empty_posting_falls_back_to_page(self):
+        html = """<html><head><title>Backup Title | Site</title>
+<script type="application/ld+json">{"@type":"JobPosting"}</script></head></html>"""
+        r = p.read(html)
+        self.assertEqual(r["source"], "page")
+        self.assertEqual(r["fields"]["title"], "Backup Title | Site")
 
 
 class Addresses(unittest.TestCase):
