@@ -113,7 +113,7 @@ class Phone(unittest.TestCase):
         pg.click("[data-interview-form] button[type=submit]"); pg.wait_for_selector("section:has(h3:text('Interviews')) .fu")
         pg.click("[data-view=data]")
         with pg.expect_download() as dl:
-            pg.click("[data-backup]")
+            pg.click(".btns [data-backup]")
         backup = json.loads(Path(dl.value.path()).read_text())
         # the server can restore what the phone saved
         t = Tracker(Database())
@@ -135,6 +135,55 @@ class Phone(unittest.TestCase):
         pg.click(".card >> text=Hooli")
         self.assertIn("Dana", pg.inner_text("section:has(h3:text('People'))"))
         self.assertIn("via Referral", pg.inner_text(".hero"))
+        self.assertEqual((self.errors, self.api_calls), ([], []))
+
+    def test_last_backup_date_and_stale_nudge(self):
+        pg = self.open()
+        # brand-new install, nothing to protect: no banner
+        self.assertEqual(pg.locator(".backup-banner").count(), 0)
+        pg.click("[data-view=data]")
+        self.assertIn("Last backup: never.", pg.inner_text("[data-last-backup]"))
+        pg.click("[data-view=board]")
+        self.add(pg, "Initech", "Analyst")
+        # a job created just now does not nag on day one
+        self.assertEqual(pg.locator(".backup-banner").count(), 0)
+        # 13 days old is not yet 14, so still quiet
+        pg.evaluate("localStorage.setItem('jobledger.last_backup', String(Math.floor(Date.now()/1000) - 13*86400))")
+        pg.click("[data-view=board]")
+        self.assertEqual(pg.locator(".backup-banner").count(), 0)
+        # 14+ days old with a change since: the nudge appears on board, pulse and data
+        pg.evaluate("localStorage.setItem('jobledger.last_backup', String(Math.floor(Date.now()/1000) - 20*86400))")
+        pg.click("[data-view=board]")
+        pg.wait_for_selector(".backup-banner")
+        pg.click("[data-view=pulse]")
+        pg.wait_for_selector(".backup-banner")
+        pg.click("[data-view=data]")
+        pg.wait_for_selector(".backup-banner")
+        self.assertRegex(pg.inner_text("[data-last-backup]"), r"Last backup: (19|20|21) days ago")
+        # dismissible: quiet for 7 days, survives a reload
+        pg.click("[data-dismiss-backup]")
+        self.assertEqual(pg.locator(".backup-banner").count(), 0)
+        pg.reload(); pg.wait_for_selector(".board")
+        self.assertEqual(pg.locator(".backup-banner").count(), 0)
+        # after 7 days the same nudge comes back
+        pg.evaluate("localStorage.setItem('jobledger.backup_banner_dismissed', String(Math.floor(Date.now()/1000) - 8*86400))")
+        pg.reload(); pg.wait_for_selector(".board")
+        pg.wait_for_selector(".backup-banner")
+        # downloading a backup records its date and clears the nudge
+        pg.click("[data-view=data]")
+        with pg.expect_download() as dl:
+            pg.click(".btns [data-backup]")
+        self.assertEqual(json.loads(Path(dl.value.path()).read_text())["app"], "jobledger")
+        self.assertIn("Last backup: 0 days ago", pg.inner_text("[data-last-backup]"))
+        self.assertEqual(pg.locator(".backup-banner").count(), 0)
+        stamp = pg.evaluate("localStorage.getItem('jobledger.last_backup')")
+        # restoring the same file does NOT rewrite the backup date
+        f = Path(tempfile.mkdtemp()) / "self.json"
+        f.write_text(Path(dl.value.path()).read_text())
+        pg.set_input_files("[data-restore-file]", str(f))
+        pg.click("[data-restore-yes]")
+        pg.wait_for_timeout(300)
+        self.assertEqual(pg.evaluate("localStorage.getItem('jobledger.last_backup')"), stamp)
         self.assertEqual((self.errors, self.api_calls), ([], []))
 
     def test_csv_and_calendar_files(self):

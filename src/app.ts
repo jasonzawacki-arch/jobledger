@@ -45,7 +45,7 @@ function renderUpdateBanner(): void {
   const u = pendingUpdate;
   el.className = 'banner update-banner';
   el.setAttribute('role', 'status');
-  el.innerHTML = `<span>Update available — JobLedger ${esc(u.version)} is ready.</span><span class="update-actions">`
+  el.innerHTML = `<span>Update available \u2014 JobLedger ${esc(u.version)} is ready.</span><span class="update-actions">`
     + `<a class="btn" href="${esc(safeUrl(u.htmlUrl))}" target="_blank" rel="noopener noreferrer" data-update-info>Release notes</a>`
     + `<a class="btn pri" href="${esc(safeUrl(u.downloadUrl))}" target="_blank" rel="noopener noreferrer" data-update-go>Update</a>`
     + `<button class="update-dismiss" type="button" data-update-dismiss aria-label="Dismiss update ${esc(u.version)}">\u00d7</button></span>`;
@@ -53,6 +53,58 @@ function renderUpdateBanner(): void {
 async function checkUpdateAtBoot(): Promise<void> {
   try { pendingUpdate = await checkForUpdate(); } catch { pendingUpdate = null; } // fail silent, by design
   renderUpdateBanner();
+}
+/* ---------- Issue #49: last backup date and the stale-backup nudge ---------- */
+// The phone and Play builds keep every job in one browser/WebView record (src/engine/store.ts), so a
+// manual backup is the only copy. Remember when the last one was taken and say so; once it is 14 days
+// old, with at least one job and a change since, a non-blocking banner offers the backup button.
+const BACKUP_AT = 'jobledger.last_backup', BACKUP_DISMISSED = 'jobledger.backup_banner_dismissed';
+const BACKUP_STALE_DAYS = 14, BACKUP_DISMISS_DAYS = 7;
+const nowSeconds = (): number => Math.floor(Date.now() / 1000);
+/** Epoch seconds of the last backup download; null when there is no record (or no storage). */
+function getLastBackup(): number | null {
+  try {
+    const v = Number(localStorage.getItem(BACKUP_AT));
+    return Number.isFinite(v) && v > 0 ? v : null;
+  } catch { return null; }
+}
+function setLastBackup(at: number): void {
+  try { localStorage.setItem(BACKUP_AT, String(at)); } catch { /* ignore */ }
+}
+function backupDismissedAt(): number {
+  try {
+    const v = Number(localStorage.getItem(BACKUP_DISMISSED));
+    return Number.isFinite(v) && v > 0 ? v : 0;
+  } catch { return 0; }
+}
+function dismissBackupBanner(at: number): void {
+  try { localStorage.setItem(BACKUP_DISMISSED, String(at)); } catch { /* ignore */ }
+}
+/** "Last backup: 3 days ago." or "Last backup: never." */
+function lastBackupLine(): string {
+  const last = getLastBackup();
+  return last === null ? 'Last backup: never.' : `Last backup: ${plural(Math.max(0, Math.floor((nowSeconds() - last) / 86400)), 'day')} ago.`;
+}
+/** When the unprotected data set began: the last backup, or the oldest job when there has never been
+ * one, so a brand-new user is not nagged on day one. Null when there is nothing to protect. */
+function unprotectedSince(): number | null {
+  const last = getLastBackup();
+  if (last !== null) return last;
+  return S.jobs.length ? S.jobs.reduce((t, j) => Math.min(t, j.created_at), Infinity) : null;
+}
+/** True while the last backup is 14+ days old (or was never taken) and a job changed after it, unless
+ * the banner was dismissed in the past 7 days. Restoring or syncing data never counts as a backup. */
+function backupBannerDue(): boolean {
+  if (MODE === 'demo' || !S.jobs.length) return false;
+  const since = unprotectedSince();
+  if (since === null || nowSeconds() - since < BACKUP_STALE_DAYS * 86400) return false;
+  const last = getLastBackup();
+  if (last !== null && S.jobs.reduce((t, j) => Math.max(t, j.updated_at), 0) <= last) return false; // nothing changed since that backup
+  return nowSeconds() - backupDismissedAt() >= BACKUP_DISMISS_DAYS * 86400;
+}
+function backupBanner(): string {
+  if (!backupBannerDue()) return '';
+  return `<div class="banner backup-banner" role="status"><span><b>${lastBackupLine()}</b> Download one now and then: it is your copy if this device is lost or its app data is cleared.</span><button class="btn pri" data-backup>Download backup</button><button class="btn" data-dismiss-backup>Dismiss for 7 days</button></div>`;
 }
 
 const viewEl = document.getElementById('view') as HTMLElement;
@@ -122,7 +174,7 @@ function card(j: Job, draggable: boolean): string {
   const open = S.moveMenu === j.id;
   const menu = open ? `<div class="movemenu" role="menu" aria-label="Move ${esc(j.company)} to stage">${STAGES.map((n, i) =>
     `<button class="menui${i === j.stage ? ' cur' : ''}" role="menuitemradio" aria-checked="${i === j.stage}" data-move-to="${i}" data-open="${j.id}"><i style="--c:${stColor(i)}"></i>${n}</button>`).join('')}</div>` : '';
-  return `<div class="card" draggable="true" data-open="${j.id}">${body}<button class="movebtn" data-move="${j.id}" aria-haspopup="menu" aria-expanded="${open}" title="Move to another stage" aria-label="Move ${esc(j.company)} to another stage">⇄</button>${menu}</div>`;
+  return `<div class="card" draggable="true" data-open="${j.id}">${body}<button class="movebtn" data-move="${j.id}" aria-haspopup="menu" aria-expanded="${open}" title="Move to another stage" aria-label="Move ${esc(j.company)} to another stage">\u21c4</button>${menu}</div>`;
 }
 const shown = (j: Job) => S.hits === null || S.hits.has(j.id);
 function boardResults(): string {
@@ -146,7 +198,7 @@ function board(): string {
   const search = S.jobs.length
     ? `<label class="search"><span class="sr">Search jobs</span><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="m20 20-4-4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><input type="search" data-search placeholder="Search company, title, notes, people" value="${esc(S.query)}" autocomplete="off" enterkeyhint="search"></label>` : '';
   const proHint = BUILD === 'play' && !isPro() ? `<span class="hint mono" style="margin:0 0 0 8px" role="status">Free tier: ${S.jobs.length}/${FREE_JOB_CAP} applications</span>` : '';
-  return `<div class="row toolbar">${search}<button class="btn pri" data-add>Add job</button>${proHint}</div>
+  return `${backupBanner()}<div class="row toolbar">${search}<button class="btn pri" data-add>Add job</button>${proHint}</div>
     <p class="hint" style="margin:0 0 10px">${TOUCH ? 'Tap a stage above to jump to its column, tap a card to open it, or use its Move button to change stage.' : 'Drag a card to another column to move it, or tap it to open.'}</p>${S.form === 'add' ? jobForm(null) : ''}
     ${S.jobs.length === 0 && S.loaded ? '<div class="empty" style="margin-bottom:12px">Nothing tracked yet. Add your first job to get started.</div>' : ''}
     <div data-results>${boardResults()}</div>`;
@@ -161,16 +213,16 @@ function jobForm(j: Job | null): string {
       <label class="f">Pay<input name="pay" maxlength="80" value="${v('pay')}"></label>
       <label class="f">Posting link<span class="inline"><input name="url" type="url" maxlength="500" placeholder="https://" value="${v('url')}">${MODE === 'server' ? '<button class="btn" type="button" data-fill-link>Fill from link</button>' : ''}</span></label>
       <label class="f">Posted on<input name="posted_on" type="date" value="${v('posted_on')}"></label>
-      <label class="f">Where you found it<input name="source" maxlength="80" list="sources" placeholder="LinkedIn, referral…" value="${v('source')}"><datalist id="sources">${SOURCES.map((x) => `<option value="${esc(x)}">`).join('')}</datalist></label>
+      <label class="f">Where you found it<input name="source" maxlength="80" list="sources" placeholder="LinkedIn, referral\u2026" value="${v('source')}"><datalist id="sources">${SOURCES.map((x) => `<option value="${esc(x)}">`).join('')}</datalist></label>
       ${j ? '' : `<label class="f">Starting stage<select name="stage">${STAGES.slice(0, 2).map((n, i) => `<option value="${i}">${n}</option>`).join('')}</select></label>`}
     </div>
     <label class="f">Posting text or notes about the role<textarea name="description" maxlength="60000">${v('description')}</textarea></label>
-    ${MODE === 'server' ? '' : `<div class="btns" style="margin-top:-6px"><button class="btn" type="button" data-paste-posting>Paste from clipboard</button></div><p class="hint" style="margin:0 0 10px">On the phone app, paste the posting text — matching runs on it.</p>`}
+    ${MODE === 'server' ? '' : `<div class="btns" style="margin-top:-6px"><button class="btn" type="button" data-paste-posting>Paste from clipboard</button></div><p class="hint" style="margin:0 0 10px">On the phone app, paste the posting text \u2014 matching runs on it.</p>`}
     ${S.error ? `<p class="err" role="alert">${esc(S.error)}</p>` : ''}
     <div class="btns"><button class="btn pri" type="submit">${j ? 'Save changes' : 'Add job'}</button><button class="btn" type="button" data-cancel-form>Cancel</button></div></form>`;
 }
 function contactsPanel(j: Job): string {
-  const list = (j.contacts ?? []).map((c) => `<div class="fu"><span><b>${esc(c.name)}</b>${c.role ? ` <span class="mute">· ${esc(c.role)}</span>` : ''}<br><small class="mute">${c.email ? `<a class="job-link" href="mailto:${esc(c.email)}">${esc(c.email)}</a>` : 'no email'} · ${c.last_contacted_on ? 'last contact ' + esc(isoDay(c.last_contacted_on)) : 'not contacted yet'}</small></span>
+  const list = (j.contacts ?? []).map((c) => `<div class="fu"><span><b>${esc(c.name)}</b>${c.role ? ` <span class="mute">\u00b7 ${esc(c.role)}</span>` : ''}<br><small class="mute">${c.email ? `<a class="job-link" href="mailto:${esc(c.email)}">${esc(c.email)}</a>` : 'no email'} \u00b7 ${c.last_contacted_on ? 'last contact ' + esc(isoDay(c.last_contacted_on)) : 'not contacted yet'}</small></span>
     <span class="btns"><button class="btn" data-contacted="${c.id}">Contacted today</button><button class="btn danger" data-del-contact="${c.id}" aria-label="Remove ${esc(c.name)}">Remove</button></span></div>`).join('');
   return `<section class="panel"><h3>People</h3>${list || '<div class="empty">Add the recruiter or hiring manager so you can find them later.</div>'}
     <form data-contact-form class="grid2"><label class="f">Name<input name="name" required maxlength="120"></label><label class="f">Role<input name="role" maxlength="120" placeholder="Recruiter"></label>
@@ -181,7 +233,7 @@ function interviewsPanel(j: Job): string {
   const list = (j.interviews ?? []).map((iv) => {
     const place = iv.place ? (safeUrl(iv.place) ? `<a class="job-link" href="${esc(iv.place)}" target="_blank" rel="noopener noreferrer">Join link</a>` : esc(iv.place)) : '';
     const cal = !iv.past && calLink(iv.calendar_link) ? `<a class="btn" href="${esc(calLink(iv.calendar_link))}" target="_blank" rel="noopener noreferrer">Add to Google Calendar</a>` : '';
-    return `<div class="fu${iv.past ? ' past' : ''}"><span><b>${esc(iv.label || 'Interview')}</b><br><small class="mute">${esc(whenLocal(iv.starts_at))} · ${iv.minutes} min${place ? ' · ' + place : ''}${iv.past ? ' · done' : ''}</small></span>
+    return `<div class="fu${iv.past ? ' past' : ''}"><span><b>${esc(iv.label || 'Interview')}</b><br><small class="mute">${esc(whenLocal(iv.starts_at))} \u00b7 ${iv.minutes} min${place ? ' \u00b7 ' + place : ''}${iv.past ? ' \u00b7 done' : ''}</small></span>
       <span class="btns">${cal}<button class="btn danger" data-del-interview="${iv.id}" aria-label="Remove ${esc(iv.label || 'interview')}">Remove</button></span></div>`;
   }).join('');
   return `<section class="panel"><h3>Interviews</h3>${list || '<div class="empty">No interviews scheduled yet.</div>'}
@@ -274,7 +326,7 @@ function ring(score: number): string {
 function suggestUi(req: string): string {
   const rw = S.rewrites[req];
   const key = `data-suggest="${esc(req)}"`;
-  if (rw === 'busy') return '<span class="why mute">Asking for a suggestion…</span>';
+  if (rw === 'busy') return '<span class="why mute">Asking for a suggestion\u2026</span>';
   if (!rw) return `<span class="why"><button class="btn" ${key}>Suggest wording</button></span>`;
   if (!rw.ok) return `<span class="why"><span class="pill warn">Suggestion blocked</span> ${esc(rw.reason)} <button class="btn" ${key}>Try again</button></span>`;
   if (rw.unchanged) return `<span class="why"><span class="pill good">Already reads well</span> No change suggested for this line.</span>`;
@@ -310,15 +362,15 @@ function pulseView(): string {
   if (!p) return '';
   const max = Math.max(...p.reached, 1);
   const closedTotal = p.closed.rejected + p.closed.withdrawn + p.closed.ghosted;
-  const due = p.follow_ups_due.map((d) => `<div class="fu"><span><b>${esc(d.company)}</b><br><small class="mute">${esc(d.title)} · ${esc(d.stage_name)} · ${d.follow_up_on ? 'follow-up ' + esc(isoDay(d.follow_up_on)) : plural(d.idle_days, 'day') + ' quiet'}</small></span><button class="btn" data-open="${d.id}">Open</button></div>`).join('');
-  const soon = p.upcoming_interviews.map((u) => `<div class="fu"><span><b>${esc(whenLocal(u.starts_at))}</b><br><small class="mute">${esc(u.label || 'Interview')} · ${esc(u.company)} · ${esc(u.title)}</small></span><span class="btns">${calLink(u.calendar_link) ? `<a class="btn" href="${esc(calLink(u.calendar_link))}" target="_blank" rel="noopener noreferrer">Add to calendar</a>` : ''}<button class="btn" data-open="${u.job_id}">Open</button></span></div>`).join('');
+  const due = p.follow_ups_due.map((d) => `<div class="fu"><span><b>${esc(d.company)}</b><br><small class="mute">${esc(d.title)} \u00b7 ${esc(d.stage_name)} \u00b7 ${d.follow_up_on ? 'follow-up ' + esc(isoDay(d.follow_up_on)) : plural(d.idle_days, 'day') + ' quiet'}</small></span><button class="btn" data-open="${d.id}">Open</button></div>`).join('');
+  const soon = p.upcoming_interviews.map((u) => `<div class="fu"><span><b>${esc(whenLocal(u.starts_at))}</b><br><small class="mute">${esc(u.label || 'Interview')} \u00b7 ${esc(u.company)} \u00b7 ${esc(u.title)}</small></span><span class="btns">${calLink(u.calendar_link) ? `<a class="btn" href="${esc(calLink(u.calendar_link))}" target="_blank" rel="noopener noreferrer">Add to calendar</a>` : ''}<button class="btn" data-open="${u.job_id}">Open</button></span></div>`).join('');
   const wmax = Math.max(...p.weekly_applied.map((w) => w.applied), 1);
   const weeks = p.weekly_applied.map((w, i) => `<div class="wk" title="Week of ${esc(isoDay(w.week_of))}: ${plural(w.applied, 'application')}"><b>${w.applied || ''}</b><span style="height:calc((100% - 40px) * ${(w.applied / wmax).toFixed(3)})"></span><small>${i === p.weekly_applied.length - 1 ? 'Now' : esc(shortDay(w.week_of))}</small></div>`).join('');
   const src = p.by_source.map((r) => `<tr><td>${esc(r.source)}</td><td class="num">${r.applied}</td><td class="num">${r.heard_back}</td><td class="num">${Math.round((r.heard_back / r.applied) * 100)}%</td></tr>`).join('');
-  return `<div class="tiles">
+  return `${backupBanner()}<div class="tiles">
     <div class="tile"><div class="mono mute">Active</div><div class="v">${p.active}</div><small>${plural(p.in_flight, 'application')} in flight</small></div>
-    <div class="tile"><div class="mono mute">Heard back</div><div class="v">${p.response_rate_pct === null ? '–' : p.response_rate_pct + '%'}</div><small>${p.heard_back} of ${plural(p.applied_total, 'application')}</small></div>
-    <div class="tile"><div class="mono mute">Days to a reply</div><div class="v">${p.median_days_to_reply ?? '–'}</div><small>median, applied to first answer</small></div>
+    <div class="tile"><div class="mono mute">Heard back</div><div class="v">${p.response_rate_pct === null ? '\u2013' : p.response_rate_pct + '%'}</div><small>${p.heard_back} of ${plural(p.applied_total, 'application')}</small></div>
+    <div class="tile"><div class="mono mute">Days to a reply</div><div class="v">${p.median_days_to_reply ?? '\u2013'}</div><small>median, applied to first answer</small></div>
     <div class="tile"><div class="mono mute">Follow-ups due</div><div class="v">${p.follow_ups_due.length}</div><small>waiting ${p.stale_days}+ days or past your date</small></div></div>
   <div class="two">
     <section class="panel"><h3>Coming up</h3>${soon || '<div class="empty">No interviews in the next two weeks.</div>'}</section>
@@ -360,18 +412,19 @@ function syncPanel(): string {
       <div class="btns"><button class="btn pri" data-gs-ch="combine">Combine both</button><button class="btn" data-gs-ch="drive">Use the Drive copy</button><button class="btn" data-gs-ch="device">Replace the Drive copy</button></div>
       <p class="hint" style="margin:0">Combine keeps every job; where both changed the same job, the newer change wins.</p>`
       : `<p class="hint" style="margin:0">Syncing${s.email ? ' as <b>' + esc(s.email) + '</b>' : ''}. Last synced ${esc(when)}.${s.tap ? ' Tap Sync now to sync again (Google access lasts about an hour).' : ' Changes sync on their own.'}</p>
-      <div class="btns"><button class="btn pri" data-gs-now ${s.busy ? 'disabled' : ''}>${s.busy ? 'Syncing…' : 'Sync now'}</button><button class="btn" data-gs-off>Turn off on this device</button></div>`;
+      <div class="btns"><button class="btn pri" data-gs-now ${s.busy ? 'disabled' : ''}>${s.busy ? 'Syncing\u2026' : 'Sync now'}</button><button class="btn" data-gs-off>Turn off on this device</button></div>`;
   return `<section class="panel" style="grid-column:1/-1"><h3>Sync with Google Drive</h3>${body}${s.msg ? `<p class="hint" role="status" style="margin:0">${esc(s.msg)}</p>` : ''}</section>`;
 }
 function dataView(): string {
   const theme = (() => { try { return localStorage.getItem('jobledger.theme') || 'system'; } catch { return 'system'; } })();
   const pr = S.pendingRestore;
-  return `<div class="two">${syncPanel()}${BUILD === 'phone' ? wherePanel() : ''}
+  return `${backupBanner()}<div class="two">${syncPanel()}${BUILD === 'phone' ? wherePanel() : ''}
     <section class="panel"><h3>Your data</h3>
       <p class="hint" style="margin:0">${MODE === 'server' ? (REMOTE ? `Everything lives on your JobLedger server at ${esc(REMOTE)}.` : 'Everything lives in a SQLite file on the machine running the server. Nothing is sent anywhere.')
         : MODE === 'phone' ? 'Everything is saved on this device, in this browser. Nothing is sent anywhere. Download a backup now and then: it is your copy if the phone is lost or the browser data is cleared, and the JobLedger server on a computer can restore it too.'
         : MODE === 'play' ? 'Everything is saved in the app on this device. Nothing is sent anywhere. Download a backup now and then: it is your copy if the phone is lost or the app data is cleared.'
         : 'This is a preview with sample data. Changes stay on this page until you reload, and nothing is saved.'}</p>
+      <p class="hint" style="margin:0" data-last-backup>${lastBackupLine()}</p>
       <div class="btns"><button class="btn" data-export-csv>Export CSV</button><button class="btn" data-backup>Download backup (JSON)</button></div>
       <h3>Follow-up reminders</h3>
       <p class="hint" style="margin:0">One calendar file with a 9:00 AM event and alert for every open job's follow-up (your date, or the day its idle nudge fires). Import it into Google Calendar on the web, Outlook or Apple Calendar so reminders reach you while JobLedger is closed. Importing again updates events in calendars that support it.</p>
@@ -382,7 +435,7 @@ function dataView(): string {
       <h3>Restore from a backup</h3>
       <p class="hint" style="margin:0">Restoring replaces all current jobs and history with the file's contents.</p>
       <label class="f"><span class="sr">Backup file</span><input type="file" accept="application/json,.json" data-restore-file></label>
-      ${pr ? `<div class="confirm" role="alert"><span>Replace everything with this backup (${pr.jobs.length} jobs)?${gsync()?.state.on ? ' <b>Sync is on:</b> the restored file replaces the data on this device only. The next sync reconciles with your Drive copy — newer changes from your other devices win over the restored file, and jobs deleted there stay deleted. Restoring never pushes the backup over newer synced changes.' : ''}</span><button class="btn danger" data-restore-yes>Replace my data</button><button class="btn" data-restore-no>Cancel</button></div>` : ''}
+      ${pr ? `<div class="confirm" role="alert"><span>Replace everything with this backup (${pr.jobs.length} jobs)?${gsync()?.state.on ? ' <b>Sync is on:</b> the restored file replaces the data on this device only. The next sync reconciles with your Drive copy \u2014 newer changes from your other devices win over the restored file, and jobs deleted there stay deleted. Restoring never pushes the backup over newer synced changes.' : ''}</span><button class="btn danger" data-restore-yes>Replace my data</button><button class="btn" data-restore-no>Cancel</button></div>` : ''}
       ${S.error ? `<p class="err" role="alert">${esc(S.error)}</p>` : ''}
     </section>
     <form class="panel" data-resume-form><h3>Your resume</h3>
@@ -391,7 +444,7 @@ function dataView(): string {
       <div class="btns"><button class="btn pri" type="submit">Save resume</button></div></form>
     ${BUILD === 'play' ? '' : `<form class="panel" data-key-form><h3>Wording suggestions (optional)</h3>
       <p class="hint" style="margin:0">Off by default and free. If you add your own Anthropic API key, a button appears under each matched requirement that asks Claude to reword that one resume line. Each suggestion costs a fraction of a cent on your own account. The key is kept in this browser and sent only with those requests.</p>
-      <label class="f">API key<input name="key" type="password" autocomplete="off" placeholder="${getAiKey() ? 'A key is saved in this browser' : 'sk-ant-…'}"></label>
+      <label class="f">API key<input name="key" type="password" autocomplete="off" placeholder="${getAiKey() ? 'A key is saved in this browser' : 'sk-ant-\u2026'}"></label>
       <div class="btns"><button class="btn pri" type="submit">Save key</button>${getAiKey() ? '<button class="btn" type="button" data-key-remove>Remove key</button>' : ''}</div></form>`}
     <section class="panel"><h3>Appearance</h3>
       <label class="f">Theme<select data-theme>${['system', 'light', 'dark'].map((t) => `<option value="${t}" ${t === theme ? 'selected' : ''}>${t[0].toUpperCase() + t.slice(1)}</option>`).join('')}</select></label>
@@ -433,8 +486,8 @@ async function moveTo(id: number, stage: number): Promise<void> {
 }
 /* Issue #19: render() replaces the board DOM, so a focused Move button or menu
    item is detached and focus would fall to <body>. Restore it explicitly:
-   opening a menu (role="menu") moves focus to its first item — the ARIA menu
-   pattern — and closing it (toggle, selection, or Escape) returns focus to
+   opening a menu (role="menu") moves focus to its first item \u2014 the ARIA menu
+   pattern \u2014 and closing it (toggle, selection, or Escape) returns focus to
    that same card's Move button, which keeps aria-expanded coherent. */
 function focusMoveButton(id: number): void {
   document.querySelector<HTMLElement>(`[data-move="${id}"]`)?.focus();
@@ -449,12 +502,15 @@ function formData(f: HTMLFormElement): Record<string, unknown> {
 }
 
 document.addEventListener('click', async (ev) => {
-  const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-view],[data-open],[data-go],[data-add],[data-cancel-form],[data-toggle-closed],[data-stage],[data-close],[data-reopen],[data-edit],[data-delete],[data-delete-yes],[data-delete-no],[data-fu-clear],[data-export-csv],[data-backup],[data-restore-yes],[data-restore-no],[data-signout],[data-contacted],[data-del-contact],[data-del-prep],[data-prep-defaults],[data-draft],[data-draft-close],[data-copy-draft],[data-suggest],[data-copy-suggestion],[data-key-remove],[data-search-clear],[data-ics],[data-ics-all],[data-fill-link],[data-paste-posting],[data-del-interview],[data-use-phone],[data-gs-on],[data-gs-now],[data-gs-off],[data-gs-ch],[data-move],[data-move-to],[data-jump],[data-update-dismiss]');
+  const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-view],[data-open],[data-go],[data-add],[data-cancel-form],[data-toggle-closed],[data-stage],[data-close],[data-reopen],[data-edit],[data-delete],[data-delete-yes],[data-delete-no],[data-fu-clear],[data-export-csv],[data-backup],[data-restore-yes],[data-restore-no],[data-signout],[data-contacted],[data-del-contact],[data-del-prep],[data-prep-defaults],[data-draft],[data-draft-close],[data-copy-draft],[data-suggest],[data-copy-suggestion],[data-key-remove],[data-search-clear],[data-ics],[data-ics-all],[data-fill-link],[data-paste-posting],[data-del-interview],[data-use-phone],[data-gs-on],[data-gs-now],[data-gs-off],[data-gs-ch],[data-move],[data-move-to],[data-jump],[data-update-dismiss],[data-dismiss-backup]');
   if (!t) return;
   const d = t.dataset;
   if (d.updateDismiss !== undefined) { // Issue #26: snooze this version; a newer one re-prompts
     if (pendingUpdate) snoozeVersion(pendingUpdate.version);
     pendingUpdate = null; renderUpdateBanner(); return;
+  }
+  if (d.dismissBackup !== undefined) { // Issue #49: quiet for 7 days, then the nudge returns if it is still due
+    dismissBackupBanner(nowSeconds()); render(); return;
   }
   if (d.jump !== undefined) { jumpToColumn(Number(d.jump)); return; }
   if (d.move !== undefined) { // Req. 9: toggle the per-card Move menu (board)
@@ -533,7 +589,7 @@ document.addEventListener('click', async (ev) => {
     const ta = t.closest('form')?.querySelector('textarea[name=description]') as HTMLTextAreaElement | null;
     if (ta) {
       try { ta.value = (await navigator.clipboard.readText()).slice(0, 60000); toast('Pasted.'); }
-      catch { toast('Clipboard is blocked — tap the field and paste manually.'); }
+      catch { toast('Clipboard is blocked \u2014 tap the field and paste manually.'); }
     }
     return;
   }
@@ -542,7 +598,16 @@ document.addEventListener('click', async (ev) => {
     if (!S.jobs.some((j) => !j.closed_reason && j.reminder_on)) { toast('No open jobs have a follow-up yet.'); return; }
     if (await guard(async () => { await api.download(`/api/calendar.ics?tz=${encodeURIComponent(userTimeZone())}`, 'jobledger-follow-ups.ics'); return true; })) toast('Calendar file downloaded.'); return;
   }
-  else if (d.backup !== undefined) { if (await guard(async () => { await api.download('/api/backup', 'jobledger-backup.json'); return true; })) toast('Backup downloaded.'); return; }
+  else if (d.backup !== undefined) {
+    // Issue #49: a successful download is the one thing that records a backup date; restore and
+    // sync never touch it, so the nudge cannot be silenced or reset by accident.
+    if (await guard(async () => { await api.download('/api/backup', 'jobledger-backup.json'); return true; })) {
+      setLastBackup(nowSeconds());
+      toast('Backup downloaded.');
+      render();
+    }
+    return;
+  }
   else if (d.restoreNo !== undefined) S.pendingRestore = null;
   else if (d.restoreYes !== undefined && S.pendingRestore) {
     const r = await guard(() => api.restore(S.pendingRestore));
@@ -583,7 +648,7 @@ document.addEventListener('submit', async (ev) => {
     const c = (window as unknown as { __JL_CONNECT__?: { connectServer: (u: string) => Promise<void> } }).__JL_CONNECT__;
     const btn = f.querySelector<HTMLButtonElement>('button[type=submit]');
     if (!c || !btn) return;
-    btn.disabled = true; btn.textContent = 'Checking…';
+    btn.disabled = true; btn.textContent = 'Checking\u2026';
     try {
       await c.connectServer(String(new FormData(f).get('server') || ''));
       location.reload();
@@ -652,7 +717,7 @@ async function fillFromLink(btn: HTMLButtonElement): Promise<void> {
   const f = btn.closest('form') as HTMLFormElement;
   const url = (f.elements.namedItem('url') as HTMLInputElement).value.trim();
   if (!url) { toast('Paste the posting link first.'); (f.elements.namedItem('url') as HTMLInputElement).focus(); return; }
-  btn.disabled = true; const label = btn.textContent; btn.textContent = 'Reading…';
+  btn.disabled = true; const label = btn.textContent; btn.textContent = 'Reading\u2026';
   try {
     const r = await api.posting(url);
     const filled: string[] = [], kept: string[] = [];
