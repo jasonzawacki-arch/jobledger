@@ -2,6 +2,10 @@
 // server (jobledger/service.py). Used by the installable phone app (data saved on the phone) and by the
 // demo preview (sample data, nothing saved). The data is kept in the same shape as a backup file, so a
 // backup moves freely between the phone and the server.
+//
+// It must answer exactly as the server does: tests/test_service_parity.py runs one scripted sequence of
+// requests through both and fails on any difference, including error messages and 405s. Change both
+// files together.
 import { match as runMatch } from './matcher';
 import { DEFAULT_MODEL, SYSTEM, diffParts, guard } from './rewrite';
 import { gateMessage, importGateMessage, isPro } from '../pro';
@@ -50,6 +54,37 @@ export const DEFAULT_PREP = [
   'Plan how you will say you are returning to work after a break',
 ];
 const STAGE_MOVE = /^Moved from (\w+) to (\w+)\.$/;
+// Every /api path the server answers, with the methods jobledger/api.py allows on it. A path asked for any
+// other method is a 405, exactly as Starlette answers, so (for example) GET /api/jobs/1/move cannot slip
+// through the engine and mutate the job where the server would have refused it.
+const ROUTE_METHODS: [RegExp, string[]][] = [
+  [/^\/api\/health$/, ['GET']],
+  [/^\/api\/jobs$/, ['GET', 'POST']],
+  [/^\/api\/jobs\/\d+$/, ['GET', 'PATCH', 'DELETE']],
+  [/^\/api\/jobs\/\d+\/notes$/, ['POST']],
+  [/^\/api\/jobs\/\d+\/move$/, ['POST']],
+  [/^\/api\/jobs\/\d+\/close$/, ['POST']],
+  [/^\/api\/jobs\/\d+\/reopen$/, ['POST']],
+  [/^\/api\/jobs\/\d+\/match$/, ['GET']],
+  [/^\/api\/jobs\/\d+\/rewrite$/, ['POST']],
+  [/^\/api\/jobs\/\d+\/contacts$/, ['POST']],
+  [/^\/api\/jobs\/\d+\/contacts\/\d+$/, ['PATCH', 'DELETE']],
+  [/^\/api\/jobs\/\d+\/prep$/, ['POST']],
+  [/^\/api\/jobs\/\d+\/prep\/defaults$/, ['POST']],
+  [/^\/api\/jobs\/\d+\/prep\/\d+$/, ['PATCH', 'DELETE']],
+  [/^\/api\/jobs\/\d+\/interviews$/, ['POST']],
+  [/^\/api\/jobs\/\d+\/interviews\/\d+$/, ['PATCH', 'DELETE']],
+  [/^\/api\/jobs\/\d+\/calendar\.ics$/, ['GET']],
+  [/^\/api\/import$/, ['POST']],
+  [/^\/api\/resume$/, ['GET', 'PUT']],
+  [/^\/api\/pulse$/, ['GET']],
+  [/^\/api\/search$/, ['GET']],
+  [/^\/api\/posting$/, ['POST']],
+  [/^\/api\/calendar\.ics$/, ['GET']],
+  [/^\/api\/export\.csv$/, ['GET']],
+  [/^\/api\/backup$/, ['GET']],
+  [/^\/api\/restore$/, ['POST']],
+];
 
 class Bad extends Error { status = 400; }
 class Missing extends Error { status = 404; constructor(m = 'Not found') { super(m); } }
@@ -74,6 +109,8 @@ const when = (s: string): string => {
 };
 const compact = (d: Date): string => `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}T${pad(d.getHours())}${pad(d.getMinutes())}00`;
 const utcStamp = (d: Date): string => d.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+/** Python's round(): halves go to the even neighbour. */
+const pyRound = (x: number): number => { const r = Math.round(x); return Math.abs(x % 1) === 0.5 && r % 2 ? r - 1 : r; };
 
 // ---------- calendar
 function gcal(text: string, start: Date, end: Date, details: string, location?: string): string {
@@ -411,8 +448,7 @@ export class Engine {
     let median: number | null = null;
     if (waits.length) {
       const mid = Math.floor(waits.length / 2);
-      const x = waits.length % 2 ? waits[mid] : (waits[mid - 1] + waits[mid]) / 2;
-      const r = Math.round(x); median = Math.abs(x % 1) === 0.5 && r % 2 ? r - 1 : r; // Python rounds halves to even
+      median = pyRound(waits.length % 2 ? waits[mid] : (waits[mid - 1] + waits[mid]) / 2);
     }
     const t = this.nowDate(); t.setHours(0, 0, 0, 0);
     const start = new Date(t); start.setDate(t.getDate() - ((t.getDay() + 6) % 7) - 49);
@@ -430,11 +466,11 @@ export class Engine {
       src.set(s, row);
     }
     const heardN = ids.filter((k) => heard.has(k)).length;
-    const pct = (a: number, b: number): number => { const x = (a / b) * 100, r = Math.round(x); return Math.abs(x % 1) === 0.5 && r % 2 ? r - 1 : r; };
+    const pct = (a: number, b: number): number => pyRound((a / b) * 100);
     return {
       active: active.length, total: jobs.length, reached, closed,
       reached_screen_pct: reached[1] ? pct(reached[2], reached[1]) : null,
-      avg_days_in_stage: active.length ? Math.round(active.reduce((s, j) => s + j.days_in_stage, 0) / active.length) : null,
+      avg_days_in_stage: active.length ? pyRound(active.reduce((s, j) => s + j.days_in_stage, 0) / active.length) : null,
       in_flight: active.filter((j) => j.stage > 0).length,
       follow_ups_due: due.map((j) => ({ id: j.id, company: j.company, title: j.title, stage_name: j.stage_name, days_in_stage: j.days_in_stage, idle_days: j.idle_days, follow_up_on: j.follow_up_on })),
       stale_days: STALE, applied_total: ids.length, heard_back: heardN, response_rate_pct: ids.length ? pct(heardN, ids.length) : null,
@@ -633,8 +669,7 @@ export class Engine {
   // ---------- routing (same paths and answers as jobledger/api.py)
   async handle(method: string, path: string, query: URLSearchParams, body: unknown, headers: Headers): Promise<Reply> {
     try {
-      const r = await this.route(method, path, query, body, headers);
-      return r;
+      return await this.route(method, path, query, body, headers);
     } catch (e) {
       if (e instanceof Bad || e instanceof Missing) return { status: e.status, json: { error: e.message } };
       console.error(e);
@@ -645,6 +680,13 @@ export class Engine {
   private changed<T>(value: T, status = 200): Reply { this.save(this.d); this.restoredSync = false; return { status, json: value }; }
 
   private async route(method: string, path: string, q: URLSearchParams, body: unknown, headers: Headers): Promise<Reply> {
+    // Same method rules as the server's routes: a known path asked for another method is a 405, and nothing runs.
+    for (const [pattern, methods] of ROUTE_METHODS) {
+      if (pattern.test(path)) {
+        if (!methods.includes(method)) return { status: 405, text: 'Method Not Allowed' };
+        break;
+      }
+    }
     const sandbox = (what: string): never => { throw new Bad(`${what} needs the full app. In the preview, try the Google Calendar buttons instead.`); };
     if (path === '/api/health') return { status: 200, json: { ok: true, auth: false, mode: this.demo ? 'demo' : 'phone' } };
     if (path === '/api/jobs') return method === 'POST' ? this.changed(this.addJob(body), 201) : { status: 200, json: this.listJobs(q.get('closed') === '1') };
