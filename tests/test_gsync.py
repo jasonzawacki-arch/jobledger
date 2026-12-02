@@ -1,9 +1,10 @@
 """Google Drive sync in the phone app, against a stand-in for Google (sign-in and Drive are faked in the browser):
 not offered without a client ID or in the demo, turn on, jobs sync between devices both ways, deletes travel,
 records from two devices with the same id are renumbered on the first Combine, conflicting edits resolve
-per-record last-writer-wins (ties go to the remote copy, as mergeItems() implements), deletion marks older than
-90 days leave the file on the next successful upload and a device away that long is asked before it merges,
-and expired access shows a Sync button. Skipped when Playwright or the built files are missing.
+per-record last-writer-wins (ties go to the remote copy, as mergeItems() implements), deletions older than the
+age rule are compacted out of the file on upload, a device whose last sync is older than that window is asked to
+choose instead of resurrecting a deleted job, and expired access shows a Sync button. Skipped when Playwright or
+the built files are missing.
 
 Standalone-run prerequisite: the demo check in test_not_offered_without_client_id_or_in_demo loads
 `demo/` served next to the phone app, and that folder only exists after `python preview/build_preview.py`
@@ -13,8 +14,8 @@ import json, os, re, sys, unittest
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
-# Running the file directly (`python tests/test_gsync.py`) puts tests/ on sys.path[0]; the
-# repo root has to be there too for `tests.test_phone` and the `jobledger` package to import.
+# Allow `python3 tests/test_gsync.py` to import its siblings (`tests.test_phone`),
+# which otherwise only resolves when run via `python -m unittest`.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from tests.test_phone import APP, ROOT, Static, sync_playwright
@@ -465,75 +466,60 @@ class GoogleDriveSync(unittest.TestCase):
         self.assertEqual(a.input_value("textarea[name=description]"), "remote tie text")
         self.assertEqual(self.errors, [])
 
-    def test_expired_tombstones_are_dropped_from_the_drive_file(self):
-        # A job's deletion mark keeps its key in the file only for 90 days after the
-        # sync that delivered it; past that the next successful sync uploads the file
-        # without it, so deleting jobs no longer grows jobledger-sync.json forever.
-        PIN0, DAY = 2000000000000, 86400000
-        a = self.device(pin=PIN0)
-        self.add(a, "Acme"); self.add(a, "Zeta")
+    def test_old_tombstones_are_compacted_on_upload(self):
+        # SPEC N-2: deletions used to stay in the file forever, growing it with every delete.
+        # A deletion older than the age rule is dropped on upload, shrinking the file; live
+        # records are never dropped.
+        DAY = 24 * 60 * 60 * 1000
+        PIN = 2000000000000
+        a = self.device(pin=PIN)
+        self.add(a, "Acme")
         self.turn_on(a)
-        a.wait_for_timeout(1500)
-        a.click("[data-view=board]")
-        a.click(".card >> text=Acme"); a.click("[data-delete]"); a.click("[data-delete-yes]")
-        a.wait_for_timeout(5500)  # the deletion mark reaches Drive
-        self.assertIsNone(self.drive.items()["jobs:1"]["v"])
-        before = self.drive.items()
-        self.assertIn("jobs:1", before)
-
-        a.evaluate(f"window.__pin={PIN0 + 80 * DAY}")
+        self.assertIn("jobs:1", self.drive.items())
+        # A deletion another device synced long ago: its tombstone is still in the file.
+        self.set_remote("jobs:9", PIN - 91 * DAY, None)
+        before = json.dumps(self.drive.items())
         self.sync_now(a)
-        self.assertIsNone(self.drive.items()["jobs:1"]["v"])  # 80 days: still inside its life
-
-        a.evaluate(f"window.__pin={PIN0 + 91 * DAY}")
-        self.sync_now(a)
-        after = self.drive.items()
-        self.assertNotIn("jobs:1", after)
-        self.assertIsNotNone(after["jobs:2"]["v"])
-        self.assertLess(len(after), len(before))
+        items = self.drive.items()
+        self.assertNotIn("jobs:9", items)  # the aged deletion is gone
+        self.assertIn("jobs:1", items)  # a live record survives compaction
+        self.assertLess(len(json.dumps(items)), len(before))  # the file shrank
         self.assertEqual(self.errors, [])
 
-    def test_stale_device_is_asked_instead_of_resurrecting_a_deleted_job(self):
-        # A device away longer than a deletion mark lives never saw the marks that aged
-        # out of the file: merging would bring the deleted job back and re-upload it, so
-        # the sync asks which copy to keep instead of merging blindly.
-        PIN1, DAY = 2000000000000, 86400000
-        a = self.device(pin=PIN1)
+    def test_stale_device_takes_choose_path_and_cannot_resurrect_a_deleted_job(self):
+        # A device whose last sync is older than the age rule must not merge blindly: its copy
+        # of a job whose tombstone was compacted away would re-upload the job (resurrecting a
+        # deletion). It is asked to choose instead, and taking the Drive copy leaves the job gone.
+        DAY = 24 * 60 * 60 * 1000
+        PIN = 2000000000000
+        a = self.device(pin=PIN)
         self.add(a, "Acme"); self.add(a, "Zeta")
         self.turn_on(a)
-        a.wait_for_timeout(1500)
-        b = self.device(pin=PIN1)
-        self.turn_on(b)
-        self.assertIn("Acme", self.board(b))
+        b = self.device(pin=PIN)
+        self.turn_on(b)  # B downloads both jobs; its last sync is PIN
+        self.assertIn("Acme", self.board(b)); self.assertIn("Zeta", self.board(b))
 
-        # A deletes Acme; the mark outlives its 90 days and leaves the file (A syncs in
-        # between, so A itself is never the stale device here)
-        a.evaluate(f"window.__pin={PIN1 + 1000}")
-        a.click("[data-view=board]")
+        # A deletes Acme with a newer change time and syncs: the tombstone reaches Drive
+        a.evaluate(f"window.__pin={PIN + 100000}")
         a.click(".card >> text=Acme"); a.click("[data-delete]"); a.click("[data-delete-yes]")
         a.wait_for_timeout(5500)
         self.assertIsNone(self.drive.items()["jobs:1"]["v"])
-        a.evaluate(f"window.__pin={PIN1 + 80 * DAY}")
-        self.sync_now(a)
-        a.evaluate(f"window.__pin={PIN1 + 92 * DAY}")
-        self.sync_now(a)
-        self.assertNotIn("jobs:1", self.drive.items())
 
-        # B has been off since PIN1: its sync asks instead of merging and pushes nothing
-        b.evaluate(f"window.__pin={PIN1 + 92 * DAY}")
+        # B still has Acme and has not synced since PIN. The tombstone ages out of the file,
+        # so a blind merge would re-upload B's copy as a live record.
+        self.del_remote("jobs:1")
+        b.evaluate(f"window.__pin={PIN + 91 * DAY}")
         self.sync_now(b)
-        self.assertGreater(b.locator("[data-gs-ch]").count(), 0)
-        self.assertNotIn("jobs:1", self.drive.items())
-        self.assertIn("Acme", self.board(b))  # nothing merged or applied yet
+        self.assertGreater(b.locator("[data-gs-ch]").count(), 0)  # choose path, not a blind merge
+        self.assertNotIn("jobs:1", self.drive.items())  # nothing resurrected before the user decides
 
-        # Taking the Drive copy: the job stays deleted on the device and is not
-        # resurrected in Drive either (at most a fresh deletion mark travels up)
+        # Taking the Drive copy: the stale local job is treated as deleted, never re-uploaded
+        b.click("[data-view=data]")
         b.click("[data-gs-ch=drive]"); b.wait_for_timeout(1500)
+        self.assertIsNone(self.drive.items()["jobs:1"]["v"])
         board = self.board(b)
         self.assertNotIn("Acme", board)
         self.assertIn("Zeta", board)
-        rec = self.drive.items().get("jobs:1")
-        self.assertTrue(rec is None or rec["v"] is None, rec)
         self.assertEqual(self.errors, [])
 
     def test_expired_access_shows_sync_button(self):

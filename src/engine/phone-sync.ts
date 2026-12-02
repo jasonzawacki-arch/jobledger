@@ -47,6 +47,13 @@ export class Tracker {
     this.mt = {};
     void saveMeta(this.mt);
   }
+  /** Called after a successful upload: drops the change times of deletions the file no longer carries (compacted
+   * tombstones, older than the age rule), so this device stops re-sending them. The records are already gone. */
+  async prune(keys: string[]): Promise<void> {
+    let changed = false;
+    for (const k of keys) if (k in this.mt) { delete this.mt[k]; changed = true; }
+    if (changed) await saveMeta(this.mt);
+  }
   items(d: Data): Items {
     const it: Items = {};
     for (const t of TABLES) for (const r of d[t] as Rec[]) it[t + ':' + r.id] = { t: this.mt[t + ':' + r.id] || 0, v: r };
@@ -116,6 +123,7 @@ export function startSync(engine: Engine, tr: Tracker): Sync | null {
       window.dispatchEvent(new CustomEvent('jobledger:data'));
     },
     hasData: () => engine.d.jobs.length > 0,
+    prune: (keys) => tr.prune(keys),
     async prepare(remote) {
       renumber(engine.d, remote, tr);
       tr.saved(engine.d);
