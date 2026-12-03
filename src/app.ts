@@ -26,6 +26,13 @@ const S: State = {
   confirmDelete: false, pendingRestore: null, needToken: false, error: '', loaded: false, moveMenu: null, rewrites: {}, draft: false,
   query: '', hits: null, whereError: false,
 };
+/* ---------- Issue #76: the board's how-to hint collapses after the first card open or move ---------- */
+// The user learns the board once. After they open or move a card, hide the how-to paragraph
+// on every later visit. The flag lives in localStorage with the same try/catch pattern as the
+// theme so private-mode or a full quota never blocks the UI.
+const HINT_KEY = 'jobledger.hint.seen';
+function hintSeen(): boolean { try { return localStorage.getItem(HINT_KEY) === '1'; } catch { return false; } }
+function markHintSeen(): void { try { localStorage.setItem(HINT_KEY, '1'); } catch { /* ignore */ } }
 /* ---------- Issue #26: in-app update prompt (GitHub Releases feed; see src/update.ts) ---------- */
 // Play-installed builds defer to Play's own updater once installer detection lands with
 // Capacitor (Req. 2); until then the check+banner ship in this shared app shell for all builds.
@@ -69,6 +76,16 @@ function toast(msg: string): void {
 }
 const active = () => S.jobs.filter((j) => !j.closed_reason);
 const closed = () => S.jobs.filter((j) => j.closed_reason);
+/** Today in the viewer's own calendar, as "YYYY-MM-DD" — the shape every date input holds. */
+const todayIso = (): string => {
+  const t = new Date();
+  return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
+};
+const plusDaysIso = (days: number): string => {
+  const t = new Date();
+  t.setDate(t.getDate() + days);
+  return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
+};
 
 async function guard<T>(fn: () => Promise<T>): Promise<T | undefined> {
   try {
@@ -122,7 +139,15 @@ function card(j: Job, draggable: boolean): string {
   const open = S.moveMenu === j.id;
   const menu = open ? `<div class="movemenu" role="menu" aria-label="Move ${esc(j.company)} to stage">${STAGES.map((n, i) =>
     `<button class="menui${i === j.stage ? ' cur' : ''}" role="menuitemradio" aria-checked="${i === j.stage}" data-move-to="${i}" data-open="${j.id}"><i style="--c:${stColor(i)}"></i>${n}</button>`).join('')}</div>` : '';
-  return `<div class="card" draggable="true" data-open="${j.id}">${body}<button class="movebtn" data-move="${j.id}" aria-haspopup="menu" aria-expanded="${open}" title="Move to another stage" aria-label="Move ${esc(j.company)} to another stage">⇄</button>${menu}</div>`;
+  // Issue #46 (A-6): the two most frequent board maintenance taps as in-card buttons. The contact
+  // stamp is hidden unless the job has someone to stamp; the follow-up button always shows for an
+  // open job and sets follow_up_on to today + 7. Both buttons stop the click from opening the job.
+  const first = (j.contacts ?? [])[0];
+  const acts = `<div class="cardacts">`
+    + `<button class="cardact" data-card-fu="${j.id}" title="Set a follow-up for 7 days from today" aria-label="Set a follow-up for ${esc(j.company)} to 7 days from today">Follow up</button>`
+    + (first ? `<button class="cardact" data-card-contacted="${j.id}" data-contact-id="${first.id}" title="Mark ${esc(first.name)} contacted today" aria-label="Mark ${esc(first.name)} at ${esc(j.company)} contacted today">Contacted</button>` : '')
+    + `</div>`;
+  return `<div class="card" draggable="true" data-open="${j.id}">${body}<button class="movebtn" data-move="${j.id}" aria-haspopup="menu" aria-expanded="${open}" title="Move to another stage" aria-label="Move ${esc(j.company)} to another stage">⇄</button>${menu}${acts}</div>`;
 }
 const shown = (j: Job) => S.hits === null || S.hits.has(j.id);
 function boardResults(): string {
@@ -145,9 +170,10 @@ function boardResults(): string {
 function board(): string {
   const search = S.jobs.length
     ? `<label class="search"><span class="sr">Search jobs</span><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="m20 20-4-4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><input type="search" data-search placeholder="Search company, title, notes, people" value="${esc(S.query)}" autocomplete="off" enterkeyhint="search"></label>` : '';
-  const proHint = BUILD === 'play' && !isPro() ? `<span class="hint mono" style="margin:0 0 0 8px" role="status">Free tier: ${S.jobs.length}/${FREE_JOB_CAP} applications</span>` : '';
-  return `<div class="row toolbar">${search}<button class="btn pri" data-add>Add job</button>${proHint}</div>
-    <p class="hint" style="margin:0 0 10px">${TOUCH ? 'Tap a stage above to jump to its column, tap a card to open it, or use its Move button to change stage.' : 'Drag a card to another column to move it, or tap it to open.'}</p>${S.form === 'add' ? jobForm(null) : ''}
+  const proHint = BUILD === 'play' && !isPro() ? `<span class="hint mono pro-hint" role="status">Free tier: ${S.jobs.length}/${FREE_JOB_CAP} applications</span>` : '';
+  // Issue #76: hide the how-to paragraph once the user has opened or moved a card at least once.
+  const howTo = hintSeen() ? '' : `<p class="hint board-hint">${TOUCH ? 'Tap a stage above to jump to its column, tap a card to open it, or use its Move button to change stage.' : 'Drag a card to another column to move it, or tap it to open.'}</p>`;
+  return `<div class="row toolbar">${search}<button class="btn pri" data-add>Add job</button>${proHint}</div>${howTo}${S.form === 'add' ? jobForm(null) : ''}
     ${S.jobs.length === 0 && S.loaded ? '<div class="empty" style="margin-bottom:12px">Nothing tracked yet. Add your first job to get started.</div>' : ''}
     <div data-results>${boardResults()}</div>`;
 }
@@ -427,6 +453,7 @@ async function open(id: number): Promise<void> {
   render();
 }
 async function moveTo(id: number, stage: number): Promise<void> {
+  markHintSeen(); // Issue #76: a move from the board also retires the how-to hint
   const j = await guard(() => api.move(id, stage));
   if (j) { setDetail(j); toast(`Moved to ${STAGES[stage]}.`); }
   await reload();
@@ -449,7 +476,7 @@ function formData(f: HTMLFormElement): Record<string, unknown> {
 }
 
 document.addEventListener('click', async (ev) => {
-  const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-view],[data-open],[data-go],[data-add],[data-cancel-form],[data-toggle-closed],[data-stage],[data-close],[data-reopen],[data-edit],[data-delete],[data-delete-yes],[data-delete-no],[data-fu-clear],[data-export-csv],[data-backup],[data-restore-yes],[data-restore-no],[data-signout],[data-contacted],[data-del-contact],[data-del-prep],[data-prep-defaults],[data-draft],[data-draft-close],[data-copy-draft],[data-suggest],[data-copy-suggestion],[data-key-remove],[data-search-clear],[data-ics],[data-ics-all],[data-fill-link],[data-paste-posting],[data-del-interview],[data-use-phone],[data-gs-on],[data-gs-now],[data-gs-off],[data-gs-ch],[data-move],[data-move-to],[data-jump],[data-update-dismiss]');
+  const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-view],[data-open],[data-go],[data-add],[data-cancel-form],[data-toggle-closed],[data-stage],[data-close],[data-reopen],[data-edit],[data-delete],[data-delete-yes],[data-delete-no],[data-fu-clear],[data-export-csv],[data-backup],[data-restore-yes],[data-restore-no],[data-signout],[data-contacted],[data-del-contact],[data-del-prep],[data-prep-defaults],[data-draft],[data-draft-close],[data-copy-draft],[data-suggest],[data-copy-suggestion],[data-key-remove],[data-search-clear],[data-ics],[data-ics-all],[data-fill-link],[data-paste-posting],[data-del-interview],[data-use-phone],[data-gs-on],[data-gs-now],[data-gs-off],[data-gs-ch],[data-move],[data-move-to],[data-jump],[data-update-dismiss],[data-card-fu],[data-card-contacted]');
   if (!t) return;
   const d = t.dataset;
   if (d.updateDismiss !== undefined) { // Issue #26: snooze this version; a newer one re-prompts
@@ -473,6 +500,22 @@ document.addEventListener('click', async (ev) => {
     focusMoveButton(id);
     return;
   }
+  if (d.cardFu !== undefined) { // Issue #46 (A-6): board shortcut — follow_up_on = today + 7
+    const id = Number(d.cardFu);
+    const when = plusDaysIso(7);
+    const j = await guard(() => api.update(id, { follow_up_on: when }));
+    if (j) toast(`Follow-up set for ${isoDay(when)}.`);
+    await reload(); return;
+  }
+  if (d.cardContacted !== undefined) { // Issue #46 (A-6): board shortcut — stamp the first contact
+    const id = Number(d.cardContacted), cid = Number(d.contactId);
+    const j = await guard(() => api.updateContact(id, cid, { last_contacted_on: todayIso() }));
+    if (j) {
+      const c = (j.contacts ?? []).find((x) => x.id === cid);
+      toast(c ? `Marked ${c.name} contacted today.` : 'Marked contacted today.');
+    }
+    await reload(); return;
+  }
   if (d.gsOn !== undefined) { void gsync()?.link(); return; }
   if (d.gsNow !== undefined) { void gsync()?.now(true); return; }
   if (d.gsOff !== undefined) { gsync()?.off(); return; }
@@ -481,7 +524,7 @@ document.addEventListener('click', async (ev) => {
     S.view = d.view as View; S.form = null; S.error = ''; S.whereError = false;
     if (S.view === 'job' && !S.detail && S.jobs.length) { await open((active()[0] ?? S.jobs[0]).id); return; }
     if (S.view === 'pulse') await guard(refresh);
-  } else if (d.open) { await open(Number(d.open)); return; }
+  } else if (d.open) { markHintSeen(); await open(Number(d.open)); return; }
   else if (d.go) { S.view = d.go as View; S.form = null; }
   else if (d.add !== undefined) { S.form = S.form === 'add' ? null : 'add'; S.error = ''; }
   else if (d.cancelForm !== undefined) { S.form = null; S.error = ''; }
@@ -499,8 +542,7 @@ document.addEventListener('click', async (ev) => {
     await reload(); return;
   } else if (d.fuClear !== undefined && S.sel !== null) { const j = await guard(() => api.update(S.sel!, { follow_up_on: null })); if (j) setDetail(j); await reload(); return; }
   else if (d.contacted && S.sel !== null) {
-    const today = new Date(); const iso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
-    const j = await guard(() => api.updateContact(S.sel!, Number(d.contacted), { last_contacted_on: iso })); if (j) setDetail(j); await reload(); return;
+    const j = await guard(() => api.updateContact(S.sel!, Number(d.contacted), { last_contacted_on: todayIso() })); if (j) setDetail(j); await reload(); return;
   }
   else if (d.delContact && S.sel !== null) { const j = await guard(() => api.delContact(S.sel!, Number(d.delContact))); if (j) setDetail(j); await reload(); return; }
   else if (d.delPrep && S.sel !== null) { const j = await guard(() => api.delPrep(S.sel!, Number(d.delPrep))); if (j) setDetail(j); render(); return; }

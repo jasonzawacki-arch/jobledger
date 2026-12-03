@@ -165,6 +165,11 @@ export class Engine {
     if (typeof v !== 'string' || !isDate(v)) throw new Bad('follow_up_on must be a date like 2026-10-24');
     return v;
   }
+  /** The one rule for a stage value, so every caller rejects the same things with the same message. */
+  private static stage(stage: unknown): number {
+    if (typeof stage !== 'number' || !Number.isInteger(stage) || stage < 0 || stage > 4) throw new Bad('stage must be a number from 0 to 4');
+    return stage;
+  }
 
   // ---------- views (same fields as Tracker._view and get_job)
   private nextInterview(jobId: number): string | null {
@@ -260,26 +265,30 @@ export class Engine {
     return this.getJob(id);
   }
   move(id: number, stage: unknown) {
-    if (typeof stage !== 'number' || !Number.isInteger(stage) || stage < 0 || stage > 4) throw new Bad('stage must be a number from 0 to 4');
+    const s = Engine.stage(stage);
     const r = this.row(id);
-    if (r.stage === stage && r.closed_reason === null) return this.getJob(id);
+    if (r.stage === s && r.closed_reason === null) return this.getJob(id);
     const wasClosed = r.closed_reason !== null, from = r.stage;
-    r.stage = stage; r.max_stage = Math.max(r.max_stage, stage); r.closed_reason = null; r.stage_changed_at = r.updated_at = this.now();
-    this.event(id, wasClosed ? 'reopened' : 'stage', wasClosed ? `Reopened at ${STAGES[stage]}.` : `Moved from ${STAGES[from]} to ${STAGES[stage]}.`);
+    r.stage = s; r.max_stage = Math.max(r.max_stage, s); r.closed_reason = null; r.stage_changed_at = r.updated_at = this.now();
+    this.event(id, wasClosed ? 'reopened' : 'stage', wasClosed ? `Reopened at ${STAGES[s]}.` : `Moved from ${STAGES[from]} to ${STAGES[s]}.`);
     return this.getJob(id);
   }
   updateJob(id: number, p: unknown) {
     if (!p || typeof p !== 'object') throw new Bad('Expected an object');
     const o = p as Record<string, unknown>, r = this.row(id);
+    // Every value is checked before the row is touched, so a PATCH with a good company and a bad
+    // stage is refused whole: the job is left exactly as it was, never half-updated. The Python
+    // service (Tracker.update_job) works the same way.
     const next: Partial<Record<Editable, string>> = {};
     let changed = false;
     for (const f of EDITABLE) if (f in o) { next[f] = this.clean(f, o[f]); changed = true; }
     let fu: string | null = null;
     if ('follow_up_on' in o) { fu = this.follow(o.follow_up_on); changed = true; }
+    const stage = 'stage' in o ? Engine.stage(o.stage) : null;
     Object.assign(r, next);
     if ('follow_up_on' in o) r.follow_up_on = fu;
     if (changed) { this.touch(r); if ('follow_up_on' in o) this.event(id, 'follow_up', fu ? `Follow-up set for ${fu}.` : 'Follow-up date cleared.'); }
-    if ('stage' in o) this.move(id, o.stage);
+    if (stage !== null) this.move(id, stage);
     return this.getJob(id);
   }
   close(id: number, reason: unknown) {
@@ -571,26 +580,33 @@ export class Engine {
       row.follow_up_on = this.follow(j.follow_up_on);
       outJobs.push(row as unknown as JobRow);
     }
+    // Issue #43: with sync on, child records get the same large, unique ids that nextId() hands
+    // out, so a remote item left at a small id from before unique ids switched on cannot replace
+    // an unrelated restored record on the next sync. Jobs keep their ids so remote edits and
+    // deletions still reconcile against them. One base per restore keeps the ids distinct.
+    const syncOn = this.uniqueIds();
+    const freshBase = syncOn ? Date.now() * 100 + Math.floor(Math.random() * 100) : 0;
+    const childId = (i: number): number => (syncOn ? freshBase + i : i + 1);
     const kinds = ['created', 'stage', 'note', 'closed', 'reopened', 'follow_up', 'interview'];
     const outEvents: EventRow[] = (events as unknown as Record<string, unknown>[]).map((e, i) => {
       if (!e || typeof e !== 'object' || !ids.has(e.job_id as number) || !kinds.includes(e.kind as string) || typeof e.text !== 'string' || typeof e.at !== 'number') throw new Bad('An event in the backup is invalid');
-      return { id: i + 1, job_id: e.job_id as number, at: e.at, kind: e.kind as string, text: (e.text as string).slice(0, 2000) };
+      return { id: childId(i), job_id: e.job_id as number, at: e.at, kind: e.kind as string, text: (e.text as string).slice(0, 2000) };
     });
     const outContacts: ContactRow[] = (contacts as unknown as Record<string, unknown>[]).map((c, i) => {
       if (!c || typeof c !== 'object' || !ids.has(c.job_id as number)) throw new Bad('A contact in the backup is invalid');
       const f = this.contactFields({ name: c.name ?? '', role: c.role ?? '', email: c.email ?? '', last_contacted_on: c.last_contacted_on ?? '' }, false);
-      return { id: i + 1, job_id: c.job_id as number, name: f.name!, role: f.role ?? '', email: f.email ?? '', last_contacted_on: f.last_contacted_on ?? '' };
+      return { id: childId(i), job_id: c.job_id as number, name: f.name!, role: f.role ?? '', email: f.email ?? '', last_contacted_on: f.last_contacted_on ?? '' };
     });
     const outInterviews: InterviewRow[] = (interviews as unknown as Record<string, unknown>[]).map((v, i) => {
       if (!v || typeof v !== 'object' || !ids.has(v.job_id as number)) throw new Bad('An interview in the backup is invalid');
       const pick: Record<string, unknown> = {};
       for (const k of ['starts_at', 'minutes', 'label', 'place']) if (k in v) pick[k] = v[k];
       const f = this.interviewFields(pick, false);
-      return { id: i + 1, job_id: v.job_id as number, starts_at: f.starts_at!, minutes: f.minutes ?? 60, label: f.label ?? '', place: f.place ?? '' };
+      return { id: childId(i), job_id: v.job_id as number, starts_at: f.starts_at!, minutes: f.minutes ?? 60, label: f.label ?? '', place: f.place ?? '' };
     });
     const outPrep: PrepRow[] = (prep as unknown as Record<string, unknown>[]).map((p, i) => {
       if (!p || typeof p !== 'object' || !ids.has(p.job_id as number) || typeof p.text !== 'string' || ![0, 1, true, false].includes(p.done as number | boolean)) throw new Bad('A checklist item in the backup is invalid');
-      return { id: i + 1, job_id: p.job_id as number, text: (p.text as string).slice(0, 200), done: !!p.done, position: typeof p.position === 'number' ? p.position : i };
+      return { id: childId(i), job_id: p.job_id as number, text: (p.text as string).slice(0, 200), done: !!p.done, position: typeof p.position === 'number' ? p.position : i };
     });
     this.d = { app: 'jobledger', version: 1, jobs: outJobs, events: outEvents, contacts: outContacts, prep: outPrep, interviews: outInterviews, resume: resume.trim() };
     return { jobs: outJobs.length, events: outEvents.length };
