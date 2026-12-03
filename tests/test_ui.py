@@ -342,6 +342,45 @@ class UI(unittest.TestCase):
         pg.wait_for_selector("text=No interviews scheduled yet.")
         self.assertEqual(self.errors, [])
 
+    def test_interview_place_links_and_copy(self):
+        # Issue #143: a place that looks like a link opens — an http(s) URL as "Join link", a bare
+        # "host/path" as "Open" through safeUrl — an address stays plain text. Every place carries a
+        # 48px Copy button that copies the value and announces "Copied" through the toast live region.
+        pg = self.page()
+        pg.context.grant_permissions(["clipboard-read", "clipboard-write"])
+        self.add(pg, "Meetco", "Analyst")
+        pg.click(".card >> text=Meetco")
+        pg.wait_for_selector("[data-interview-form]")
+        places = ["https://meet.example/abc", "zoom.us/j/123", "12 Main St, Springfield"]
+        for i, place in enumerate(places):
+            pg.fill("[data-interview-form] input[name=starts_at]", "2031-06-0%dT10:00" % (i + 1))
+            pg.fill("[data-interview-form] input[name=label]", "Round %d" % (i + 1))
+            pg.fill("[data-interview-form] input[name=place]", place)
+            pg.click("[data-interview-form] button[type=submit]")
+            pg.wait_for_selector("text=Round %d" % (i + 1))
+        section = "section:has(h3:text('Interviews'))"
+        # the http(s) URL renders as the existing "Join link" anchor, pointing at the exact href
+        self.assertEqual(pg.get_attribute(section + " div.fu:has-text('Round 1') a.job-link", "href"), "https://meet.example/abc")
+        self.assertIn("Join link", pg.inner_text(section + " div.fu:has-text('Round 1')"))
+        # the bare host/path is offered as "Open", with the https:// prefix safeUrl builds
+        self.assertEqual(pg.get_attribute(section + " div.fu:has-text('Round 2') a.job-link", "href"), "https://zoom.us/j/123")
+        self.assertIn("Open", pg.inner_text(section + " div.fu:has-text('Round 2')"))
+        # the address stays text: shown as-is, with no link to open
+        self.assertEqual(pg.locator(section + " div.fu:has-text('Round 3') a.job-link").count(), 0)
+        self.assertIn("12 Main St, Springfield", pg.inner_text(section + " div.fu:has-text('Round 3')"))
+        # every interview with a place gets a Copy button on a 48x48 target
+        for i in range(3):
+            self.assert_touch_targets(pg, [section + " div.fu:has-text('Round %d') [data-copy-place]" % (i + 1)], "interview %d" % (i + 1))
+        # the address's Copy copies the exact value and announces it through the toast live region
+        pg.click(section + " div.fu:has-text('Round 3') [data-copy-place]")
+        pg.wait_for_selector("#toast.on >> text=Copied")
+        self.assertEqual(pg.evaluate("navigator.clipboard.readText()"), "12 Main St, Springfield")
+        # the bare host/path copies unmodified, not the https-prefixed href
+        pg.click(section + " div.fu:has-text('Round 2') [data-copy-place]")
+        pg.wait_for_selector("#toast.on >> text=Copied")
+        self.assertEqual(pg.evaluate("navigator.clipboard.readText()"), "zoom.us/j/123")
+        self.assertEqual(self.errors, [])
+
     def test_drag_and_drop(self):
         pg = self.page()
         self.add(pg, "Dragco", "Analyst")
