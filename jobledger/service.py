@@ -486,25 +486,27 @@ class Tracker:
                 out.append(x)
             return out
 
-        events = listed("events")
-        contacts = listed("contacts")
-        prep = listed("prep")
-        interviews = listed("interviews")
-        kinds = ("created", "stage", "note", "closed", "reopened", "follow_up", "interview")
-        for e in events:
-            if e.get("kind") not in kinds or not isinstance(e.get("text"), str) or not isinstance(e.get("at"), (int, float)):
-                raise ValidationError(bad)
-        for c in contacts:
-            self._contact_fields({k: c.get(k, "") for k in ("name", "role", "email", "last_contacted_on")})
-        for iv in interviews:
-            self._interview_fields({k: iv.get(k) for k in ("starts_at", "minutes", "label", "place") if k in iv})
-        for it in prep:
-            if not isinstance(it.get("text"), str) or len(it["text"]) > 200 or it.get("done") not in (0, 1, True, False):
-                raise ValidationError(bad)
-
         with self.db.lock:
+            # Issue #186: the "never overwrite" check comes before the child rows are read, so a
+            # payload aimed at an id already on the list is refused with that reason even when its
+            # child rows are malformed too (see test_restore_refuses_garbage_and_a_kept_id).
             if self.db.conn.execute("SELECT 1 FROM jobs WHERE id = ?", (jid,)).fetchone():
                 raise ValidationError("That job is already on your list")
+            events = listed("events")
+            contacts = listed("contacts")
+            prep = listed("prep")
+            interviews = listed("interviews")
+            kinds = ("created", "stage", "note", "closed", "reopened", "follow_up", "interview")
+            for e in events:
+                if e.get("kind") not in kinds or not isinstance(e.get("text"), str) or not isinstance(e.get("at"), (int, float)):
+                    raise ValidationError(bad)
+            for c in contacts:
+                self._contact_fields({k: c.get(k, "") for k in ("name", "role", "email", "last_contacted_on")})
+            for iv in interviews:
+                self._interview_fields({k: iv.get(k) for k in ("starts_at", "minutes", "label", "place") if k in iv})
+            for it in prep:
+                if not isinstance(it.get("text"), str) or len(it["text"]) > 200 or it.get("done") not in (0, 1, True, False):
+                    raise ValidationError(bad)
             c = self.db.conn
             c.execute("BEGIN")
             try:
