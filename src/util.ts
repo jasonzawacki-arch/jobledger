@@ -11,7 +11,7 @@ export const datedFile = (base: string, ext: string, d: Date = new Date()): stri
   const p = (n: number): string => String(n).padStart(2, '0');
   return `${base}-${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}.${ext}`;
 };
-export const safeUrl =(u: string): string => (/^https?:\/\//i.test(u) ? u : '');
+export const safeUrl = (u: string): string => (/^https?:\/\//i.test(u) ? u : '');
 const HUES = [222, 168, 28, 285, 340];
 export const tile = (company: string, id: number): string => {
   const h = HUES[id % 5];
