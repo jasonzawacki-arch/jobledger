@@ -835,6 +835,47 @@ class Phone(unittest.TestCase):
         ctx.close()
         self.assertEqual(self.errors, [])
 
+    def test_phone_fields_are_16px_and_long_text_keeps_its_own_keyboard(self):
+        # Issue #347: a focused control under 16px makes Android and iOS zoom the page, and the
+        # note and resume boxes are long free text a phone keyboard would autocorrect unless the
+        # field says otherwise. At 390px every typing control computes to 16px or more; the note
+        # box capitalises sentences and keeps the enter key, the resume box is left exactly as
+        # pasted (no autocapitalise, no spellcheck).
+        def sizes(pg):
+            return pg.evaluate("""() => [...document.querySelectorAll('input, select, textarea')]
+                .filter((el) => !['checkbox', 'radio', 'file', 'submit', 'button', 'range', 'color'].includes(el.type))
+                .map((el) => [el.type + (el.name ? '[' + el.name + ']' : ''), parseFloat(getComputedStyle(el).fontSize)])""")
+
+        def check(pg, view):
+            found = sizes(pg)
+            self.assertTrue(found, view)  # a view with no fields proves nothing
+            for field, px in found:
+                self.assertGreaterEqual(px, 16, f"{view}: {field} computes to {px}px")
+
+        pg = self.open()
+        check(pg, "board")  # the search box
+        pg.click("[data-add]")
+        pg.wait_for_selector("form[data-form=add]")
+        check(pg, "add form")  # text, url, date, the starting-stage select and the posting textarea
+        pg.fill("input[name=company]", "Initech"); pg.fill("input[name=title]", "Analyst")
+        pg.click("form[data-form=add] button[type=submit]")
+        pg.wait_for_selector(".hero h2")
+        note = "form[data-note-form] textarea[name=text]"
+        self.assertEqual(pg.get_attribute(note, "autocapitalize"), "sentences")
+        self.assertEqual(pg.get_attribute(note, "spellcheck"), "true")
+        self.assertEqual(pg.get_attribute(note, "enterkeyhint"), "enter")
+        check(pg, "job view")  # note box, follow-up date, interview date-time and length select
+        pg.click("[data-view=data]")
+        pg.wait_for_selector("form[data-resume-form]")
+        resume = "form[data-resume-form] textarea[name=text]"
+        self.assertEqual(pg.get_attribute(resume, "autocapitalize"), "none")
+        self.assertEqual(pg.get_attribute(resume, "spellcheck"), "false")
+        check(pg, "data view")
+        # the rule is phone-only: above 560px the compact 13px label size still governs the fields
+        pg.set_viewport_size({"width": 1200, "height": 900})
+        self.assertTrue([f for f, px in sizes(pg) if px < 16])
+        self.assertEqual((self.errors, self.api_calls), ([], []))
+
 
 @unittest.skipUnless(sync_playwright and (ROOT / "dist" / "preview.html").exists(), "needs playwright and the preview build")
 class Demo(unittest.TestCase):
