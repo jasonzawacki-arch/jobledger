@@ -50,8 +50,7 @@ class ServiceWorkerSource(unittest.TestCase):
     def test_install_list_is_unchanged(self):
         src = SW.read_text()
         self.assertIn("const FILES = ['./', './index.html', './manifest.webmanifest', './icon-192.png', "
-                      "'./icon-512.png', './icon-maskable-512.png'];",
-                      src)
+                      "'./icon-512.png', './icon-maskable-512.png'];", src)
 
 
 INSTALL_CHECK = r"""
@@ -505,9 +504,13 @@ class Phone(unittest.TestCase):
         self.add(pg, "Initech", "Analyst")
         pg.evaluate("navigator.serviceWorker.ready")
         pg.goto(self.site.base + "demo/"); pg.wait_for_selector(".pv")
+        before = pg.evaluate("localStorage.getItem('jobledger.prefs')")
         # Issue #140: the demo board also shows one stage at a time on the phone; Northwind is in Interview.
         pg.click('[data-jump="3"]')
         self.assertIn("Northwind", pg.inner_text(".board"))  # sample data, not mine
+        # Issue #253: the demo stores no tab or closed state, so it leaves the app's own prefs alone
+        pg.click(".card >> text=Northwind"); pg.wait_for_selector(".hero h2")
+        self.assertEqual(pg.evaluate("localStorage.getItem('jobledger.prefs')"), before)
         self.ctx.set_offline(True)
         pg.goto(self.site.base); pg.wait_for_selector(".card >> text=Initech")  # the offline copy is still the app
         self.ctx.set_offline(False)
@@ -607,6 +610,58 @@ class Phone(unittest.TestCase):
         pg.set_viewport_size({"width": 1200, "height": 900})
         self.assertEqual(pg.locator(".board .col:visible").count(), 5)
         self.assertEqual((self.errors, self.api_calls), ([], []))
+
+    def test_last_tab_and_closed_toggle_come_back(self):
+        # Issue #253: the tab and the closed toggle lived only in memory, so every relaunch from the
+        # home screen started on the board with closed jobs hidden. Both now survive a relaunch, a
+        # stored value that is not a known tab is ignored, and a browser that throws is swallowed.
+        pg = self.open()
+        self.add(pg, "Initech", "Analyst")
+        self.add(pg, "Hooli", "PM")
+        pg.click(".card >> text=Hooli")
+        pg.click("[data-close=rejected]")
+        pg.wait_for_selector("[data-reopen]")
+        pg.click("[data-go=board]")
+        pg.click("[data-toggle-closed]")
+        pg.wait_for_selector(".closed-list")
+        self.assertIn("Hooli", pg.inner_text(".closed-list"))
+        pg.click("[data-view=pulse]")
+        pg.wait_for_selector(".tiles")
+        # only a tab name and one boolean are stored: no company, title or other job content
+        stored = pg.evaluate("localStorage.getItem('jobledger.prefs')")
+        self.assertEqual(json.loads(stored), {"view": "pulse", "showClosed": True})
+        self.assertNotIn("Initech", stored)
+        self.assertNotIn("Hooli", stored)
+        # the relaunch lands on Pulse, with the closed list already open on the board
+        pg.reload(); pg.wait_for_selector(".tiles")
+        self.assertEqual(pg.get_attribute("#tab-pulse", "aria-selected"), "true")
+        pg.click("[data-view=board]")
+        pg.wait_for_selector(".closed-list")
+        self.assertIn("Hooli", pg.inner_text(".closed-list"))
+        # a stored value that is not one of the four tabs is ignored; the toggle still reads
+        pg.evaluate("localStorage.setItem('jobledger.prefs', JSON.stringify({view: 'settings', showClosed: true}))")
+        pg.reload(); pg.wait_for_selector("#tab-board[aria-selected=true]")
+        self.assertIn("Initech", pg.inner_text(".board"))
+        self.assertIn("Hooli", pg.inner_text(".closed-list"))
+        # stored text that is not a prefs record at all is ignored the same way
+        pg.evaluate("localStorage.setItem('jobledger.prefs', '{not json')")
+        pg.reload(); pg.wait_for_selector("#tab-board[aria-selected=true]")
+        # private mode: reads and writes both throw, and nothing about the app breaks or changes
+        pg.evaluate("""() => {
+            window.__store = { get: Storage.prototype.getItem, set: Storage.prototype.setItem };
+            const blocked = () => { throw new DOMException('blocked', 'SecurityError'); };
+            Storage.prototype.getItem = blocked;
+            Storage.prototype.setItem = blocked;
+        }""")
+        pg.click("[data-view=pulse]"); pg.wait_for_selector(".tiles")
+        pg.click("[data-view=board]"); pg.wait_for_selector(".board")
+        pg.click("[data-toggle-closed]"); pg.wait_for_selector(".closed-list")
+        self.assertEqual((self.errors, self.api_calls), ([], []))
+        # the throwing writes never landed, and the app wrote nothing over the stored value
+        self.assertEqual(pg.evaluate("""() => {
+            Storage.prototype.getItem = window.__store.get; Storage.prototype.setItem = window.__store.set;
+            return localStorage.getItem('jobledger.prefs');
+        }"""), '{not json')
 
     def test_haptics_fire_only_on_confirms_and_steppers(self):
         # RB-1 / item #115: one confirm haptic on save, delete and follow-up; a light tick on a

@@ -33,6 +33,28 @@ const S: State = {
 const HINT_KEY = 'jobledger.hint.seen';
 function hintSeen(): boolean { try { return localStorage.getItem(HINT_KEY) === '1'; } catch { return false; } }
 function markHintSeen(): void { try { localStorage.setItem(HINT_KEY, '1'); } catch { /* ignore */ } }
+/* ---------- Issue #253: the last tab and the closed toggle come back on the next launch ---------- */
+// Both lived only in S, so every relaunch from the home screen started on the board with closed
+// jobs hidden. Only the tab name and one boolean are stored here — no job content — and the same
+// try/catch as the theme and the hint keeps private mode or a full quota from blocking the UI.
+const PREFS_KEY = 'jobledger.prefs';
+const VIEWS: View[] = ['board', 'job', 'pulse', 'data'];
+function loadPrefs(): { view: View; showClosed: boolean } {
+  if (MODE === 'demo') return { view: 'board', showClosed: false }; // the demo keeps nothing between reloads
+  try {
+    const raw = localStorage.getItem(PREFS_KEY);
+    const p = (raw ? JSON.parse(raw) : null) as { view?: unknown; showClosed?: unknown } | null;
+    // A stored value that is not one of the four tabs is ignored, and the board shows instead.
+    const view = p?.view as View | undefined;
+    return { view: view && VIEWS.includes(view) ? view : 'board', showClosed: p?.showClosed === true };
+  } catch { return { view: 'board', showClosed: false }; }
+}
+function savePrefs(): void {
+  if (MODE === 'demo') return;
+  try { localStorage.setItem(PREFS_KEY, JSON.stringify({ view: S.view, showClosed: S.showClosed })); } catch { /* ignore */ }
+}
+function setView(v: View): void { S.view = v; savePrefs(); }
+function setShowClosed(b: boolean): void { S.showClosed = b; savePrefs(); }
 /* ---------- Issue #26: in-app update prompt (GitHub Releases feed; see src/update.ts) ---------- */
 // Play-installed builds defer to Play's own updater once installer detection lands with
 // Capacitor (Req. 2); until then the check+banner ship in this shared app shell for all builds.
@@ -120,7 +142,7 @@ async function refresh(): Promise<void> {
   S.jobs = jobs; S.pulse = pulse; S.resume = resume.text; S.loaded = true;
   if (q === S.query.trim()) S.hits = hits ? new Set(hits.ids) : null;
   if (S.sel !== null) {
-    if (!jobs.some((j) => j.id === S.sel)) { S.sel = null; S.detail = null; S.match = null; if (S.view === 'job') S.view = 'board'; }
+    if (!jobs.some((j) => j.id === S.sel)) { S.sel = null; S.detail = null; S.match = null; if (S.view === 'job') setView('board'); }
     else [S.detail, S.match] = await Promise.all([api.job(S.sel), api.match(S.sel)]);
   }
 }
@@ -536,7 +558,7 @@ function applyTheme(t: string): void {
 }
 async function open(id: number): Promise<void> {
   focusView();
-  S.sel = id; S.confirmDelete = false; S.form = null; S.view = 'job'; S.rewrites = {}; S.draft = false; S.moveMenu = null;
+  S.sel = id; S.confirmDelete = false; S.form = null; setView('job'); S.rewrites = {}; S.draft = false; S.moveMenu = null;
   const j = await guard(() => api.job(id));
   if (j) { setDetail(j); S.match = (await guard(() => api.match(id))) ?? null; }
   render();
@@ -611,14 +633,14 @@ document.addEventListener('click', async (ev) => {
   if (d.gsCh) { void gsync()?.choose(d.gsCh); return; }
   if (d.view) {
     focusView();
-    S.view = d.view as View; S.form = null; S.error = ''; S.whereError = false;
+    setView(d.view as View); S.form = null; S.error = ''; S.whereError = false;
     if (S.view === 'job' && !S.detail && S.jobs.length) { await open((active()[0] ?? S.jobs[0]).id); return; }
     if (S.view === 'pulse') await guard(refresh);
   } else if (d.open) { markHintSeen(); await open(Number(d.open)); return; }
-  else if (d.go) { focusView(); S.view = d.go as View; S.form = null; }
+  else if (d.go) { focusView(); setView(d.go as View); S.form = null; }
   else if (d.add !== undefined) { if (S.form === 'add') focusSelector('[data-add]'); S.form = S.form === 'add' ? null : 'add'; S.error = ''; }
   else if (d.cancelForm !== undefined) { focusSelector(S.form === 'edit' ? '[data-edit]' : '[data-add]'); S.form = null; S.error = ''; }
-  else if (d.toggleClosed !== undefined) S.showClosed = !S.showClosed;
+  else if (d.toggleClosed !== undefined) setShowClosed(!S.showClosed);
   else if (d.searchClear !== undefined) { S.query = ''; S.hits = null; render(); document.querySelector<HTMLInputElement>('[data-search]')?.focus(); return; }
   else if (d.stage !== undefined && S.sel !== null) { await moveTo(S.sel, Number(d.stage)); return; }
   else if (d.advance !== undefined && S.sel !== null && S.detail) { // Issue #71: one tap advances from the job view
@@ -632,7 +654,7 @@ document.addEventListener('click', async (ev) => {
   else if (d.deleteNo !== undefined) S.confirmDelete = false;
   else if (d.deleteYes !== undefined && S.sel !== null) {
     await guard(() => api.remove(S.sel!));
-    S.sel = null; S.detail = null; S.confirmDelete = false; S.view = 'board'; toast('Job deleted.'); haptic('confirm'); // H-2: the delete confirm
+    S.sel = null; S.detail = null; S.confirmDelete = false; setView('board'); toast('Job deleted.'); haptic('confirm'); // H-2: the delete confirm
     await reload(); return;
   } else if (d.fuClear !== undefined && S.sel !== null) { const j = await guard(() => api.update(S.sel!, { follow_up_on: null })); if (j) setDetail(j); await reload(); return; }
   else if (d.contacted && S.sel !== null) {
@@ -841,7 +863,7 @@ async function runSearch(): Promise<void> {
   const r = await guard(() => api.search(q));
   if (seq !== searchSeq || !r) return; // a newer search has started, or it failed (guard showed why)
   S.hits = new Set(r.ids);
-  if (closed().some((j) => S.hits!.has(j.id))) S.showClosed = true;
+  if (closed().some((j) => S.hits!.has(j.id))) setShowClosed(true);
   showResults();
 }
 document.addEventListener('input', (ev) => {
@@ -900,8 +922,14 @@ if (MODE !== 'demo' && MODE !== 'play' && 'serviceWorker' in navigator && (locat
 }
 (async () => {
   try { applyTheme(localStorage.getItem('jobledger.theme') || 'system'); } catch { /* ignore */ }
+  // Issue #253: the closed toggle is safe to restore before the data arrives; the tab waits for the
+  // refresh, so a relaunch on the Job tab opens a job instead of a "pick a job" screen with no job.
+  const prefs = loadPrefs();
+  S.showClosed = prefs.showClosed;
   render();
   void checkUpdateAtBoot(); // Issue #26: at most daily, fail-silent; never blocks first paint
   await guard(refresh);
+  setView(prefs.view);
+  if (S.view === 'job' && !S.detail && S.jobs.length) { await open((active()[0] ?? S.jobs[0]).id); return; }
   render();
 })();
