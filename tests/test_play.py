@@ -113,6 +113,23 @@ class Play(unittest.TestCase):
         pg.wait_for_selector(".board")
         return pg
 
+    def count_line(self, pg):
+        """Normalized text of the Data tab's free-tier count line, or '' when it is not shown."""
+        raw = pg.evaluate("(document.querySelector('[data-pro-count]') || {}).innerText || ''")
+        return " ".join(raw.lower().split())
+
+    def open_data_with_n_jobs(self, n):
+        """Add n jobs through the engine, reload into a settled state, then open the Data tab."""
+        pg = self.open()
+        if n:
+            res = add_jobs(pg, n)
+            self.assertTrue(all(r["status"] == 201 for r in res), res)
+            wait_saved(pg, n)
+            pg.reload(); pg.wait_for_selector(".board")
+        pg.click("[data-view=data]")
+        pg.wait_for_selector("text=Your data")
+        return pg
+
     def test_no_service_worker_registered(self):
         pg = self.open()
         pg.wait_for_timeout(500)
@@ -167,6 +184,44 @@ class Play(unittest.TestCase):
         add_jobs(pg, 3)
         pg.reload(); pg.wait_for_selector(".board")
         self.assertIn("free tier: 3/20", pg.evaluate("document.querySelector('.toolbar').innerText").lower())
+
+    def test_data_tab_count_line_at_0(self):
+        # Issue #188: the count line appears before a failed add so the cap is never a surprise.
+        pg = self.open_data_with_n_jobs(0)
+        line = self.count_line(pg)
+        self.assertIn("0 of 20 applications tracked (closed ones count)", line)
+        self.assertNotIn("$12.99", line)
+        self.assertFalse(self.errors, self.errors)
+
+    def test_data_tab_count_line_at_16(self):
+        pg = self.open_data_with_n_jobs(16)
+        line = self.count_line(pg)
+        self.assertIn("16 of 20 applications tracked (closed ones count)", line)
+        self.assertNotIn("$12.99", line, "no Pro sentence until 17 tracked")
+        self.assertFalse(self.errors, self.errors)
+
+    def test_data_tab_count_line_at_17_names_pro_once(self):
+        pg = self.open_data_with_n_jobs(17)
+        line = self.count_line(pg)
+        self.assertIn("17 of 20 applications tracked (closed ones count)", line)
+        self.assertIn("pro is $12.99 once", line)
+        self.assertFalse(self.errors, self.errors)
+
+    def test_data_tab_count_line_at_20_names_pro_once(self):
+        pg = self.open_data_with_n_jobs(20)
+        line = self.count_line(pg)
+        self.assertIn("20 of 20 applications tracked (closed ones count)", line)
+        self.assertIn("pro is $12.99 once", line)
+        self.assertFalse(self.errors, self.errors)
+
+    def test_data_tab_count_line_hidden_for_pro(self):
+        # Pro users see nothing: the free-tier line is for the free tier only.
+        pg = self.open()
+        pg.evaluate("localStorage.setItem('jobledger.pro', '1')")
+        pg.click("[data-view=data]")
+        pg.wait_for_selector("text=Your data")
+        self.assertIsNone(pg.evaluate("document.querySelector('[data-pro-count]')"))
+        self.assertFalse(self.errors, self.errors)
 
     def test_csv_import_over_cap_is_atomic_19_plus_3(self):
         # Issue #24: 19 tracked + a 3-row import must reject BEFORE mutating anything.
@@ -279,6 +334,20 @@ class Play(unittest.TestCase):
             self.assertTrue(all(r["status"] == 201 for r in res), res)
             self.assertEqual(job_count(pg), 21)
             self.assertNotIn("Free tier:", pg.evaluate("document.querySelector('.toolbar').innerText"))
+            self.assertFalse(self.errors, self.errors)
+        finally:
+            site.stop()
+
+    def test_count_line_hidden_in_phone_build(self):
+        # Issue #188: the count line is for the Play build only — the phone PWA is never gated.
+        site = Static(PHONE)
+        try:
+            pg = self.ctx.new_page()
+            pg.on("pageerror", lambda e: self.errors.append(str(e)))
+            pg.goto(site.base); pg.wait_for_selector(".board")
+            pg.click("[data-view=data]")
+            pg.wait_for_selector("text=Your data")
+            self.assertIsNone(pg.evaluate("document.querySelector('[data-pro-count]')"))
             self.assertFalse(self.errors, self.errors)
         finally:
             site.stop()

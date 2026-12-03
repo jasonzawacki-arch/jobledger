@@ -1,5 +1,5 @@
 import { api, ApiError, getAiKey, getToken, setAiKey, setToken } from './api';
-import { FREE_JOB_CAP, isPro, restoreGateMessage } from './pro';
+import { FREE_JOB_CAP, isPro, proCountLine, restoreGateMessage } from './pro';
 import { CLOSED_LABEL, Job, Match, Pulse, Rewrite, SOURCES, STAGES } from './types';
 import { checkForUpdate, snoozeVersion, ReleaseInfo } from './update';
 import { calLink, esc, haptic, userTimeZone, isoDay, plural, safeUrl, shortDate, tile, whenLocal } from './util';
@@ -468,7 +468,11 @@ function dataView(): string {
   // backup already holds more jobs than the free tier allows, the confirm step says so first: every
   // job in it is kept, and only adding new jobs afterwards needs Pro.
   const restoreGate = pr ? restoreGateMessage(BUILD, isPro(), pr.jobs.length) : null;
-  return `<div class="two">${syncPanel()}${BUILD === 'phone' ? wherePanel() : ''}
+  // Issue #188: on the Play build a free user sees how many of the free tier's applications are
+  // tracked before they are told no, so hitting the cap at job 21 is not a surprise — same mode/pro
+  // gating as gateMessage, closed jobs counted. From 17 up one plain sentence names Pro's price.
+  const countLine = proCountLine(BUILD, isPro(), S.jobs.length);
+  return `${countLine ? `<p class="hint" role="status" style="margin:0 0 12px" data-pro-count>${esc(countLine)}</p>` : ''}<div class="two">${syncPanel()}${BUILD === 'phone' ? wherePanel() : ''}
     <section class="panel"><h3>Your data</h3>
       <p class="hint" style="margin:0">${MODE === 'server' ? (REMOTE ? `Everything lives on your JobLedger server at ${esc(REMOTE)}.` : 'Everything lives in a SQLite file on the machine running the server. Nothing is sent anywhere.')
         : MODE === 'phone' ? 'Everything is saved on this device, in this browser. Nothing is sent anywhere. Download a backup now and then: it is your copy if the phone is lost or the browser data is cleared, and the JobLedger server on a computer can restore it too.'
