@@ -592,6 +592,44 @@ class UI(unittest.TestCase):
         self.assertEqual(self.errors, [])
         pg.context.close()
 
+    def test_empty_board_states(self):
+        # Issue #73: the first-run board offers the Add job form and says where the data lives;
+        # a board holding only Saved jobs still tells every other column how a job gets in.
+        pg = self.page()
+        first = pg.locator("[data-first-run]")
+        self.assertEqual(first.count(), 1)
+        self.assertIn("Add your first job", first.locator("button[data-add]").inner_text())
+        self.assertNotRegex(first.inner_text(), r"(?i)\bAI\b")  # DESIGN.md section 2: no product jargon
+        self.assertIn("Add job", pg.inner_text("[data-col='0'] .empty"))
+        for i in (1, 2, 3, 4):
+            self.assertIn("Drop a job here", pg.inner_text(f"[data-col='{i}'] .empty"))
+        # the empty state's button opens the very same Add job form as the toolbar's
+        first.locator("button[data-add]").click()
+        pg.wait_for_selector("form[data-form=add]")
+        pg.fill("input[name=company]", "Saved Co")
+        pg.fill("input[name=title]", "Analyst")
+        pg.select_option("select[name=stage]", label="Saved")
+        pg.click("form[data-form=add] button[type=submit]")
+        pg.wait_for_selector(".hero h2")
+        pg.click("[data-go=board]")
+        # first run is over: the block is gone, the one card sits in Saved, the rest still explain themselves
+        self.assertEqual(pg.locator("[data-first-run]").count(), 0)
+        self.assertEqual(pg.locator(".board .card").count(), 1)
+        self.assertEqual(pg.locator("[data-col='0'] .card").count(), 1)
+        self.assertEqual(pg.locator("[data-col='0'] .empty").count(), 0)
+        for i in (1, 2, 3, 4):
+            self.assertIn("Drop a job here", pg.inner_text(f"[data-col='{i}'] .empty"))
+        # touch: there is no drag, so the columns name the Move button on the card instead
+        ctx = self.browser.new_context(viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
+        tp = ctx.new_page()
+        tp.on("pageerror", lambda e: self.errors.append(str(e)))
+        tp.goto(self.s.base + "/")
+        tp.wait_for_selector(".board")
+        for i in (1, 2, 3, 4):
+            self.assertIn("Move a job here from its Move button", tp.inner_text(f"[data-col='{i}'] .empty"))
+        self.assertEqual(self.errors, [])
+        ctx.close()
+
     @unittest.skipUnless(SHOTS, "set JL_SHOTS=dir to save screenshots")
     def test_screenshots(self):
         from jobledger.__main__ import load_demo
