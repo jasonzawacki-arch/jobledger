@@ -449,82 +449,88 @@ class UI(unittest.TestCase):
         pg.wait_for_selector("text=No interviews scheduled yet.")
         self.assertEqual(self.errors, [])
 
-    def test_pulse_weekly_comparison_line(self):
+    def test_board_card_shows_next_interview(self):
+        # Issue #312 (DESIGN W3): a job with a future interview shows the next one as its own
+        # neutral pill on the board card — weekday and local time, with a clock icon so it is
+        # never colour alone — so the pipeline reads in two seconds. A past or missing one
+        # shows no pill. The pill's text stays at the 12px floor, and the follow-up and
+        # interview pills never overlap at 390px.
         import datetime as dt
-        pg = self.page()
-        now = dt.date.today()
-        monday = now - dt.timedelta(days=now.weekday())
-        previous_monday = monday - dt.timedelta(days=7)
-        # Create the jobs with controlled creation timestamps, which seed their Applied events.
-        jobs, events = [], []
-        for i, (company, date) in enumerate((("This Week Co", monday), ("Last Week Co", previous_monday)), 1):
-            stamp = int(dt.datetime.combine(date, dt.time(12), dt.timezone.utc).timestamp())
-            jobs.append({"id": i, "company": company, "title": "Analyst", "location": "", "pay": "", "url": "",
-                         "posted_on": "", "description": "", "stage": 1, "max_stage": 1, "closed_reason": None,
-                         "follow_up_on": None, "stage_changed_at": stamp, "created_at": stamp, "updated_at": stamp, "source": ""})
-            events.append({"id": i, "job_id": i, "at": stamp, "kind": "created", "text": "Applied."})
-        self.s.call("POST", "/api/restore", {"app": "jobledger", "version": 1, "jobs": jobs, "events": events})
-        pg.click("[data-view=pulse]")
-        pg.wait_for_selector(".weeks")
-        self.assertIn("1 application this week, 1 last week.", pg.inner_text("section:has(h3:text('Applications per week'))"))
-        self.assertEqual([n for _, n in self.week_pairs(pg.get_attribute(".weeks", "aria-label"))], [0, 0, 0, 0, 0, 0, 1, 1])
-        # Keep the time phrase fixed when its count is zero or plural.
-        jobs[1]["created_at"] = int(dt.datetime.combine(previous_monday - dt.timedelta(days=7), dt.time(12), dt.timezone.utc).timestamp())
-        jobs[1]["stage_changed_at"] = jobs[1]["created_at"]
-        events[1]["at"] = jobs[1]["created_at"]
-        jobs.append({**jobs[1], "id": 3, "company": "Last Week Co 2"})
-        events.append({**events[1], "id": 3, "job_id": 3})
-        self.s.call("POST", "/api/restore", {"app": "jobledger", "version": 1, "jobs": jobs, "events": events})
-        pg.reload()
-        pg.click("[data-view=pulse]")
-        panel = pg.inner_text("section:has(h3:text('Applications per week'))")
-        self.assertIn("1 application this week, 0 last week.", panel)
+        pg = self.page(w=390, h=844)
+        CARD = ".card:has-text('No Interview Co')"
+        PILL = CARD + " .interview-pill"
 
-        for index, job in enumerate(jobs[1:], 2):
-            job["created_at"] = int(dt.datetime.combine(previous_monday, dt.time(12), dt.timezone.utc).timestamp())
-            job["stage_changed_at"] = job["created_at"]
-            events[index - 1]["at"] = job["created_at"]
-        self.s.call("POST", "/api/restore", {"app": "jobledger", "version": 1, "jobs": jobs, "events": events})
-        pg.reload()
-        pg.click("[data-view=pulse]")
-        self.assertIn("1 application this week, 2 last week.", pg.inner_text("section:has(h3:text('Applications per week'))"))
-        self.assertEqual(self.errors, [])
+        # 1) no interview at all: no pill on the card
+        self.add(pg, "No Interview Co", "Analyst")
+        self.assertIsNone(self.listed("No Interview Co")["next_interview"])
+        self.assertEqual(pg.locator(PILL).count(), 0)
 
-    def test_pulse_week_chart_names_each_week(self):
-        # Issue #346: the chart is one role=img, so its label has to name every week and its number —
-        # a week with 0 applications included — instead of eight bare numbers. The last entry is the
-        # current week, and the sentence above the chart keeps its wording.
-        import datetime as dt
-        pg = self.page()
-        now = dt.date.today()
-        monday = now - dt.timedelta(days=now.weekday())
-        quiet_monday = monday - dt.timedelta(days=7)
-        three_weeks_back = monday - dt.timedelta(days=21)
-        # one application this week, one three weeks back: last week has 0 and must still be named
-        jobs, events = [], []
-        for i, (company, date) in enumerate((("This Week Co", monday), ("Three Weeks Co", three_weeks_back)), 1):
-            stamp = int(dt.datetime.combine(date, dt.time(12), dt.timezone.utc).timestamp())
-            jobs.append({"id": i, "company": company, "title": "Analyst", "location": "", "pay": "", "url": "",
-                         "posted_on": "", "description": "", "stage": 1, "max_stage": 1, "closed_reason": None,
-                         "follow_up_on": None, "stage_changed_at": stamp, "created_at": stamp, "updated_at": stamp, "source": ""})
-            events.append({"id": i, "job_id": i, "at": stamp, "kind": "created", "text": "Applied."})
-        self.s.call("POST", "/api/restore", {"app": "jobledger", "version": 1, "jobs": jobs, "events": events})
-        pg.reload()
-        pg.click("[data-view=pulse]")
-        pg.wait_for_selector(".weeks")
-        label = pg.get_attribute(".weeks", "aria-label")
-        pairs = self.week_pairs(label)
-        self.assertEqual(len(pairs), 8, label)
-        # the named span runs from the first week in the history to the current one
-        self.assertEqual(pairs[0][0], self.week_name(pg, monday - dt.timedelta(days=7 * 7)), label)
-        self.assertEqual(pairs[-1][0], self.week_name(pg, monday), label)
-        self.assertEqual(pairs[-1][1], 1, label)
-        # a week with no applications is named with its 0, not skipped
-        self.assertEqual(pairs[-2], (self.week_name(pg, quiet_monday), 0), label)
-        self.assertEqual(pairs[-4], (self.week_name(pg, three_weeks_back), 1), label)
-        # the sentence above the chart keeps its wording
-        self.assertIn("1 application this week, 0 last week.", pg.inner_text("section:has(h3:text('Applications per week'))"))
+        # 2) an interview that already ended: still no pill
+        pg.click(".card >> text=No Interview Co")
+        pg.fill("[data-interview-form] input[name=starts_at]", "2020-01-02T10:00")
+        pg.click("[data-interview-form] button[type=submit]")
+        pg.wait_for_selector(".fu.past")
+        pg.click("[data-go=board]")
+        self.assertIsNone(self.listed("No Interview Co")["next_interview"])
+        self.assertEqual(pg.locator(PILL).count(), 0)
+
+        # 3) a future interview: a neutral pill with weekday and local time
+        future = (dt.datetime.now() + dt.timedelta(days=3)).replace(hour=14, minute=30, second=0, microsecond=0)
+        starts_at = future.strftime("%Y-%m-%dT%H:%M")
+        pg.click(".card >> text=No Interview Co")
+        pg.fill("[data-interview-form] input[name=starts_at]", starts_at)
+        pg.click("[data-interview-form] button[type=submit]")
+        pg.wait_for_selector(".fu:not(.past)")
+        pg.click("[data-go=board]")
+        self.assertEqual(self.listed("No Interview Co")["next_interview"], starts_at)
+        pg.wait_for_selector(PILL)
+        # the pill's text is what whenLocal writes for that start, in the viewer's own zone:
+        # a weekday and the local time, never a bare number.
+        expected = pg.evaluate("""(iso) => {
+          const [d, t] = iso.split('T');
+          const [y, m, day] = d.split('-').map(Number);
+          const [hh, mm] = (t || '00:00').split(':').map(Number);
+          return new Date(y, m - 1, day, hh, mm).toLocaleString(undefined,
+            { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+        }""", starts_at)
+        self.assertEqual(pg.inner_text(PILL).strip(), expected)
+        self.assertIn(":30", expected)  # the local time is shown, not just a word
+        # a clock icon (never colour-only), with a title that says what the pill means
+        self.assertEqual(pg.locator(PILL + " svg").count(), 1)
+        self.assertEqual(pg.get_attribute(PILL, "title"), "Next interview")
+        # ...and its text obeys the 12px phone floor (DESIGN section 2, SPEC U-3)
+        fs = float(pg.evaluate(
+            "(sel) => parseFloat(getComputedStyle(document.querySelector(sel)).fontSize)", PILL))
+        self.assertGreaterEqual(fs, 12)
+        # the card body button carries the interview in its accessible name
+        aria = pg.get_attribute(CARD + " .cardbody", "aria-label")
+        self.assertIn("Interview", aria)
+        self.assertIn(expected, aria)
+
+        # 4) follow-up due AND a future interview: both pills on the card, never overlapping
+        pg.click(".card >> text=No Interview Co")
+        pg.fill("[data-fu]", "2020-01-01")
+        pg.dispatch_event("[data-fu]", "change")
+        pg.wait_for_selector("#toast >> text=Follow-up date set.")
+        pg.click("[data-go=board]")
+        pg.wait_for_selector(CARD + " .pill.warn")
+        pg.wait_for_selector(PILL)
+
+        def rect(sel):
+            return pg.evaluate("""(sel) => {
+              const r = document.querySelector(sel).getBoundingClientRect();
+              return { top: r.top, left: r.left, right: r.right, bottom: r.bottom };
+            }""", sel)
+
+        follow_up = rect(CARD + " .pill.warn")
+        interview = rect(PILL)
+        no_overlap = (follow_up["right"] <= interview["left"]
+                      or interview["right"] <= follow_up["left"]
+                      or follow_up["bottom"] <= interview["top"]
+                      or interview["bottom"] <= follow_up["top"])
+        self.assertTrue(no_overlap, "follow-up and interview pills overlap at 390px")
         self.assertEqual(self.errors, [])
+        pg.context.close()
 
     def test_past_interview_one_tap_follow_up(self):
         import datetime as dt

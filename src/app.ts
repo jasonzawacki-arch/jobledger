@@ -230,10 +230,22 @@ function selectStage(i: number): void {
   jumpToColumn(i);
 }
 function card(j: Job, draggable: boolean): string {
+  // Issue #312: a future interview is its own neutral pill (weekday and local time, with a small
+  // clock icon so it is never colour alone); an interview that has passed or none shows no pill.
+  // A job can have a follow-up due while an interview is also coming up, so both pills render here;
+  // the card's .row is flex-wrap, which keeps them from ever overlapping at phone width.
+  const interview = j.closed_reason ? null : j.next_interview;
+  const interviewPill = interview
+    ? `<span class="pill interview-pill" title="Next interview"><svg class="pill-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 9h18M8 3v4M16 3v4"/></svg>${esc(whenLocal(interview))}</span>`
+    : '';
   const tag = j.closed_reason ? `<span class="pill">${CLOSED_LABEL[j.closed_reason]}</span>`
-    : j.next_interview ? `<span class="pill good" title="Next interview">${esc(whenLocal(j.next_interview))}</span>`
-    : j.follow_up_due ? '<span class="pill warn">Follow-up due</span>' : '';
-  const body = `<button class="cardbody" data-open="${j.id}" aria-label="Open ${esc(j.company)}, ${esc(j.title)}"><span class="ch">${tile(j.company, j.id)}<span><b>${esc(j.company)}</b><small>${esc(j.title)}</small></span></span>
+    : interviewPill + (j.follow_up_due ? '<span class="pill warn">Follow-up due</span>' : '');
+  // The card body is a labelled button, so a screen reader hears the interview's words from its
+  // accessible name rather than from the pill (whose text is inside an aria-labelled control).
+  const openLabel = interview
+    ? `Open ${esc(j.company)}, ${esc(j.title)}. Interview ${esc(whenLocal(interview))}.`
+    : `Open ${esc(j.company)}, ${esc(j.title)}`;
+  const body = `<button class="cardbody" data-open="${j.id}" aria-label="${openLabel}"><span class="ch">${tile(j.company, j.id)}<span><b>${esc(j.company)}</b><small>${esc(j.title)}</small></span></span>
     <span class="row"><span class="mono mute">${j.closed_reason ? 'closed' : j.days_in_stage + 'd here'}</span>${tag}</span></button>`;
   // Req. 9: a per-card Move menu, so a stage change from the board costs two taps on touch devices
   // (open menu, pick stage) and is keyboard-reachable on desktop. Closed cards keep open-only.
