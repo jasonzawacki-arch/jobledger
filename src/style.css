@@ -158,14 +158,22 @@ mark { background: var(--accent-soft); color: var(--ink); border-radius: 4px; pa
 .toast { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom, 0px)); transform: translate(-50%, 20px); background: var(--ink); color: var(--bg); padding: 9px 16px; border-radius: 10px; font-size: 14px; opacity: 0; pointer-events: none; transition: opacity 0.2s, transform 0.2s; max-width: calc(100% - 32px); }
 .toast.on { opacity: 1; transform: translate(-50%, 0); }
 @media (max-width: 560px) { .strip div { flex-direction: column-reverse; align-items: flex-start; gap: 0; padding: 6px 7px 7px; } .hero h2 { font-size: 23px; }
-  /* Req. 12 (U-1): primary controls reach 44px touch height at phone widths only —
-     desktop/server UI above 560px is untouched */
-  .tab { min-height: 44px; display: inline-flex; align-items: center; }
-  .btn { min-height: 44px; display: inline-flex; align-items: center; justify-content: center; }
-  .cardact { min-height: 44px; display: inline-flex; align-items: center; justify-content: center; }
-  .step { min-height: 44px; padding-block: 8px; }
-  .back { min-height: 44px; display: inline-flex; align-items: center; }
-  input, select { min-height: 44px; }
+  /* Req. 12 (U-1) + Issue #67: every primary control reaches the 48px phone floor for both
+     height AND width at phone widths only — desktop/server UI above 560px is untouched.
+     The text controls' 48px width floor is set further down, after the base input rule
+     (which declares min-width: 0) so it isn't overridden. */
+  .tab { min-height: 48px; min-width: 48px; display: inline-flex; align-items: center; justify-content: center; }
+  .btn { min-height: 48px; min-width: 48px; display: inline-flex; align-items: center; justify-content: center; }
+  .cardact { min-height: 48px; min-width: 48px; display: inline-flex; align-items: center; justify-content: center; }
+  .movebtn { min-height: 48px; min-width: 48px; }
+  .menui { min-height: 48px; min-width: 48px; }
+  .step { min-height: 48px; min-width: 48px; padding-block: 8px; }
+  .back { min-height: 48px; min-width: 48px; display: inline-flex; align-items: center; }
+  .update-dismiss { min-height: 48px; min-width: 48px; display: inline-flex; align-items: center; justify-content: center; }
+  .linkbtn { min-height: 48px; min-width: 48px; display: inline-flex; align-items: center; }
+  .strip div[data-jump] { min-height: 48px; min-width: 48px; }
+  #gsc { min-height: 48px; min-width: 48px; }
+  input, select, textarea { min-height: 48px; }
   /* Req. 12 (U-2): the board snaps one column at a time; the stage strip above doubles as the column jumper.
      Note: plain 82vw tracks, not minmax(0, 82vw) — the Chromium build under test collapses
      vw-inside-minmax() tracks to the fr share, while the definite length sizes correctly. */
@@ -259,6 +267,18 @@ a.btn:not(.job-link) { color: var(--ink); } a.btn { display: inline-flex; align-
 .firstrun p { margin: 0; }
 .col .empty .btn { margin-top: 4px; color: var(--ink); }
 @media (max-width: 560px) { .firstrun .btn.pri { min-height: 48px; padding-inline: 20px; } }
+
+/* Issue #67: the prep checklist row is one 48px tap target at phone widths (the label wraps the
+   whole row, so a tap anywhere on it toggles the box) with a 24px box inside; above 560px the row
+   keeps the inline layout and the checkbox's native size. */
+.prep-row input[type="checkbox"] { width: auto; min-width: 0; min-height: 0; }
+@media (max-width: 560px) {
+  .prep-row { min-height: 48px; flex: 1; }
+  .prep-row input[type="checkbox"] { width: 24px; height: 24px; min-width: 24px; min-height: 24px; flex: none; }
+  /* The text controls' 48px width floor, declared after the base input rule above (which
+     says min-width: 0) so it is not undone by that rule's later position in the file. */
+  input, select, textarea { min-width: 48px; }
+}
 
 /* ---- Issue #75: keyboard focus ring, high contrast, and forced colors */
 /* One 2px accent ring (2px offset) for every control that isn't a bare <button>/<a>:

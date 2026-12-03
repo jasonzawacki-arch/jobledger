@@ -36,6 +36,13 @@ BORDER = """(sel) => {
   const cs = getComputedStyle(el);
   return [cs.borderTopStyle, parseFloat(cs.borderTopWidth) || 0];
 }"""
+# Issue #67: the box a control actually paints, as [width, height], for the 48px touch floor.
+SIZE = """(sel) => {
+  const el = document.querySelector(sel);
+  if (!el) return null;
+  const r = el.getBoundingClientRect();
+  return [r.width, r.height];
+}"""
 
 
 def utc_stamp(pg, y, mo, d, h, mi):
@@ -102,6 +109,15 @@ class UI(unittest.TestCase):
             style, width = got
             self.assertEqual(style, "solid", "%s under %s" % (sel, media))
             self.assertGreaterEqual(width, floor, "%s under %s" % (sel, media))
+
+    def assert_touch_targets(self, pg, selectors, where):
+        """Issue #67: every named control paints at least 48x48 at a phone width."""
+        for sel in selectors:
+            box = pg.evaluate(SIZE, sel)
+            self.assertIsNotNone(box, "%s missing on %s" % (sel, where))
+            w, h = box
+            self.assertGreaterEqual(h, 48, "%s height on %s" % (sel, where))
+            self.assertGreaterEqual(w, 48, "%s width on %s" % (sel, where))
 
     def test_add_move_note_close_delete(self):
         pg = self.page()
@@ -599,6 +615,66 @@ class UI(unittest.TestCase):
         self.assertLess(btn_h2, 44, "desktop button stays small")
         snap2 = pg2.evaluate("getComputedStyle(document.querySelector('.board')).scrollSnapType")
         self.assertEqual(snap2, "none")
+        self.assertEqual(self.errors, [])
+
+    def test_issue67_phone_touch_targets_are_48px(self):
+        # Issue #67: every control the item names paints at least 48x48 at a phone width, on a
+        # populated board, a job view and the Data tab; the prep row is one 48px target with a
+        # >=24px box inside it; and none of it leaks into the desktop layout.
+        pg = self.page(w=390, h=800)
+        self.add(pg, "Target Co", "Analyst")
+        # a populated search adds the Clear search .linkbtn; the Move menu adds .menui
+        pg.fill("[data-search]", "Target")
+        pg.wait_for_selector(".search-count")
+        pg.click("[data-move]")
+        pg.wait_for_selector(".movemenu")
+        # the update prompt and the Drive sync pill only render on their own triggers (an
+        # update check, a lapsed sync grant); inject one of each so the CSS that ships is what
+        # this test measures — the same way the 360px toolbar test injects .pro-hint.
+        pg.evaluate("""() => {
+          const b = document.createElement('div');
+          b.className = 'banner update-banner';
+          b.innerHTML = '<button class="update-dismiss" type="button">\u00d7</button>';
+          document.body.prepend(b);
+          const g = document.createElement('button');
+          g.id = 'gsc'; g.textContent = 'Sync now';
+          document.body.appendChild(g);
+        }""")
+        self.assert_touch_targets(pg, [".tab", ".toolbar .btn", ".movebtn", ".menui", ".linkbtn",
+                                       ".strip div[data-jump]", ".update-dismiss", "#gsc",
+                                       "[data-search]"], "board")
+        # job view: the back button and the stage steps
+        pg.keyboard.press("Escape")
+        pg.wait_for_selector(".movemenu", state="detached")
+        pg.click(".cardbody")
+        pg.wait_for_selector(".hero")
+        pg.click("[data-prep-defaults]")
+        pg.wait_for_selector("[data-prep]")
+        self.assert_touch_targets(pg, [".back", ".step", ".hero .btn", "select[name=minutes]"], "job")
+        row = pg.evaluate(SIZE, ".prep-row")
+        self.assertGreaterEqual(row[1], 48, "prep row height")
+        box = pg.evaluate(SIZE, ".prep-row input[type=checkbox]")
+        self.assertGreaterEqual(box[0], 24, "prep checkbox width")
+        self.assertGreaterEqual(box[1], 24, "prep checkbox height")
+        # the label wraps the whole row, so a tap on the text toggles the box
+        pg.click(".prep-row span")
+        pg.wait_for_selector("[data-prep]:checked")
+        # Data tab: its buttons, the theme select and the resume textarea
+        pg.click("[data-view=data]")
+        pg.wait_for_selector("[data-resume-form]")
+        self.assert_touch_targets(pg, ["[data-backup]", "select[data-theme]",
+                                       "[data-resume-form] textarea"], "data")
+        # desktop (>560px) is unchanged: the same controls keep their compact size
+        pg2 = self.page(w=1280, h=900)
+        self.add(pg2, "Desktop Co", "Analyst")
+        for sel in (".tab", ".toolbar .btn", ".movebtn"):
+            self.assertLess(pg2.evaluate(SIZE, sel)[1], 48, "desktop %s height" % sel)
+        pg2.click(".cardbody")
+        pg2.wait_for_selector(".hero")
+        pg2.click("[data-prep-defaults]")
+        pg2.wait_for_selector("[data-prep]")
+        self.assertLess(pg2.evaluate(SIZE, ".prep-row")[1], 48, "desktop prep row stays inline")
+        self.assertLess(pg2.evaluate(SIZE, ".prep-row input[type=checkbox]")[0], 48, "desktop checkbox keeps its native size")
         self.assertEqual(self.errors, [])
 
     def test_tab_through_board_shows_focus_ring(self):
