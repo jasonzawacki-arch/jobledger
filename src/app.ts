@@ -119,6 +119,17 @@ const plusDaysIso = (days: number): string => {
   t.setDate(t.getDate() + days);
   return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
 };
+/** Issue #311 (DESIGN W1, fewer taps): the add-interview date-time prefilled with the next weekday at
+ *  10:45 in the viewer's own local time, as a datetime-local value. "Next weekday" is the day after
+ *  today, so a Friday or a Saturday lands on Monday (the weekend is skipped); the person can still
+ *  change the day and the time before saving. */
+function nextInterviewAt(): string {
+  const t = new Date();
+  t.setDate(t.getDate() + 1);
+  while (t.getDay() === 0 || t.getDay() === 6) t.setDate(t.getDate() + 1);
+  const p = (n: number): string => String(n).padStart(2, '0');
+  return `${t.getFullYear()}-${p(t.getMonth() + 1)}-${p(t.getDate())}T10:45`;
+}
 /* ---------- Issue #212: the date of the last backup, so the Data tab can nudge ---------- */
 // All data lives on this device; the user's own backup file is the only protection against a
 // lost phone or cleared storage. The date is kept in localStorage with the same try/catch as the
@@ -335,7 +346,7 @@ function interviewsPanel(j: Job): string {
       <span class="btns">${nudge}${cal}<button class="btn danger" data-del-interview="${iv.id}" aria-label="Remove ${esc(iv.label || 'interview')}">Remove</button></span></div>`;
   }).join('');
   return `<section class="panel"><h3>Interviews</h3>${list || '<div class="empty">No interviews scheduled yet.</div>'}
-    <form data-interview-form class="grid2"><label class="f">Date and time<input name="starts_at" type="datetime-local" required></label>
+    <form data-interview-form class="grid2"><label class="f">Date and time<input name="starts_at" type="datetime-local" required value="${esc(nextInterviewAt())}"></label>
       <label class="f">Length<select name="minutes">${[30, 45, 60, 90, 120].map((m) => `<option value="${m}" ${m === 60 ? 'selected' : ''}>${m} min</option>`).join('')}</select></label>
       <label class="f">What<input name="label" maxlength="120" placeholder="Phone screen with Dana"></label>
       <label class="f">Where<input name="place" maxlength="300" placeholder="Video link or address"></label>
