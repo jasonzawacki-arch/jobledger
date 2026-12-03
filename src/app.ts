@@ -238,7 +238,7 @@ function interviewsPanel(j: Job): string {
     <span class="mute" style="font-size:12.5px">While an interview is coming up, this job is not flagged for a follow-up. The Data tab's calendar file includes interviews, with an alert an hour before.</span></section>`;
 }
 function prepPanel(j: Job): string {
-  const items = (j.prep ?? []).map((p) => `<div class="fu"><label style="display:flex;gap:10px;align-items:center;min-width:0"><input type="checkbox" style="width:auto" data-prep="${p.id}" ${p.done ? 'checked' : ''}><span style="${p.done ? 'text-decoration:line-through;color:var(--mute)' : ''}">${esc(p.text)}</span></label><button class="btn danger" data-del-prep="${p.id}" aria-label="Remove item">Remove</button></div>`).join('');
+  const items = (j.prep ?? []).map((p) => `<div class="fu"><label class="prep-row" style="display:flex;gap:10px;align-items:center;min-width:0"><input type="checkbox" data-prep="${p.id}" ${p.done ? 'checked' : ''}><span style="${p.done ? 'text-decoration:line-through;color:var(--mute)' : ''}">${esc(p.text)}</span></label><button class="btn danger" data-del-prep="${p.id}" aria-label="Remove item">Remove</button></div>`).join('');
   const done = (j.prep ?? []).filter((p) => p.done).length;
   return `<section class="panel"><h3>Interview prep${j.prep?.length ? ` <span class="mono mute">${done}/${j.prep.length}</span>` : ''}</h3>${items || '<div class="empty">No checklist yet.</div>'}
     <form data-prep-form class="btns" style="flex-wrap:nowrap"><label class="f" style="flex:1"><span class="sr">New checklist item</span><input name="text" maxlength="200" placeholder="Add an item" required></label><button class="btn" type="submit">Add</button></form>
