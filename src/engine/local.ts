@@ -506,9 +506,12 @@ export class Engine {
     return L.map(fold).join('\r\n') + '\r\n';
   }
   exportCsv(): string {
-    const rows = [['company', 'title', 'location', 'pay', 'url', 'posted_on', 'source', 'stage', 'furthest_stage', 'status', 'follow_up_on', 'days_in_stage', 'created_utc']];
+    // Issue #169: the posting text travels with the export. Without it a spreadsheet round trip (or a new
+    // phone) dropped every description, and the resume match that runs on it went blank. importCsv reads
+    // the column back, and a file exported before this column existed still imports (the cell is blank).
+    const rows = [['company', 'title', 'location', 'pay', 'url', 'posted_on', 'source', 'description', 'stage', 'furthest_stage', 'status', 'follow_up_on', 'days_in_stage', 'created_utc']];
     for (const j of this.listJobs(true)) {
-      rows.push([csvSafe(j.company), csvSafe(j.title), csvSafe(j.location), csvSafe(j.pay), csvSafe(j.url), j.posted_on, csvSafe(j.source), j.stage_name,
+      rows.push([csvSafe(j.company), csvSafe(j.title), csvSafe(j.location), csvSafe(j.pay), csvSafe(j.url), j.posted_on, csvSafe(j.source), csvSafe(j.description), j.stage_name,
         STAGES[j.max_stage], j.closed_reason || 'active', j.follow_up_on || '', String(j.days_in_stage),
         new Date(j.created_at * 1000).toISOString().slice(0, 16).replace('T', ' ')]);
     }

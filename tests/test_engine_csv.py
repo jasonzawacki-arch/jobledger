@@ -1,0 +1,78 @@
+"""The phone engine's CSV export and import (src/engine/local.ts) keep a job's posting text (Issue #169).
+Runs the TypeScript in Node, like tests/test_matcher_parity.py. Skipped when Node is not installed."""
+import csv, io, json, shutil, subprocess, unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+NODE = shutil.which("node")
+T0 = 1_800_000_000  # the fixed clock tests/test_service.py starts from
+
+
+def job(**over):
+    """One job row in backup shape, as the phone engine keeps it."""
+    row = {"id": 1, "company": "Acme, Inc.", "title": "Analyst", "location": "", "pay": "", "url": "", "posted_on": "",
+           "description": "", "source": "", "stage": 1, "max_stage": 1, "closed_reason": None, "follow_up_on": None,
+           "stage_changed_at": T0, "created_at": T0, "updated_at": T0}
+    row.update(over)
+    return row
+
+
+def data(*jobs):
+    """A whole data set in backup shape, holding the given jobs."""
+    return {"app": "jobledger", "version": 1, "jobs": list(jobs), "events": [], "contacts": [], "prep": [], "interviews": [], "resume": ""}
+
+
+@unittest.skipUnless(NODE, "needs node")
+class CsvRoundTrip(unittest.TestCase):
+    def run_engine(self, *calls):
+        """Runs [{"method", "data", "args"}] through a fresh phone engine each: what it returned, and the data after."""
+        out = subprocess.run([NODE, str(ROOT / "tools" / "engine_eval.mjs")], input=json.dumps(list(calls)),
+                             capture_output=True, text=True, timeout=120, cwd=ROOT)
+        if out.returncode:
+            raise AssertionError(out.stderr)
+        return json.loads(out.stdout)
+
+    def import_csv(self, text):
+        return self.run_engine({"method": "importCsv", "data": data(), "args": [text]})[0]
+
+    def test_description_round_trips_commas_quotes_and_line_breaks(self):
+        desc = 'Requirements:\n- "Strong" SQL, Python\r\n- Ship, then measure\n\nAsk about the "on-call" week'
+        got = self.run_engine({"method": "exportCsv", "data": data(job(description=desc, source="Referral"))})[0]
+        header = got["result"].split("\r\n", 1)[0].split(",")
+        self.assertEqual(header[:8], ["company", "title", "location", "pay", "url", "posted_on", "source", "description"])
+        # CSV-quoted, so the posting's commas, quotes and line breaks stay inside one cell
+        self.assertIn('"Requirements:\n- ""Strong"" SQL, Python\r\n- Ship, then measure\n\nAsk about the ""on-call"" week"', got["result"])
+        back = self.import_csv(got["result"])
+        self.assertNotIn("error", back)
+        self.assertEqual(back["result"], {"imported": 1})
+        row = back["data"]["jobs"][0]
+        self.assertEqual((row["description"], row["company"], row["source"]), (desc, "Acme, Inc.", "Referral"))
+
+    def test_a_single_line_description_is_one_cell_of_the_row(self):
+        got = self.run_engine({"method": "exportCsv", "data": data(job(description='Said "hi", then left'))})[0]
+        rows = list(csv.reader(io.StringIO(got["result"])))
+        self.assertEqual((len(rows), len(rows[1])), (2, len(rows[0])))
+        self.assertEqual(rows[1][rows[0].index("description")], 'Said "hi", then left')
+
+    def test_formula_guard_covers_the_description_and_is_undone_on_import(self):
+        desc = '=HYPERLINK("http://x","click")'
+        got = self.run_engine({"method": "exportCsv", "data": data(job(description=desc))})[0]
+        self.assertIn('"\'=HYPERLINK(""http://x"",""click"")"', got["result"])
+        self.assertEqual(self.import_csv(got["result"])["data"]["jobs"][0]["description"], desc)
+
+    def test_an_older_export_without_the_description_column_still_imports(self):
+        old = ("company,title,location,pay,url,posted_on,source,stage,furthest_stage,status,follow_up_on,days_in_stage,created_utc\r\n"
+               "Globex,PM,,,,,Referral,Applied,Applied,active,,0,2027-01-15 08:00\r\n")
+        back = self.import_csv(old)
+        self.assertNotIn("error", back)
+        self.assertEqual(back["result"], {"imported": 1})
+        self.assertEqual(back["data"]["jobs"][0]["description"], "")
+
+    def test_a_description_over_the_limit_is_named_and_nothing_imports(self):
+        back = self.import_csv("company,title,description\r\nAcme,Analyst," + "x" * 60001 + "\r\n")
+        self.assertEqual(back["error"], "Row 2: Description is too long (limit 60000 characters)")
+        self.assertEqual(back["data"]["jobs"], [])
+
+
+if __name__ == "__main__":
+    unittest.main()
