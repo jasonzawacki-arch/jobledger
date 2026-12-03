@@ -44,7 +44,7 @@ class CsvRoundTrip(unittest.TestCase):
         self.assertIn('"Requirements:\n- ""Strong"" SQL, Python\r\n- Ship, then measure\n\nAsk about the ""on-call"" week"', got["result"])
         back = self.import_csv(got["result"])
         self.assertNotIn("error", back)
-        self.assertEqual(back["result"], {"imported": 1})
+        self.assertEqual(back["result"], {"imported": 1, "skipped": 0})
         row = back["data"]["jobs"][0]
         self.assertEqual((row["description"], row["company"], row["source"]), (desc, "Acme, Inc.", "Referral"))
 
@@ -65,7 +65,7 @@ class CsvRoundTrip(unittest.TestCase):
                "Globex,PM,,,,,Referral,Applied,Applied,active,,0,2027-01-15 08:00\r\n")
         back = self.import_csv(old)
         self.assertNotIn("error", back)
-        self.assertEqual(back["result"], {"imported": 1})
+        self.assertEqual(back["result"], {"imported": 1, "skipped": 0})
         self.assertEqual(back["data"]["jobs"][0]["description"], "")
 
     def test_a_description_over_the_limit_is_named_and_nothing_imports(self):
