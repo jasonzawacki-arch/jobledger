@@ -687,7 +687,7 @@ function formData(f: HTMLFormElement): Record<string, unknown> {
 function focusInterviewDate(): void {
   const el = document.querySelector<HTMLInputElement>('[data-interview-form] input[name=starts_at]');
   if (!el) return;
-  el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  el.scrollIntoView({ behavior: 'instant', block: 'center' });
   el.focus({ preventScroll: true });
 }
 
