@@ -259,6 +259,26 @@ class UI(unittest.TestCase):
         pg.click("[data-draft-close]")
         self.assertEqual(self.errors, [])
 
+    def test_duplicate_contact_offers_open_without_saving(self):
+        pg = self.page()
+        self.add(pg, "Duplicateco", "Analyst")
+        pg.click(".card >> text=Duplicateco"); pg.wait_for_selector("[data-contact-form]")
+        pg.fill("[data-contact-form] input[name=name]", "Dana Ruiz")
+        pg.fill("[data-contact-form] input[name=email]", "dana@example.com")
+        pg.click("[data-contact-form] button")
+        pg.wait_for_selector("text=Dana Ruiz")
+        pg.fill("[data-contact-form] input[name=name]", "Dana")
+        pg.fill("[data-contact-form] input[name=email]", "  DANA@EXAMPLE.COM  ")
+        pg.click("[data-contact-form] button")
+        pg.wait_for_selector("text=Already added: Dana Ruiz")
+        self.assertEqual(pg.locator(".contact-duplicate").count(), 1)
+        self.assertEqual(pg.locator("[data-contact-form] button").count(), 1)
+        self.assertEqual(len(self.listed("Duplicateco")["contacts"]), 1)
+        pg.click("[data-contact-open]")
+        self.assertEqual(pg.locator("[data-contact-row]").count(), 1)
+        self.assertEqual(pg.evaluate("document.activeElement.dataset.contactRow"), str(pg.locator("[data-contact-row]").get_attribute("data-contact-row")))
+        self.assertEqual(self.errors, [])
+
     def test_csv_import(self):
         pg = self.page()
         f = Path(tempfile.mkdtemp()) / "jobs.csv"; f.write_text("company,title,stage\nCsvco,Analyst,Screen\nOther Inc,Engineer,\n")

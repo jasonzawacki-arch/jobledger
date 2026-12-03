@@ -470,6 +470,20 @@ class Extras(unittest.TestCase):
         with self.assertRaises(NotFound): t.delete_contact(other["id"], cid)  # cannot reach another job's contact
         self.assertEqual(t.delete_contact(j["id"], cid)["contacts"], [])
 
+    def test_contact_email_duplicate_scope_and_blank(self):
+        t, _ = make()
+        j = t.add_job({"company": "A", "title": "x"})
+        other = t.add_job({"company": "B", "title": "y"})
+        added = t.add_contact(j["id"], {"name": "Dana Ruiz", "email": "  Dana@Example.com  "})
+        before = added["updated_at"]
+        duplicate = t.add_contact(j["id"], {"name": "Dana", "email": "dana@example.COM"})
+        self.assertEqual(duplicate["duplicate_contact"]["name"], "Dana Ruiz")
+        self.assertEqual(len(duplicate["contacts"]), 1)
+        self.assertEqual(duplicate["updated_at"], before)
+        self.assertFalse(t.add_contact(j["id"], {"name": "No email"}).get("duplicate_contact"))
+        self.assertEqual(len(t.add_contact(j["id"], {"name": "Also no email"})["contacts"]), 3)
+        self.assertEqual(len(t.add_contact(other["id"], {"name": "Different job", "email": "dana@example.com"})["contacts"]), 1)
+
     def test_prep_checklist(self):
         t, _ = make()
         j = t.add_job({"company": "A", "title": "x"})
