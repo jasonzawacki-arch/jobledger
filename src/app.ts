@@ -36,12 +36,12 @@ interface State {
   view: View; jobs: Job[]; sel: number | null; detail: Job | null; pulse: Pulse | null; match: Match | null; resume: string;
   showClosed: boolean; form: 'add' | 'edit' | null; confirmDelete: boolean; pendingRestore: any | null; confirmErase: boolean;
   needToken: boolean; error: string; importError: string; loaded: boolean; moveMenu: number | null; boardStage: number | null;
-  rewrites: Record<string, Rewrite | 'busy'>; draft: boolean;
+  rewrites: Record<string, Rewrite | 'busy'>; draft: boolean; timelineAll: boolean;
   query: string; hits: Set<number> | null; whereError: boolean;
 }
 const S: State = {
   view: 'board', jobs: [], sel: null, detail: null, pulse: null, match: null, resume: '', showClosed: false, form: null,
-  confirmDelete: false, pendingRestore: null, confirmErase: false, needToken: false, error: '', importError: '', loaded: false, moveMenu: null, boardStage: null, rewrites: {}, draft: false,
+  confirmDelete: false, pendingRestore: null, confirmErase: false, needToken: false, error: '', importError: '', loaded: false, moveMenu: null, boardStage: null, rewrites: {}, draft: false, timelineAll: false,
   query: '', hits: null, whereError: false,
 };
 /* ---------- Issue #76: the board's how-to hint collapses after the first card open or move ---------- */
@@ -396,6 +396,10 @@ function reminderPanel(j: Job): string {
    reads exactly like a new one — nothing is rewritten, and the key stays in the stored event. */
 const LEGACY_EVENT_TEXT: Record<string, string> = { 'No response. Marked as ghosted.': 'No response.' };
 const eventText = (text: string): string => LEGACY_EVENT_TEXT[text] ?? text;
+/* Issue #348: a job open for months collects a long history (stage moves, notes, interviews) that
+   pushed the rest of the job view far down a phone. The timeline shows the newest ten events and
+   keeps the rest one tap away; ten or fewer read exactly as before, with no button. */
+const TIMELINE_SHOWN = 10;
 function jobView(): string {
   const j = S.detail;
   if (!j) return `<div class="empty">Pick a job from the board to see its details.</div>`;
@@ -406,7 +410,15 @@ function jobView(): string {
   const del = S.confirmDelete
     ? `<div class="confirm" role="alert"><span>Delete this job and its whole history? This cannot be undone.</span><button class="btn danger" data-delete-yes>Delete</button><button class="btn" data-delete-no>Keep it</button></div>`
     : `<button class="btn danger" data-delete>Delete job</button>`;
-  const events = (j.events ?? []).map((e) => `<li><span class="mono mute">${shortDate(e.at)}</span><span class="pt"></span><span>${esc(eventText(e.text))}${e.kind === 'note' ? ' <span class="mono mute kind">note</span>' : ''}</span></li>`).join('');
+  // Issue #348: the newest ten events, in the timeline's newest-first order, with the rest behind one
+  // button above the list. The button stays put once open (its label and aria-expanded say which way
+  // it goes), so focus never leaves it when the history opens or closes.
+  const allEvents = j.events ?? [];
+  const collapsed = !S.timelineAll && allEvents.length > TIMELINE_SHOWN;
+  const events = (collapsed ? allEvents.slice(0, TIMELINE_SHOWN) : allEvents).map((e) => `<li><span class="mono mute">${shortDate(e.at)}</span><span class="pt"></span><span>${esc(eventText(e.text))}${e.kind === 'note' ? ' <span class="mono mute kind">note</span>' : ''}</span></li>`).join('');
+  const earlier = allEvents.length > TIMELINE_SHOWN
+    ? `<div class="btns"><button class="btn" data-timeline-more aria-expanded="${!collapsed}" aria-controls="timeline">${collapsed ? `Show earlier (${allEvents.length - TIMELINE_SHOWN})` : 'Show fewer'}</button></div>`
+    : '';
   // Issue #71: one tap advances the job a stage from the job view too (SPEC W1/Req. 9).
   // Offers have nowhere left to go and closed jobs are off the board, so it is omitted for both.
   const advance = !j.closed_reason && j.stage < STAGES.length - 1
@@ -434,7 +446,8 @@ function jobView(): string {
     </section>
     <section class="panel"><h3>History and notes</h3>
       <form data-note-form class="btns" style="flex-wrap:nowrap;align-items:flex-end"><label class="f" style="flex:1"><span class="sr">New note</span><textarea name="text" rows="2" maxlength="2000" placeholder="Add a note: who you spoke to, what comes next"></textarea></label><button class="btn pri" type="submit">Add note</button></form>
-      <ul class="tl">${events}</ul>
+      ${earlier}
+      <ul class="tl" id="timeline">${events}</ul>
     </section>
   </div>
   <div class="bench" style="margin-top:14px">${interviewsPanel(j)}${prepPanel(j)}</div>
@@ -630,7 +643,7 @@ function applyTheme(t: string): void {
 }
 async function open(id: number): Promise<void> {
   focusView();
-  S.sel = id; S.confirmDelete = false; S.form = null; S.view = 'job'; S.rewrites = {}; S.draft = false; S.moveMenu = null;
+  S.sel = id; S.confirmDelete = false; S.form = null; S.view = 'job'; S.rewrites = {}; S.draft = false; S.moveMenu = null; S.timelineAll = false;
   const j = await guard(() => api.job(id));
   if (j) { setDetail(j); S.match = (await guard(() => api.match(id))) ?? null; }
   render();
@@ -659,7 +672,7 @@ function formData(f: HTMLFormElement): Record<string, unknown> {
 }
 
 document.addEventListener('click', async (ev) => {
-  const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-view],[data-open],[data-go],[data-add],[data-cancel-form],[data-toggle-closed],[data-stage],[data-advance],[data-close],[data-reopen],[data-edit],[data-delete],[data-delete-yes],[data-delete-no],[data-fu-clear],[data-follow-up-tomorrow],[data-export-csv],[data-backup],[data-restore-yes],[data-restore-no],[data-erase],[data-erase-yes],[data-erase-no],[data-signout],[data-contacted],[data-del-contact],[data-del-prep],[data-prep-defaults],[data-draft],[data-draft-close],[data-copy-draft],[data-suggest],[data-copy-suggestion],[data-key-remove],[data-search-clear],[data-ics],[data-ics-all],[data-fill-link],[data-paste-posting],[data-del-interview],[data-use-phone],[data-gs-on],[data-gs-now],[data-gs-off],[data-gs-ch],[data-move],[data-move-to],[data-jump],[data-update-dismiss],[data-card-fu],[data-card-contacted]');
+  const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-view],[data-open],[data-go],[data-add],[data-cancel-form],[data-toggle-closed],[data-timeline-more],[data-stage],[data-advance],[data-close],[data-reopen],[data-edit],[data-delete],[data-delete-yes],[data-delete-no],[data-fu-clear],[data-follow-up-tomorrow],[data-export-csv],[data-backup],[data-restore-yes],[data-restore-no],[data-erase],[data-erase-yes],[data-erase-no],[data-signout],[data-contacted],[data-del-contact],[data-del-prep],[data-prep-defaults],[data-draft],[data-draft-close],[data-copy-draft],[data-suggest],[data-copy-suggestion],[data-key-remove],[data-search-clear],[data-ics],[data-ics-all],[data-fill-link],[data-paste-posting],[data-del-interview],[data-use-phone],[data-gs-on],[data-gs-now],[data-gs-off],[data-gs-ch],[data-move],[data-move-to],[data-jump],[data-update-dismiss],[data-card-fu],[data-card-contacted]');
   if (!t) return;
   const d = t.dataset;
   if (d.followUpTomorrow !== undefined && S.sel !== null) {
@@ -720,6 +733,7 @@ document.addEventListener('click', async (ev) => {
   else if (d.add !== undefined) { if (S.form === 'add') focusSelector('[data-add]'); else focusView(); S.form = S.form === 'add' ? null : 'add'; S.error = ''; }
   else if (d.cancelForm !== undefined) { focusSelector(S.form === 'edit' ? '[data-edit]' : '[data-add]'); S.form = null; S.error = ''; }
   else if (d.toggleClosed !== undefined) S.showClosed = !S.showClosed;
+  else if (d.timelineMore !== undefined) { S.timelineAll = !S.timelineAll; focusSelector('[data-timeline-more]'); } // Issue #348: focus stays on the button
   else if (d.searchClear !== undefined) { S.query = ''; S.hits = null; render(); document.querySelector<HTMLInputElement>('[data-search]')?.focus(); return; }
   else if (d.stage !== undefined && S.sel !== null) { await moveTo(S.sel, Number(d.stage)); return; }
   else if (d.advance !== undefined && S.sel !== null && S.detail) { // Issue #71: one tap advances from the job view

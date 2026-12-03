@@ -853,6 +853,67 @@ class UI(unittest.TestCase):
         self.assertEqual(self.errors, [])
         pg.context.close()
 
+    def test_long_timeline_collapses_to_newest_ten(self):
+        # Issue #348: a job open for months collects a long timeline, which pushed the actions
+        # under it far down a phone. The newest ten events show; the rest wait behind one 48px
+        # button that reports its state with aria-expanded and keeps focus. Ten or fewer events
+        # look exactly as before: every row drawn, no button.
+        pg = self.page(w=390, h=844)
+        _, raw = self.s.call("POST", "/api/jobs", {"company": "Long Co", "title": "Analyst", "stage": 1})
+        job_id = json.loads(raw)["id"]
+        for i in range(1, 14):  # one created event plus thirteen notes: fourteen events
+            self.assertEqual(self.s.call("POST", f"/api/jobs/{job_id}/notes", {"text": f"Note {i}"})[0], 201)
+        pg.reload(); pg.wait_for_selector(".board")
+        pg.click(".card >> text=Long Co")
+        pg.wait_for_selector(".tl")
+        rows = pg.eval_on_selector_all(".tl li", "els => els.map((e) => e.lastElementChild.textContent.trim())")
+        self.assertEqual(len(rows), 10)  # the newest ten, not the oldest ten
+        self.assertTrue(rows[0].startswith("Note 13 "), rows[0])  # newest first, as the timeline always is
+        self.assertTrue(rows[-1].startswith("Note 4 "), rows[-1])
+        more = pg.locator("[data-timeline-more]")
+        self.assertEqual(more.inner_text(), "Show earlier (4)")
+        self.assertEqual(more.get_attribute("aria-expanded"), "false")
+        self.assertEqual(more.get_attribute("aria-controls"), "timeline")
+        box = more.bounding_box()
+        self.assertGreaterEqual(box["height"], 48, "Show earlier is a 48px target")
+        self.assertGreaterEqual(box["width"], 48, "Show earlier is a 48px target")
+        # the tap reveals the rest in place, keeps focus on the button, and can put them back
+        more.focus()
+        pg.keyboard.press("Enter")
+        pg.wait_for_function("document.querySelectorAll('.tl li').length === 14")
+        rows = pg.eval_on_selector_all(".tl li", "els => els.map((e) => e.lastElementChild.textContent.trim())")
+        self.assertTrue(rows[0].startswith("Note 13 "), rows[0])
+        self.assertTrue(rows[-2].startswith("Note 1 "), rows[-2])  # the oldest note, revealed
+        self.assertFalse(rows[-1].startswith("Note"), rows[-1])    # the created event closes the list
+        self.assertEqual(pg.inner_text("[data-timeline-more]"), "Show fewer")
+        self.assertEqual(pg.get_attribute("[data-timeline-more]", "aria-expanded"), "true")
+        self.assertTrue(pg.evaluate("document.activeElement.matches('[data-timeline-more]')"))
+        pg.keyboard.press("Enter")
+        pg.wait_for_function("document.querySelectorAll('.tl li').length === 10")
+        self.assertEqual(pg.get_attribute("[data-timeline-more]", "aria-expanded"), "false")
+        self.assertTrue(pg.evaluate("document.activeElement.matches('[data-timeline-more]')"))
+        # ten events exactly: every row, no button — the job view as it looked before
+        pg.click("[data-go=board]")
+        self.add(pg, "Exactly Ten Co", "Analyst")
+        pg.click(".card >> text=Exactly Ten Co")
+        pg.wait_for_selector(".tl")
+        base = pg.locator(".tl li").count()
+        self.assertEqual(pg.locator("[data-timeline-more]").count(), 0)
+        job = self.listed("Exactly Ten Co")
+        for i in range(base, 10):  # fill up to exactly ten events
+            self.assertEqual(self.s.call("POST", f"/api/jobs/{job['id']}/notes", {"text": f"Filler {i}"})[0], 201)
+        pg.click("[data-go=board]"); pg.click(".card >> text=Exactly Ten Co")
+        pg.wait_for_selector(".tl")
+        self.assertEqual(pg.locator(".tl li").count(), 10)
+        self.assertEqual(pg.locator("[data-timeline-more]").count(), 0)
+        # the eleventh event is the boundary: the newest ten stay and the button counts one
+        self.s.call("POST", f"/api/jobs/{job['id']}/notes", {"text": "Filler 10"})
+        pg.click("[data-go=board]"); pg.click(".card >> text=Exactly Ten Co")
+        pg.wait_for_selector("[data-timeline-more]")
+        self.assertEqual(pg.locator(".tl li").count(), 10)
+        self.assertEqual(pg.inner_text("[data-timeline-more]"), "Show earlier (1)")
+        self.assertEqual(self.errors, [])
+
     def test_board_move_menu_keyboard_focus(self):
         # Issue #19: render() replaces the board DOM; opening/closing the Move
         # menu must not drop keyboard focus to <body>.
