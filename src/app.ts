@@ -10,6 +10,21 @@ const BUILD: 'server' | 'phone' | 'demo' | 'play' = ((window as unknown as { __J
 const TOUCH = typeof matchMedia === 'function'
   && (matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0);
 const ADD_DEFAULTS_KEY = 'jobledger.addDefaults';
+const BOARD_SORT_KEY = 'jobledger.lastTab';
+type BoardSort = 'recent' | 'company' | 'follow-up';
+function boardSort(): BoardSort {
+  try {
+    const saved = JSON.parse(localStorage.getItem(BOARD_SORT_KEY) || 'null') as { boardSort?: unknown } | null;
+    return saved?.boardSort === 'company' || saved?.boardSort === 'follow-up' ? saved.boardSort : 'recent';
+  } catch { return 'recent'; }
+}
+let boardSortChoice: BoardSort = boardSort();
+function saveBoardSort(): void {
+  try {
+    const saved = JSON.parse(localStorage.getItem(BOARD_SORT_KEY) || '{}') as Record<string, unknown>;
+    localStorage.setItem(BOARD_SORT_KEY, JSON.stringify({ ...saved, boardSort: boardSortChoice }));
+  } catch { /* remembering the board sort must never block the board */ }
+}
 function addDefaults(): { stage: number; source: string } {
   try {
     const parsed = JSON.parse(localStorage.getItem(ADD_DEFAULTS_KEY) || 'null') as { stage?: unknown; source?: unknown } | null;
@@ -255,6 +270,14 @@ const shown = (j: Job) => S.hits === null || S.hits.has(j.id);
     (its follow-up date, or the day its idle nudge fired), earliest first — then the rest in the
     board's own order. The sort is stable, so cards due the same day keep that order. */
 function boardOrder(list: Job[]): Job[] {
+  if (boardSortChoice === 'company') return [...list].sort((a, b) => a.company.localeCompare(b.company, undefined, { sensitivity: 'base' }) || a.id - b.id);
+  if (boardSortChoice === 'follow-up') return [...list].sort((a, b) => {
+    const ka = a.follow_up_on || a.reminder_on || '', kb = b.follow_up_on || b.reminder_on || '';
+    if (ka && kb && ka !== kb) return ka < kb ? -1 : 1;
+    if (ka && !kb) return -1;
+    if (!ka && kb) return 1;
+    return a.company.localeCompare(b.company, undefined, { sensitivity: 'base' }) || a.id - b.id;
+  });
   const key = (j: Job): string | null => (j.follow_up_due ? j.reminder_on ?? '' : null);
   return list.map((j, i) => ({ j, i })).sort((a, b) => {
     const ka = key(a.j), kb = key(b.j);
@@ -307,7 +330,8 @@ function board(): string {
   const proHint = BUILD === 'play' && !isPro() ? `<span class="hint mono pro-hint" role="status">Free tier: ${S.jobs.length}/${FREE_JOB_CAP} applications</span>` : '';
   // Issue #76: hide the how-to paragraph once the user has opened or moved a card at least once.
   const howTo = hintSeen() ? '' : `<p class="hint board-hint">${TOUCH ? 'Tap a stage above to switch to it, tap a card to open it, or use its Move button to change stage.' : 'Drag a card to another column to move it, or tap it to open.'}</p>`;
-  return `<div class="row toolbar">${search}<button class="btn pri" data-add>Add job</button>${proHint}</div>${howTo}${S.form === 'add' ? jobForm(null) : ''}
+  const sort = S.jobs.length ? `<label class="board-sort"><span>Sort</span><select data-board-sort aria-label="Sort jobs"><option value="recent"${boardSortChoice === 'recent' ? ' selected' : ''}>Recently moved</option><option value="company"${boardSortChoice === 'company' ? ' selected' : ''}>Company A to Z</option><option value="follow-up"${boardSortChoice === 'follow-up' ? ' selected' : ''}>Follow-up soonest</option></select></label>` : '';
+  return `<div class="row toolbar">${search}${sort}<button class="btn pri" data-add>Add job</button>${proHint}</div>${howTo}${S.form === 'add' ? jobForm(null) : ''}
     ${S.jobs.length === 0 && S.loaded ? firstRun() : ''}
     <div data-results>${boardResults()}</div>`;
 }
@@ -976,6 +1000,15 @@ document.addEventListener('input', (ev) => {
   S.query = t.value;
   clearTimeout(searchTimer);
   searchTimer = window.setTimeout(runSearch, 150);
+});
+
+document.addEventListener('change', (ev) => {
+  const t = ev.target as HTMLSelectElement;
+  if (!t.matches('[data-board-sort]')) return;
+  boardSortChoice = t.value === 'company' || t.value === 'follow-up' ? t.value : 'recent';
+  saveBoardSort();
+  const results = document.querySelector<HTMLElement>('[data-results]');
+  if (results) results.innerHTML = boardResults();
 });
 document.addEventListener('keydown', (ev) => {
   const t = ev.target as HTMLInputElement;

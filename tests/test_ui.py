@@ -552,6 +552,24 @@ class UI(unittest.TestCase):
         self.assertEqual(order, ["Oldest Due Co", "Middle Due Co", "Newest Due Co", "Fresh Co"])
         self.assertEqual(self.errors, [])
 
+    def test_board_sort_choices_apply_and_persist(self):
+        pg = self.page()
+        self.add_with_follow_up(pg, "Zebra", "Analyst", "2030-01-03")
+        self.add_with_follow_up(pg, "Acme", "Analyst", "2030-01-02")
+        self.add(pg, "Mango", "Analyst")
+        self.add(pg, "Beacon", "Analyst")
+        cards = "[data-col='1'] .card b"
+        order = lambda: pg.eval_on_selector_all(cards, "els => els.map(e => e.textContent)")
+        self.assertEqual(order(), ["Zebra", "Acme", "Mango", "Beacon"])
+        pg.select_option("[data-board-sort]", "company")
+        self.assertEqual(order(), ["Acme", "Beacon", "Mango", "Zebra"])
+        pg.select_option("[data-board-sort]", "follow-up")
+        self.assertEqual(order(), ["Acme", "Zebra", "Beacon", "Mango"])
+        pg.reload(); pg.wait_for_selector("[data-board-sort]")
+        self.assertEqual(pg.locator("[data-board-sort]").input_value(), "follow-up")
+        self.assertEqual(order(), ["Acme", "Zebra", "Beacon", "Mango"])
+        self.assertEqual(self.errors, [])
+
     def test_drag_and_drop(self):
         pg = self.page()
         self.add(pg, "Dragco", "Analyst")

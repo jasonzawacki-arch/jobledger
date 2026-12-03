@@ -236,6 +236,8 @@ textarea { resize: vertical; min-height: 84px; }
 .search svg { position: absolute; left: 11px; top: 50%; width: 16px; height: 16px; transform: translateY(-50%); color: var(--mute); pointer-events: none; }
 .search input { padding-left: 34px; }
 .search input::-webkit-search-cancel-button { cursor: pointer; }
+.board-sort { display: flex; align-items: center; gap: 6px; color: var(--mute); font-size: 12px; white-space: nowrap; }
+.board-sort select { width: auto; min-width: 48px; min-height: 48px; padding: 6px 9px; color: var(--ink); background: var(--panel); }
 .search-count { margin: 0 0 10px; }
 .linkbtn { background: none; border: 0; padding: 0; color: var(--accent); font: inherit; font-weight: 500; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
 .remind { display: flex; flex-direction: column; gap: 8px; }
@@ -263,6 +265,8 @@ a.btn:not(.job-link) { color: var(--ink); } a.btn { display: inline-flex; align-
 @media (max-width: 560px) {
   .toolbar { flex-wrap: wrap; }
   .toolbar .search { flex: 1 1 100%; max-width: none; }
+  .toolbar .board-sort { flex: 1 1 auto; }
+  .toolbar .board-sort select { flex: 1; }
   .toolbar .btn.pri { flex: 1 1 100%; min-height: 48px; }
   .toolbar .hint { flex: 1 1 100%; margin: 0; }
 }
