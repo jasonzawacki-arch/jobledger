@@ -18,6 +18,20 @@ function open(): Promise<IDBDatabase> {
   });
 }
 
+/** Closes a connection this module opened, tolerating one the browser has already closed: a throw here
+ * would replace the real error of the call whose finally it is. */
+function close(db: IDBDatabase): void {
+  try { db.close(); } catch { /* already closed */ }
+}
+
+/** Runs one read or write on a connection this call owns, and closes it whichever way the call ends.
+ * A connection left open keeps the database busy: a later schema upgrade fires onblocked until every
+ * page lets go of it, so a long session that opened one per change could never upgrade. */
+async function withDb<T>(work: (db: IDBDatabase) => Promise<T>): Promise<T> {
+  const db = await open();
+  try { return await work(db); } finally { close(db); }
+}
+
 /** The time a save happened, never repeating or going backwards: a fallback written in the same
  * millisecond as the IndexedDB record before it must still count as the newer of the two. */
 let lastStamp = 0;
@@ -87,8 +101,7 @@ export async function load(): Promise<Data> {
   let fromDb: Data | undefined;
   let dbAt = 0;
   try {
-    const db = await open();
-    const [raw, savedAt] = await new Promise<[unknown, unknown]>((resolve, reject) => {
+    const [raw, savedAt] = await withDb((db) => new Promise<[unknown, unknown]>((resolve, reject) => {
       const store = db.transaction(STORE, 'readonly').objectStore(STORE);
       const get = store.get(KEY), getAt = store.get(AT);
       get.onsuccess = () => {
@@ -96,7 +109,7 @@ export async function load(): Promise<Data> {
         getAt.onerror = () => reject(getAt.error);
       };
       get.onerror = () => reject(get.error);
-    });
+    }));
     if (raw !== undefined) {
       const d = read(raw);
       if (d) { fromDb = d; dbAt = timeOf(savedAt); }
@@ -130,16 +143,15 @@ export function save(d: Data): Promise<void> {
   const copy = JSON.parse(JSON.stringify(d)) as Data;
   pending = pending.then(async () => {
     try {
-      const db = await open();
       const at = stamp();
-      await new Promise<void>((resolve, reject) => {
+      await withDb((db) => new Promise<void>((resolve, reject) => {
         const tx = db.transaction(STORE, 'readwrite');
         const store = tx.objectStore(STORE);
         store.put(copy, KEY);
         store.put(at, AT);
         tx.oncomplete = () => resolve();
         tx.onerror = () => reject(tx.error);
-      });
+      }));
       try { localStorage.removeItem(LS); localStorage.removeItem(LS_AT); } catch { /* nothing to retire */ }
     } catch {
       try {
@@ -154,12 +166,11 @@ export function save(d: Data): Promise<void> {
 /** Change times per record, for Google Drive sync (a second record next to the data). */
 export async function loadMeta(): Promise<Record<string, number>> {
   try {
-    const db = await open();
-    return await new Promise((resolve, reject) => {
+    return await withDb((db) => new Promise<Record<string, number>>((resolve, reject) => {
       const req = db.transaction(STORE, 'readonly').objectStore(STORE).get('mt');
       req.onsuccess = () => resolve((req.result as Record<string, number>) || {});
       req.onerror = () => reject(req.error);
-    });
+    }));
   } catch {
     try { return JSON.parse(localStorage.getItem(LS + '.mt') || '{}') as Record<string, number>; } catch { return {}; }
   }
@@ -173,13 +184,12 @@ export function saveMeta(mt: Record<string, number>): Promise<void> {
   const copy = { ...mt };
   pendingMeta = pendingMeta.then(async () => {
     try {
-      const db = await open();
-      await new Promise<void>((resolve, reject) => {
+      await withDb((db) => new Promise<void>((resolve, reject) => {
         const tx = db.transaction(STORE, 'readwrite');
         tx.objectStore(STORE).put(copy, 'mt');
         tx.oncomplete = () => resolve();
         tx.onerror = () => reject(tx.error);
-      });
+      }));
     } catch {
       try { localStorage.setItem(LS + '.mt', JSON.stringify(copy)); } catch { /* best effort */ }
     }
