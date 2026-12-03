@@ -6,6 +6,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 APP = ROOT / "dist" / "app"
+SW = ROOT / "src" / "pwa" / "sw-phone.js"
 try:
     from playwright.sync_api import sync_playwright
 except ImportError:  # pragma: no cover
@@ -27,6 +28,29 @@ class Static:
 
     def stop(self):
         self.httpd.shutdown(); self.httpd.server_close()
+
+
+class ServiceWorkerSource(unittest.TestCase):
+    """Source checks on the phone service worker that need no browser (Issue #117)."""
+
+    def test_offline_asset_miss_fails_cleanly(self):
+        # An asset that is not in the install list, requested offline, used to reject fetch() out of
+        # respondWith -> an unhandled error and a broken resource. It now surfaces as Response.error().
+        src = SW.read_text()
+        self.assertIn(".catch(() => Response.error())", src)
+        self.assertIn("e.respondWith(caches.match(e.request).then((r) => r || fetch(e.request)).catch(() => Response.error()))", src)
+
+    def test_asset_handling_never_fills_the_cache(self):
+        # Only the install list is cached; a successful live fetch is passed through, never stored.
+        src = SW.read_text()
+        assets = src.split("e.respondWith(caches.match(e.request)", 1)[1]
+        self.assertNotIn("caches.open", assets)
+        self.assertNotIn("c.put", assets)
+
+    def test_install_list_is_unchanged(self):
+        src = SW.read_text()
+        self.assertIn("const FILES = ['./', './index.html', './manifest.webmanifest', './icon-192.png', "
+                      "'./icon-512.png', './icon-maskable-512.png'];", src)
 
 
 @unittest.skipUnless(sync_playwright and (APP / "index.html").exists(), "needs playwright and `npm run build`")

@@ -42,6 +42,20 @@ def job_count(pg):
     return pg.evaluate("fetch('/api/jobs?closed=1').then(r => r.json()).then(j => j.length)")
 
 
+def wait_saved(pg, n):
+    """Wait until the Play build's IndexedDB record holds n jobs. The engine answers /api writes
+    before its IndexedDB save commits, so a reload right after the adds can race that save."""
+    pg.wait_for_function("""n => new Promise(res => {
+      const r = indexedDB.open('jobledger');
+      r.onerror = () => res(false);
+      r.onsuccess = () => {
+        const q = r.result.transaction('state').objectStore('state').get('data');
+        q.onerror = () => res(false);
+        q.onsuccess = () => res(((q.result || {}).jobs || []).length === n);
+      };
+    })""", arg=n, polling=100, timeout=10000)
+
+
 def import_csv(pg, csv_text):
     """POST a CSV to /api/import through the in-page engine; returns {status, body}."""
     return pg.evaluate("""csv => fetch('/api/import', {method: 'POST',
@@ -157,6 +171,7 @@ class Play(unittest.TestCase):
         self.assertFalse(any(c.startswith("Imp") for c in after["companies"]))
         # Nothing hidden in memory either: a reload and a later successful add
         # (the 20th slot) must not persist any of the rejected rows.
+        wait_saved(pg, 19)
         pg.reload(); pg.wait_for_selector(".board")
         self.assertEqual(job_count(pg), 19)
         self.assertTrue(all(r["status"] == 201 for r in add_jobs(pg, 1, start=100)))
