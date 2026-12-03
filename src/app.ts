@@ -17,13 +17,13 @@ type View = 'board' | 'job' | 'pulse' | 'data';
 interface State {
   view: View; jobs: Job[]; sel: number | null; detail: Job | null; pulse: Pulse | null; match: Match | null; resume: string;
   showClosed: boolean; form: 'add' | 'edit' | null; confirmDelete: boolean; pendingRestore: any | null;
-  needToken: boolean; error: string; loaded: boolean; moveMenu: number | null; boardStage: number | null;
+  needToken: boolean; error: string; importError: string; loaded: boolean; moveMenu: number | null; boardStage: number | null;
   rewrites: Record<string, Rewrite | 'busy'>; draft: boolean;
   query: string; hits: Set<number> | null; whereError: boolean;
 }
 const S: State = {
   view: 'board', jobs: [], sel: null, detail: null, pulse: null, match: null, resume: '', showClosed: false, form: null,
-  confirmDelete: false, pendingRestore: null, needToken: false, error: '', loaded: false, moveMenu: null, boardStage: null, rewrites: {}, draft: false,
+  confirmDelete: false, pendingRestore: null, needToken: false, error: '', importError: '', loaded: false, moveMenu: null, boardStage: null, rewrites: {}, draft: false,
   query: '', hits: null, whereError: false,
 };
 /* ---------- Issue #76: the board's how-to hint collapses after the first card open or move ---------- */
@@ -468,6 +468,7 @@ function dataView(): string {
       <h3>Import from a spreadsheet</h3>
       <p class="hint" style="margin:0">A CSV with company and title columns. Optional columns: location, pay, url, posted_on, stage, status, follow_up_on. Your own export works too.</p>
       <label class="f"><span class="sr">CSV file</span><input type="file" accept=".csv,text/csv" data-import-file></label>
+      ${S.importError ? `<p class="err" role="alert" data-import-error>${esc(S.importError)}</p>` : ''}
       <h3>Restore from a backup</h3>
       <p class="hint" style="margin:0">Restoring replaces all current jobs and history with the file's contents.</p>
       <label class="f"><span class="sr">Backup file</span><input type="file" accept="application/json,.json" data-restore-file></label>
@@ -757,8 +758,13 @@ document.addEventListener('change', async (ev) => {
     render();
   } else if (t.matches('[data-import-file]') && t.files?.[0]) {
     const text = await t.files[0].text();
+    S.importError = '';
     const r = await guard(() => api.importCsv(text));
-    if (r) { toast(`Imported ${plural(r.imported, 'job')}.`); await reload(); } else render();
+    // Issue #139: a rejected import says which row and which column to fix, and that line stays
+    // on screen next to the file picker — the toast alone is gone before a reader with a 40-row
+    // sheet has found the cell it names.
+    if (r) { toast(`Imported ${plural(r.imported, 'job')}.`); await reload(); }
+    else { S.importError = S.error; S.error = ''; render(); }
   } else if (t.matches('[data-restore-file]') && t.files?.[0]) {
     try {
       const data = JSON.parse(await t.files[0].text());

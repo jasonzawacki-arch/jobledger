@@ -33,6 +33,11 @@ EDITABLE = ("company", "title", "location", "pay", "url", "posted_on", "descript
 SOURCES = ("LinkedIn", "Indeed", "Company site", "Referral", "Recruiter", "Job board", "Other")  # suggestions; any text is allowed
 STAGE_MOVE = re.compile(r"^Moved from (\w+) to (\w+)\.$")
 CONTACT_COLS = ("id", "name", "role", "email", "last_contacted_on")
+# Issue #139: the column names a reader sees in their spreadsheet, so a rejected import names
+# the one cell to fix. A blank stage cell means Saved; anything else is named, never guessed at.
+IMPORT_LABELS = {"company": "Company", "title": "Title", "location": "Location", "pay": "Pay", "url": "URL",
+                 "posted_on": "Posted on", "description": "Description", "source": "Source",
+                 "stage": "Stage", "status": "Status", "follow_up_on": "Follow up on"}
 
 
 class ValidationError(ValueError):
@@ -65,6 +70,13 @@ def _date(value: str, field: str) -> dt.date:
         return dt.date.fromisoformat(value)
     except (TypeError, ValueError):
         raise ValidationError(f"{field} must be a date like 2026-10-24") from None
+
+
+def _column_message(field: str, error: Exception) -> str:
+    """A row's field error, worded with its column name: "Company is required", not "company is required"."""
+    text = str(error)
+    rest = text[len(field) + 1:] if text.startswith(field + " ") else text
+    return f"{IMPORT_LABELS.get(field, field)} {rest}"
 
 
 class Tracker:
@@ -607,6 +619,7 @@ class Tracker:
         if "company" not in norm.values() or "title" not in norm.values():
             raise ValidationError("The first row must include company and title columns")
         rows = []
+        stage_names = [s.lower() for s in STAGES]
         for n, raw in enumerate(reader, start=2):
             if n - 1 > IMPORT_MAX_ROWS:
                 raise ValidationError(f"Too many rows (limit {IMPORT_MAX_ROWS})")
@@ -614,14 +627,27 @@ class Tracker:
             if not any(r.values()):
                 continue
             try:
-                vals = {f: _clean(f, r.get(f, "")) for f in EDITABLE}
-                follow = self._follow(r.get("follow_up_on", "") or None)
+                # Issue #139: a rejected import names the 1-based row and the column to fix, so a
+                # reader with a 40-row export can find the one cell at fault instead of guessing.
+                vals = {}
+                for f in EDITABLE:
+                    try:
+                        vals[f] = _clean(f, r.get(f, ""))
+                    except ValidationError as e:
+                        raise ValidationError(_column_message(f, e)) from None
+                try:
+                    follow = self._follow(r.get("follow_up_on", "") or None)
+                except ValidationError as e:
+                    raise ValidationError(_column_message("follow_up_on", e)) from None
+                # A blank stage cell means Saved (an export of a Saved job writes one); anything
+                # else the app does not recognise is named, never silently filed as Saved.
                 label = (r.get("stage") or "").strip().lower()
-                stages = [s.lower() for s in STAGES]
-                stage = stages.index(label) if label in stages else 0
+                if label and label not in stage_names:
+                    raise ValidationError(f"Stage is not one of {', '.join(STAGES)}")
+                stage = stage_names.index(label) if label in stage_names else 0
                 status = (r.get("status") or "active").strip().lower()
                 if status not in ("active", *CLOSED_REASONS):
-                    raise ValidationError("status must be active, rejected, withdrawn or ghosted")
+                    raise ValidationError("Status must be active, rejected, withdrawn or ghosted")
             except ValidationError as e:
                 raise ValidationError(f"Row {n}: {e}") from None
             rows.append((vals, follow, stage, status))
