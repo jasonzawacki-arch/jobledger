@@ -719,6 +719,35 @@ class UI(unittest.TestCase):
         self.assertEqual(self.errors, [])
         pg.context.close()
 
+    def test_job_view_copy_link(self):
+        # Issue #252: the posting link is copied beside Open posting, at the 48px touch floor, so
+        # sharing it never means long-pressing a small link. A job without a link gets no button.
+        pg = self.page(w=390, h=800)
+        pg.context.grant_permissions(["clipboard-read", "clipboard-write"])
+        self.add(pg, "Copyco", "Analyst")
+        pg.click(".cardbody")
+        pg.wait_for_selector(".hero")
+        self.assertEqual(pg.locator("[data-copy-link]").count(), 0)  # no link stored, no button
+        pg.click("[data-edit]")
+        pg.fill("input[name=url]", "https://jobs.example/copy/252")
+        pg.click("form[data-form=edit] button[type=submit]")
+        pg.wait_for_selector("[data-copy-link]")
+        self.assertEqual(pg.inner_text("[data-copy-link]"), "Copy link")
+        box = pg.evaluate(SIZE, "[data-copy-link]")
+        self.assertGreaterEqual(box[1], 48, "Copy link is a 48px target")
+        self.assertGreaterEqual(box[0], 48, "Copy link is a 48px target")
+        # it copies the stored url, not the link element's own text
+        pg.click("[data-copy-link]")
+        self.toast_text(pg, "Copied.")
+        self.assertEqual(pg.evaluate("navigator.clipboard.readText()"), "https://jobs.example/copy/252")
+        # a clipboard the browser refuses still says what to do by hand
+        pg.evaluate("Object.defineProperty(navigator.clipboard, 'writeText',"
+                    " {value: () => Promise.reject(new Error('blocked')), configurable: true})")
+        pg.click("[data-copy-link]")
+        self.toast_text(pg, "Could not copy. Select the link and copy it.")
+        self.assertEqual(self.errors, [])
+        pg.context.close()
+
     def test_board_move_menu_keyboard_focus(self):
         # Issue #19: render() replaces the board DOM; opening/closing the Move
         # menu must not drop keyboard focus to <body>.
