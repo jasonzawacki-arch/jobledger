@@ -162,6 +162,7 @@ mark { background: var(--accent-soft); color: var(--ink); border-radius: 4px; pa
 .fu:first-of-type { border-top: 0; }
 .toast { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom, 0px)); transform: translate(-50%, 20px); background: var(--ink); color: var(--bg); padding: 9px 16px; border-radius: 10px; font-size: 14px; opacity: 0; pointer-events: none; transition: opacity 0.2s, transform 0.2s; max-width: calc(100% - 32px); }
 .toast.on { opacity: 1; transform: translate(-50%, 0); }
+.toast.act.on { pointer-events: auto; } /* Issue #446: a toast with a button can be reached and held */
 @media (max-width: 560px) { .strip div { flex-direction: column-reverse; align-items: flex-start; gap: 0; padding: 6px 7px 7px; } .hero h2 { font-size: 23px; }
   /* Req. 12 (U-1) + Issue #67: every primary control reaches the 48px phone floor for both
      height AND width at phone widths only — desktop/server UI above 560px is untouched.

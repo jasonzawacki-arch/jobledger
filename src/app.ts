@@ -96,18 +96,56 @@ let toastFrame: number | undefined;
    timer is cleared before the new one is armed, so no earlier call can cut a message short.
    The region is hidden while it is empty and shown in the same frame that sets its text, so
    a box with no words in it is never painted. */
-function toast(msg: string): void {
+/* Issue #446: a toast with a button (Undo) stays 6 s, and a delete toast 8 s, so a TalkBack or
+   one-handed user can reach the button. Its dismiss timer pauses while the pointer is on the toast
+   or pressing it, or focus is inside it, and resumes with the time it had left once all three let go. */
+type ToastAction = 'button' | 'delete';
+const toastHeld = { hover: false, press: false, focus: false };
+let toastLeft = 0; // ms left on the dismiss timer
+let toastRunning = false;
+let toastSince = 0; // when the running timer was last armed
+function toastPause(): void {
+  if (!toastRunning) return;
   clearTimeout(toastTimer);
+  toastRunning = false;
+  toastLeft = Math.max(0, toastLeft - (Date.now() - toastSince));
+}
+function toastResume(): void {
+  if (toastRunning || !toastEl.classList.contains('on') || Object.values(toastHeld).includes(true)) return;
+  toastRunning = true;
+  toastSince = Date.now();
+  toastTimer = window.setTimeout(() => { toastRunning = false; toastEl.classList.remove('on'); }, toastLeft);
+}
+function toastHold(why: keyof typeof toastHeld, on: boolean): void {
+  toastHeld[why] = on;
+  if (on) toastPause(); else toastResume();
+}
+toastEl.addEventListener('pointerenter', () => toastHold('hover', true));
+toastEl.addEventListener('pointerleave', () => { toastHeld.press = false; toastHold('hover', false); });
+toastEl.addEventListener('pointerdown', () => toastHold('press', true));
+toastEl.addEventListener('focusin', () => toastHold('focus', true));
+toastEl.addEventListener('focusout', () => toastHold('focus', false));
+function toast(msg: string, action?: ToastAction): void {
+  clearTimeout(toastTimer);
+  toastRunning = false;
+  // A pointer or focus still resting on the box carries over to this message; nothing else does.
+  toastHeld.hover = toastEl.matches(':hover');
+  toastHeld.press = false;
+  toastHeld.focus = toastEl.contains(document.activeElement);
   if (toastFrame !== undefined) window.cancelAnimationFrame(toastFrame);
   toastEl.classList.remove('on');
+  toastEl.classList.toggle('act', action !== undefined);
   toastEl.textContent = '';
   toastFrame = window.requestAnimationFrame(() => {
     toastFrame = undefined;
     toastEl.textContent = msg;
     toastEl.classList.add('on');
-    toastTimer = window.setTimeout(() => toastEl.classList.remove('on'), Math.max(2200, msg.length * 45));
+    toastLeft = Math.max(action === 'delete' ? 8000 : action ? 6000 : 2200, msg.length * 45);
+    toastResume();
   });
 }
+// Test seam (tests/test_ui.py): no toast carries a button on main yet, so the timing tests reach toast() here.
+(window as unknown as { __jlToast: typeof toast }).__jlToast = toast;
 const active = () => S.jobs.filter((j) => !j.closed_reason);
 const closed = () => S.jobs.filter((j) => j.closed_reason);
 /** Today in the viewer's own calendar, as "YYYY-MM-DD" — the shape every date input holds. */
