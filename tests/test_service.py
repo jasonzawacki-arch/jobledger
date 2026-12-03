@@ -121,7 +121,7 @@ class Rules(unittest.TestCase):
     def test_csv_formula_guard(self):
         t, _ = make()
         t.add_job({"company": "=HYPERLINK(\"http://x\")", "title": "+cmd", "stage": 1})
-        rows = list(csv.reader(io.StringIO(t.export_csv())))
+        rows = list(csv.reader(io.StringIO(t.export_csv().removeprefix("\ufeff"))))
         self.assertTrue(rows[1][rows[0].index("company")].startswith("'="))
         self.assertTrue(rows[1][rows[0].index("title")].startswith("'+ ".strip()))
 
@@ -455,11 +455,15 @@ class Extras(unittest.TestCase):
     def test_import_round_trip_and_errors(self):
         t, _ = make()
         a = t.add_job({"company": "=Evil()", "title": "Analyst", "stage": 1}); t.move(a["id"], 3); t.close(a["id"], "rejected")
-        t.add_job({"company": "Plain", "title": "Role"})
+        t.add_job({"company": "Société Générale", "title": "Role"})
         text = t.export_csv()
+        self.assertEqual(text.partition(",")[0], "\ufeffcompany")
         t2, _ = make()
         self.assertEqual(t2.import_csv(text)["imported"], 2)
-        jobs = {j["company"]: j for j in t2.list_jobs(include_closed=True)}
+        imported_jobs = t2.list_jobs(include_closed=True)
+        self.assertEqual(len(imported_jobs), 2)
+        jobs = {j["company"]: j for j in imported_jobs}
+        self.assertEqual(jobs["Société Générale"]["title"], "Role")
         self.assertEqual((jobs["=Evil()"]["stage"], jobs["=Evil()"]["closed_reason"]), (3, "rejected"))  # formula guard undone on import
         self.assertEqual(t2.import_csv("Company,Title\nAcme,Engineer\n")["imported"], 1)
         for bad in ("", "name,role\nA,B\n", "company,title\n,Engineer\n", "company,title,status\nA,B,maybe\n", "company,title,url\nA,B,javascript:x\n"):
@@ -504,7 +508,7 @@ class Extras(unittest.TestCase):
         # control when an older build wrote it; the guard still has to cover both ways round.
         t.db.conn.execute("UPDATE jobs SET company = ?, source = ? WHERE id = ?", ("\tGlobex", "\rReferral", j["id"]))
         text = t.export_csv()
-        row = next(csv.DictReader(io.StringIO(text)))
+        row = next(csv.DictReader(io.StringIO(text.removeprefix("\ufeff"))))
         self.assertEqual(row["company"], "'\tGlobex")
         self.assertEqual(row["source"], "'\rReferral")  # a CR makes the writer quote the cell, as it must
         t2, _ = make()
