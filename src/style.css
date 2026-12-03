@@ -162,13 +162,10 @@ mark { background: var(--accent-soft); color: var(--ink); border-radius: 4px; pa
 .fu:first-of-type { border-top: 0; }
 .toast { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom, 0px)); transform: translate(-50%, 20px); background: var(--ink); color: var(--bg); padding: 9px 16px; border-radius: 10px; font-size: 14px; opacity: 0; pointer-events: none; transition: opacity 0.2s, transform 0.2s; max-width: calc(100% - 32px); }
 .toast.on { opacity: 1; transform: translate(-50%, 0); }
-/* Issue #186: the delete toast's Undo button, inside the toast's live region so it is spoken
-   with the message. The toast as a whole still takes no pointer events (it must not block what
-   is under it), but its Undo button has to be tappable and focusable, and it walks the same
-   tab order a normal <button> would, so a keyboard user can reach it and press Enter. */
-.toast-undo { pointer-events: auto; margin-left: 6px; padding: 3px 10px; border-radius: 8px; border: 1px solid currentColor; background: transparent; color: inherit; font: inherit; font-weight: 600; cursor: pointer; }
-.toast-undo:hover { background: var(--bg); color: var(--ink); }
-@media (max-width: 560px) { .toast-undo { min-height: 48px; min-width: 48px; display: inline-flex; align-items: center; justify-content: center; padding-inline: 12px; } }
+/* Issue #186: a toast can carry an action — Undo on a delete. The region stays click-through and
+   only the button takes the pointer, so the toast never blocks what is behind it. currentColor on
+   the toast's own ink/background pair keeps the button's contrast where the toast's already is. */
+.toast .undo { pointer-events: auto; margin-left: 10px; padding: 3px 10px; border: 1px solid currentColor; border-radius: 8px; background: none; color: inherit; font-weight: 700; }
 @media (max-width: 560px) { .strip div { flex-direction: column-reverse; align-items: flex-start; gap: 0; padding: 6px 7px 7px; } .hero h2 { font-size: 23px; }
   /* Req. 12 (U-1) + Issue #67: every primary control reaches the 48px phone floor for both
      height AND width at phone widths only — desktop/server UI above 560px is untouched.
@@ -185,6 +182,7 @@ mark { background: var(--accent-soft); color: var(--ink); border-radius: 4px; pa
   .linkbtn { min-height: 48px; min-width: 48px; display: inline-flex; align-items: center; }
   .strip div[data-jump] { min-height: 48px; min-width: 48px; }
   #gsc { min-height: 48px; min-width: 48px; }
+  .toast .undo { min-height: 48px; min-width: 48px; }
   input, select, textarea { min-height: 48px; }
   /* Issue #140 (DESIGN W4): the board is one stage at a time at phone widths — the stage strip
      above is its switch, and the pressed entry is marked with aria-pressed — so the board never
@@ -314,7 +312,7 @@ a.btn:not(.job-link) { color: var(--ink); } a.btn { display: inline-flex; align-
   .strip div { border: 2px solid var(--ink); border-top: 3px solid var(--c); box-shadow: none; }
   .btn, input, select, textarea { border: 2px solid var(--ink); }
   .btn.pri { border-color: var(--ink); }
-  .step, .pill, .tabcount { border: 1px solid currentColor; }
+  .step, .pill, .tabcount, .toast .undo { border: 1px solid currentColor; }
   /* Same selectors as the base ring, so this replaces the accent outline rather than
      losing to it on specificity; ink is the strongest non-color cue the palette has. */
   .cardbody:focus-visible, .card:focus-visible, .step:focus-visible, .menui:focus-visible,
@@ -329,7 +327,7 @@ a.btn:not(.job-link) { color: var(--ink); } a.btn { display: inline-flex; align-
      CanvasText, ring focus in Highlight, and paint state (selection, stage fills) with
      the Highlight pair so color-only cues survive the substitution. */
   .tabs, .strip div, .hero, .panel, .tile, .col, .card, .sug, .btn, .chip, .toast, .guard,
-  .empty, .movebtn, .movemenu, .menui { border: 1px solid CanvasText; box-shadow: none; }
+  .empty, .movebtn, .movemenu, .menui, .toast .undo { border: 1px solid CanvasText; box-shadow: none; }
   .step, .pill, .tabcount { border: 1px solid CanvasText; }
   input, select, textarea { border: 1px solid CanvasText; background: Canvas; color: CanvasText; }
   .btn.pri { background: Highlight; color: HighlightText; border-color: CanvasText; }
@@ -342,4 +340,3 @@ a.btn:not(.job-link) { color: var(--ink); } a.btn { display: inline-flex; align-
   button:focus-visible, a:focus-visible,
   input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
 }
-

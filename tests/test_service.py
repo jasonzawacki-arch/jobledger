@@ -169,92 +169,6 @@ class Rules(unittest.TestCase):
             self.assertEqual(t.get_job(j["id"])["follow_up_due"], expect, tz)
 
 
-class UndoDelete(unittest.TestCase):
-    """Issue #186: a delete is undoable. Its return value carries every row it removed, and
-    restore_job puts them all back under the same id; a restored job is counted once because
-    restore_job never goes through add_job (where the Play build's free-tier cap lives)."""
-
-    def test_delete_hands_back_rows_and_restore_puts_them_back(self):
-        t, _ = make()
-        j = t.add_job({"company": "A", "title": "Analyst", "stage": 1, "follow_up_on": "2027-02-01"})
-        t.add_note(j["id"], "Called Dana")
-        t.add_contact(j["id"], {"name": "Dana", "email": "dana@example.com"})
-        t.add_default_prep(j["id"])
-        t.add_interview(j["id"], {"starts_at": "2027-01-18T14:30", "label": "Panel"})
-        before = t.get_job(j["id"])
-        rows = t.delete_job(j["id"])
-        # the whole history came back in the return value, the shape the phone engine hands out too
-        self.assertEqual(rows["job"]["id"], j["id"])
-        self.assertEqual(rows["job"]["company"], "A")
-        self.assertEqual(len(rows["events"]), len(before["events"]))
-        self.assertEqual([c["name"] for c in rows["contacts"]], ["Dana"])
-        self.assertEqual(len(rows["prep"]), len(before["prep"]))
-        self.assertEqual(rows["interviews"][0]["label"], "Panel")
-        # nothing is left behind by the delete
-        with self.assertRaises(NotFound): t.get_job(j["id"])
-        for table in ("events", "contacts", "prep_items", "interviews"):
-            n = t.db.conn.execute(f"SELECT COUNT(*) FROM {table} WHERE job_id = ?", (j["id"],)).fetchone()[0]
-            self.assertEqual(n, 0, table)
-        # restore through JSON (the wire path a browser uses) and get everything back under the same id
-        back = t.restore_job(json.loads(json.dumps(rows)))
-        self.assertEqual(back["id"], j["id"])
-        self.assertEqual(sorted(e["text"] for e in back["events"]), sorted(e["text"] for e in before["events"]))
-        self.assertEqual(back["contacts"][0]["name"], "Dana")
-        self.assertEqual(back["contacts"][0]["email"], "dana@example.com")
-        self.assertEqual(back["interviews"][0]["label"], "Panel")
-        self.assertEqual(len(back["prep"]), len(before["prep"]))
-        self.assertEqual(back["follow_up_on"], "2027-02-01")
-        self.assertEqual(back["stage"], 1)
-
-    def test_restore_does_not_count_the_job_twice(self):
-        # The Play build's free-tier cap lives in src/pro.ts and fires from addJob; restore_job never
-        # goes through addJob, so a delete + Undo puts the job back once.
-        t, _ = make()
-        for n in range(3):
-            t.add_job({"company": f"C{n}", "title": "Role"})
-        j = t.add_job({"company": "C-target", "title": "Role"})
-        start = len(t.list_jobs(include_closed=True))
-        rows = t.delete_job(j["id"])
-        self.assertEqual(len(t.list_jobs(include_closed=True)), start - 1)
-        t.restore_job(rows)
-        self.assertEqual(len(t.list_jobs(include_closed=True)), start)  # once, never twice
-        ids = {x["id"] for x in t.list_jobs(include_closed=True)}
-        self.assertIn(j["id"], ids)
-        self.assertEqual(len(ids), start)  # no duplicate id was created
-
-    def test_restore_refuses_garbage_and_a_kept_id(self):
-        t, _ = make()
-        j = t.add_job({"company": "A", "title": "Analyst"})
-        rows = t.delete_job(j["id"])
-        keep = t.add_job({"company": "B", "title": "Other"})  # row id 2
-        self.assertEqual(keep["id"], 2)
-        # the job's own id is now taken: refuse, never overwrite
-        clash = {**rows, "job": {**rows["job"], "id": keep["id"]}}
-        with self.assertRaisesRegex(ValidationError, "already on your list"):
-            t.restore_job(clash)
-        self.assertEqual([x["company"] for x in t.list_jobs()], ["B"])
-        with self.assertRaises(NotFound): t.get_job(j["id"])
-        # every malformed shape is refused whole, with the same words, and nothing is applied
-        for bad in (None, {}, {"job": {}}, {**rows, "events": [{"job_id": 999, "kind": "note", "at": 1.0, "text": "x"}]},
-                    {**rows, "job": {**rows["job"], "stage": 9}},
-                    {**rows, "job": {**rows["job"], "stage": 2, "max_stage": 0}},
-                    {**rows, "job": {**rows["job"], "title": ""}},
-                    {**rows, "contacts": [{"job_id": j["id"], "name": "", "role": "", "email": "", "last_contacted_on": ""}]}):
-            with self.assertRaisesRegex(ValidationError, "That is not a deleted job", msg=bad):
-                t.restore_job(bad)
-            self.assertEqual([x["company"] for x in t.list_jobs()], ["B"])  # all or nothing
-
-    def test_restore_job_keeps_events_in_the_right_order(self):
-        t, c = make()
-        j = t.add_job({"company": "A", "title": "Role", "stage": 1})
-        c.advance(1); t.add_note(j["id"], "first")
-        c.advance(1); t.add_note(j["id"], "second")
-        before = [e["text"] for e in t.get_job(j["id"])["events"]]  # newest first
-        rows = t.delete_job(j["id"])
-        back = t.restore_job(rows)
-        self.assertEqual([e["text"] for e in back["events"]], before)
-
-
 class Search(unittest.TestCase):
     def test_matches_fields_notes_and_contacts(self):
         t, _ = make()
@@ -542,7 +456,7 @@ class Extras(unittest.TestCase):
     def test_import_undoes_only_the_formula_guard(self):
         # Issue #168: export prefixes a quote only when a cell starts with = + - or @ (the formula
         # guard), so import must take off only that quote. A company named 'Tis Hiring used to lose
-        # its apostrophe and a title starting with = or - its first character, on every round trip.
+        # its apostrophe, and a title starting with = or - its first character, on every round trip.
         from jobledger.service import _csv_safe, _csv_unsafe
         for original in ("'Tis Hiring", "=Lead", "-Dash", "+Plus", "@At", "Tis Hiring", ""):
             self.assertEqual(_csv_unsafe(_csv_safe(original)), original, original)

@@ -33,6 +33,11 @@ EDITABLE = ("company", "title", "location", "pay", "url", "posted_on", "descript
 SOURCES = ("LinkedIn", "Indeed", "Company site", "Referral", "Recruiter", "Job board", "Other")  # suggestions; any text is allowed
 STAGE_MOVE = re.compile(r"^Moved from (\w+) to (\w+)\.$")
 CONTACT_COLS = ("id", "name", "role", "email", "last_contacted_on")
+# The event kinds a backup or a deleted job may carry.
+EVENT_KINDS = ("created", "stage", "note", "closed", "reopened", "follow_up", "interview")
+# The job columns a deleted job is put back with (Issue #186); the same list Tracker.restore uses.
+SNAPSHOT_COLS = ["id", "company", "title", "location", "pay", "url", "posted_on", "description", "stage",
+                 "max_stage", "closed_reason", "follow_up_on", "stage_changed_at", "created_at", "updated_at", "source"]
 # Issue #139: the column names a reader sees in their spreadsheet, so a rejected import names
 # the one cell to fix. A blank stage cell means Saved; anything else is named, never guessed at.
 IMPORT_LABELS = {"company": "Company", "title": "Title", "location": "Location", "pay": "Pay", "url": "URL",
@@ -427,106 +432,100 @@ class Tracker:
             return self.get_job(job_id)
 
     def delete_job(self, job_id: int) -> dict:
-        """Issue #186: removes the job and hands back the rows it removed — the job itself, its
-        events, contacts, prep items and interviews — so the app can offer Undo for them.
-        The caller decides whether to keep them; when the offer times out the rows are dropped."""
+        """Removes a job and everything filed under it, and hands back the rows it removed so the
+        caller can offer an undo (Issue #186). Nothing is kept on this side: the snapshot lives in
+        the page that made the delete, and is never written to the database."""
         with self.db.lock:
             r = self._row(job_id)
-            job = dict(r)
-            events = [dict(x) for x in self.db.conn.execute(
-                "SELECT id, job_id, at, kind, text FROM events WHERE job_id = ? ORDER BY id", (job_id,))]
-            contacts = [dict(x) for x in self.db.conn.execute(
-                "SELECT id, job_id, name, role, email, last_contacted_on FROM contacts WHERE job_id = ? ORDER BY id", (job_id,))]
-            prep = [dict(x) for x in self.db.conn.execute(
-                "SELECT id, job_id, text, done, position FROM prep_items WHERE job_id = ? ORDER BY position, id", (job_id,))]
-            interviews = [dict(x) for x in self.db.conn.execute(
-                "SELECT id, job_id, starts_at, minutes, label, place FROM interviews WHERE job_id = ? ORDER BY id", (job_id,))]
+            snap = {
+                "job": dict(r),
+                "events": [dict(e) for e in self.db.conn.execute("SELECT id, job_id, at, kind, text FROM events WHERE job_id = ? ORDER BY id", (job_id,))],
+                "contacts": [dict(c) for c in self.db.conn.execute("SELECT id, job_id, name, role, email, last_contacted_on FROM contacts WHERE job_id = ? ORDER BY id", (job_id,))],
+                "prep": [dict(p) for p in self.db.conn.execute("SELECT id, job_id, text, done, position FROM prep_items WHERE job_id = ? ORDER BY position, id", (job_id,))],
+                "interviews": [dict(i) for i in self.db.conn.execute("SELECT id, job_id, starts_at, minutes, label, place FROM interviews WHERE job_id = ? ORDER BY id", (job_id,))],
+            }
             self.db.conn.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
-        return {"job": job, "events": events, "contacts": contacts, "prep": prep, "interviews": interviews}
+            return snap
 
-    def restore_job(self, data) -> dict:
-        """Issue #186: puts a deleted job back exactly as it was — under its own id, with its
-        events, contacts, prep items and interviews — from the rows delete_job handed out. Refused
-        whole for anything malformed, and for an id already on the list (never an overwrite)."""
-        bad = "That is not a deleted job"
-        if not isinstance(data, dict) or not isinstance(data.get("job"), dict):
-            raise ValidationError(bad)
-        row = data["job"]
-        jid = row.get("id")
-        if not isinstance(jid, int) or isinstance(jid, bool) or jid < 1:
-            raise ValidationError(bad)
-        cols = ["id", "company", "title", "location", "pay", "url", "posted_on", "description", "source",
-                "stage", "max_stage", "closed_reason", "follow_up_on", "stage_changed_at", "created_at", "updated_at"]
-        if any(c not in row for c in cols):
-            raise ValidationError(bad)
-        if row["closed_reason"] is not None and row["closed_reason"] not in CLOSED_REASONS:
-            raise ValidationError(bad)
+    def restore_job(self, snap) -> dict:
+        """Puts a deleted job back with its history, people, checklist and interviews, under its own id
+        (Issue #186). Validated first and applied in one transaction, so a refused snapshot changes
+        nothing. The free tier counts a restored job once — it is the job that was already tracked — so,
+        like a backup restore (Issue #172), this is never refused for the cap."""
+        if not isinstance(snap, dict) or not isinstance(snap.get("job"), dict):
+            raise ValidationError("That is not a deleted job")
+        j = dict(snap["job"])
+        j.setdefault("source", "")  # a snapshot from before sources existed still comes back
+        if set(SNAPSHOT_COLS) - set(j):
+            raise ValidationError("That deleted job is incomplete")
+        job_id = j["id"]
+        if not isinstance(job_id, int) or isinstance(job_id, bool) or job_id < 1:
+            raise ValidationError("That deleted job has an invalid id")
         for f in EDITABLE:
-            _clean(f, row[f])
+            _clean(f, j[f])
         try:
-            self._check_stage(row["stage"])
-            self._check_stage(row["max_stage"])
-            self._follow(row["follow_up_on"])
+            self._check_stage(j["stage"])
+            self._check_stage(j["max_stage"])
         except ValidationError:
-            raise ValidationError(bad) from None
-        if row["max_stage"] < row["stage"]:
-            raise ValidationError(bad)
+            raise ValidationError("That deleted job has an invalid stage") from None
+        if j["max_stage"] < j["stage"]:
+            raise ValidationError("That deleted job has an invalid stage")
+        if j["closed_reason"] is not None and j["closed_reason"] not in CLOSED_REASONS:
+            raise ValidationError("That deleted job has an invalid status")
+        self._follow(j["follow_up_on"])
         for f in ("stage_changed_at", "created_at", "updated_at"):
-            if not isinstance(row[f], (int, float)) or isinstance(row[f], bool):
-                raise ValidationError(bad)
+            if not isinstance(j[f], (int, float)):
+                raise ValidationError("That deleted job has an invalid date")
 
-        def listed(key: str) -> list[dict]:
-            v = data.get(key)
+        def rows(key: str) -> list:
+            v = snap.get(key, [])
             if not isinstance(v, list):
-                raise ValidationError(bad)
-            out = []
-            for x in v:
-                if not isinstance(x, dict) or x.get("job_id") != jid:
-                    raise ValidationError(bad)
-                out.append(x)
-            return out
+                raise ValidationError(f"The deleted job's {key} are invalid")
+            return v
 
+        events, contacts, interviews, prep = rows("events"), rows("contacts"), rows("interviews"), rows("prep")
+        for e in events:
+            if not isinstance(e, dict) or e.get("job_id") != job_id or e.get("kind") not in EVENT_KINDS \
+                    or not isinstance(e.get("text"), str) or not isinstance(e.get("at"), (int, float)):
+                raise ValidationError("An event in the deleted job is invalid")
+        out_contacts = []
+        for ct in contacts:
+            if not isinstance(ct, dict) or ct.get("job_id") != job_id:
+                raise ValidationError("A contact in the deleted job is invalid")
+            out_contacts.append(self._contact_fields({k: ct.get(k, "") for k in ("name", "role", "email", "last_contacted_on")}))
+        out_interviews = []
+        for iv in interviews:
+            if not isinstance(iv, dict) or iv.get("job_id") != job_id:
+                raise ValidationError("An interview in the deleted job is invalid")
+            out_interviews.append(self._interview_fields({k: iv.get(k) for k in ("starts_at", "minutes", "label", "place") if k in iv}))
+        for it in prep:
+            if not isinstance(it, dict) or it.get("job_id") != job_id or not isinstance(it.get("text"), str) \
+                    or it.get("done") not in (0, 1, True, False):
+                raise ValidationError("A checklist item in the deleted job is invalid")
         with self.db.lock:
-            # Issue #186: the "never overwrite" check comes before the child rows are read, so a
-            # payload aimed at an id already on the list is refused with that reason even when its
-            # child rows are malformed too (see test_restore_refuses_garbage_and_a_kept_id).
-            if self.db.conn.execute("SELECT 1 FROM jobs WHERE id = ?", (jid,)).fetchone():
-                raise ValidationError("That job is already on your list")
-            events = listed("events")
-            contacts = listed("contacts")
-            prep = listed("prep")
-            interviews = listed("interviews")
-            kinds = ("created", "stage", "note", "closed", "reopened", "follow_up", "interview")
-            for e in events:
-                if e.get("kind") not in kinds or not isinstance(e.get("text"), str) or not isinstance(e.get("at"), (int, float)):
-                    raise ValidationError(bad)
-            for c in contacts:
-                self._contact_fields({k: c.get(k, "") for k in ("name", "role", "email", "last_contacted_on")})
-            for iv in interviews:
-                self._interview_fields({k: iv.get(k) for k in ("starts_at", "minutes", "label", "place") if k in iv})
-            for it in prep:
-                if not isinstance(it.get("text"), str) or len(it["text"]) > 200 or it.get("done") not in (0, 1, True, False):
-                    raise ValidationError(bad)
+            if self.db.conn.execute("SELECT 1 FROM jobs WHERE id = ?", (job_id,)).fetchone():
+                raise ValidationError("That job is already on your board")
             c = self.db.conn
             c.execute("BEGIN")
             try:
-                c.execute(f"INSERT INTO jobs ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})", [row[k] for k in cols])
+                c.execute(f"INSERT INTO jobs ({', '.join(SNAPSHOT_COLS)}) VALUES ({', '.join('?' * len(SNAPSHOT_COLS))})",
+                          [j[k] for k in SNAPSHOT_COLS])
                 for e in events:
-                    c.execute("INSERT INTO events (job_id, at, kind, text) VALUES (?, ?, ?, ?)", (jid, e["at"], e["kind"], e["text"][:2000]))
-                for ct in contacts:
+                    c.execute("INSERT INTO events (job_id, at, kind, text) VALUES (?, ?, ?, ?)", (job_id, e["at"], e["kind"], e["text"][:2000]))
+                for f in out_contacts:
                     c.execute("INSERT INTO contacts (job_id, name, role, email, last_contacted_on) VALUES (?, ?, ?, ?, ?)",
-                              (jid, ct["name"].strip(), ct.get("role", ""), ct.get("email", ""), ct.get("last_contacted_on", "")))
-                for iv in interviews:
+                              (job_id, f["name"], f.get("role", ""), f.get("email", ""), f.get("last_contacted_on", "")))
+                for f in out_interviews:
                     c.execute("INSERT INTO interviews (job_id, starts_at, minutes, label, place) VALUES (?, ?, ?, ?, ?)",
-                              (jid, iv["starts_at"], iv.get("minutes", 60), iv.get("label", ""), iv.get("place", "")))
+                              (job_id, f["starts_at"], f.get("minutes", 60), f.get("label", ""), f.get("place", "")))
                 for n, it in enumerate(prep):
                     c.execute("INSERT INTO prep_items (job_id, text, done, position) VALUES (?, ?, ?, ?)",
-                              (jid, it["text"][:200], int(bool(it["done"])), it.get("position", n)))
+                              (job_id, it["text"][:200], int(bool(it["done"])), it.get("position", n)))
                 c.execute("COMMIT")
             except Exception:
                 c.execute("ROLLBACK")
                 raise
-            return self.get_job(jid)
+            return self.get_job(job_id)
 
     # ---- summaries
     def pulse(self) -> dict:
@@ -820,7 +819,7 @@ class Tracker:
             raise ValidationError("The interviews in the backup are invalid")
         if len(jobs) > 5000 or len(events) > 100000:
             raise ValidationError("The backup is too large")
-        cols = ["id", "company", "title", "location", "pay", "url", "posted_on", "description", "stage", "max_stage", "closed_reason", "follow_up_on", "stage_changed_at", "created_at", "updated_at", "source"]
+        cols = SNAPSHOT_COLS
         ids = set()
         for j in jobs:
             if isinstance(j, dict):
@@ -841,7 +840,7 @@ class Tracker:
                 if not isinstance(j[f], (int, float)):
                     raise ValidationError("A job in the backup has an invalid date")
         for e in events:
-            if not isinstance(e, dict) or e.get("job_id") not in ids or e.get("kind") not in ("created", "stage", "note", "closed", "reopened", "follow_up", "interview") \
+            if not isinstance(e, dict) or e.get("job_id") not in ids or e.get("kind") not in EVENT_KINDS \
                     or not isinstance(e.get("text"), str) or not isinstance(e.get("at"), (int, float)):
                 raise ValidationError("An event in the backup is invalid")
         for ct in contacts:

@@ -126,8 +126,9 @@ def make_app(db_path: str = ":memory:", token: Optional[str] = None, static_dir:
     async def job(req):
         i = jid(req)
         if req.method == "DELETE":
-            # Issue #186: a delete answers 200 with the rows it removed, so the app can offer Undo
-            # for them. Nothing else about the delete has changed.
+            # Issue #186: the delete hands back the job and everything filed under it, so the app can
+            # offer an undo. Nothing about it is kept on this side; the delete is final once the
+            # caller drops what it was given.
             return JSONResponse(tracker.delete_job(i))
         if req.method == "PATCH":
             d = await body(req)
@@ -137,8 +138,7 @@ def make_app(db_path: str = ":memory:", token: Optional[str] = None, static_dir:
         return JSONResponse(tracker.get_job(i))
 
     async def restore_job(req):
-        # Issue #186: the other half of Undo — the rows DELETE handed back go straight back in,
-        # under the same id, with their events, contacts, prep items and interviews.
+        # Issue #186: put back a job DELETE handed over, under its own id.
         return JSONResponse(tracker.restore_job(await body(req)), status_code=201)
 
     async def note(req):
@@ -282,7 +282,8 @@ def make_app(db_path: str = ":memory:", token: Optional[str] = None, static_dir:
         Route("/api/health", health),
         Route("/{name}", asset),
         Route("/api/jobs", api(jobs), methods=["GET", "POST"]),
-        # Issue #186: the restore route is a literal, so it must sit before the /api/jobs/{id} one.
+        # Issue #186: the literal path has to be matched before /api/jobs/{id}, or "restore" would be
+        # read as a job id.
         Route("/api/jobs/restore", api(restore_job), methods=["POST"]),
         Route("/api/jobs/{id}", api(job), methods=["GET", "PATCH", "DELETE"]),
         Route("/api/jobs/{id}/notes", api(note), methods=["POST"]),

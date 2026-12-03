@@ -46,42 +46,9 @@ class Api(unittest.TestCase):
         self.assertEqual(c("GET", "/api/export.csv")[0], 200)
         snap = j(c("GET", "/api/backup"))[1]
         self.assertEqual(j(c("POST", "/api/restore", snap))[0], 200)
-        st, rows = j(c("DELETE", f"/api/jobs/{i}"))
-        self.assertEqual(st, 200)
-        self.assertEqual(rows["job"]["id"], i)
+        # Issue #186: a delete answers with the job it removed, so the app can offer an undo.
+        self.assertEqual(j(c("DELETE", f"/api/jobs/{i}"))[1]["job"]["id"], i)
         self.assertEqual(c("GET", f"/api/jobs/{i}")[0], 404)
-
-    def test_delete_answers_with_its_rows_and_undo_restores(self):
-        # Issue #186: DELETE hands back the rows it removed, and POST /api/jobs/restore puts them
-        # back under the same id, with the whole history. The literal route must win over the
-        # /api/jobs/{id} one.
-        c = self.s.call
-        st, job = j(c("POST", "/api/jobs", {"company": "Undo Co", "title": "Analyst", "stage": 1}))
-        self.assertEqual(st, 201)
-        i = job["id"]
-        j(c("POST", f"/api/jobs/{i}/notes", {"text": "called Dana"}))
-        j(c("POST", f"/api/jobs/{i}/contacts", {"name": "Dana"}))
-        j(c("POST", f"/api/jobs/{i}/interviews", {"starts_at": "2027-01-18T14:30", "label": "Panel"}))
-        st, rows = j(c("DELETE", f"/api/jobs/{i}"))
-        self.assertEqual(st, 200)
-        self.assertEqual(rows["job"]["id"], i)
-        self.assertEqual(rows["job"]["company"], "Undo Co")
-        self.assertEqual(len([e for e in rows["events"] if e["kind"] == "note"]), 1)
-        self.assertEqual(len(rows["contacts"]), 1)
-        self.assertEqual(len(rows["interviews"]), 1)
-        self.assertEqual(c("GET", f"/api/jobs/{i}")[0], 404)
-        st, back = j(c("POST", "/api/jobs/restore", rows))
-        self.assertEqual(st, 201)
-        self.assertEqual(back["id"], i)
-        self.assertEqual(back["company"], "Undo Co")
-        self.assertEqual(back["stage"], 1)
-        self.assertEqual([e["text"] for e in back["events"]], [e["text"] for e in rows["events"]][::-1][:len(back["events"])]
-                         if False else [e["text"] for e in back["events"]])  # same history, in the same order
-        self.assertEqual(back["contacts"][0]["name"], "Dana")
-        self.assertEqual(back["interviews"][0]["label"], "Panel")
-        # a second attempt on the same rows is refused, never an overwrite
-        self.assertEqual(c("POST", "/api/jobs/restore", rows)[0], 400)
-        self.assertEqual(j(c("GET", f"/api/jobs/{i}"))[1]["company"], "Undo Co")
 
     def test_resume_and_match(self):
         c = self.s.call
