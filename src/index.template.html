@@ -21,7 +21,9 @@
   <div class="strip" id="strip" aria-label="Jobs per stage"></div>
   <main id="view" role="tabpanel" tabindex="-1"></main>
 </div>
-<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<!-- Issue #112: the region is refilled for every message (src/app.ts clears it and sets the text
+     on the next frame), so aria-atomic reads out the whole message each time rather than a diff. -->
+<div class="toast" id="toast" role="status" aria-live="polite" aria-atomic="true"></div>
 <script>
 /*JS*/
 </script>

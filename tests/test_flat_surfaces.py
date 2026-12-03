@@ -1,12 +1,16 @@
 """Issue #87: JobLedger follows the portfolio flat rule — flat colour tokens, no glass or blur.
 
 These tests read src/style.css directly, so they run without Playwright or a built bundle.
+Issue #112: the toast live region is checked the same way, against src/app.ts and the page template.
 """
 import re
 import unittest
 from pathlib import Path
 
-CSS_PATH = Path(__file__).resolve().parent.parent / "src" / "style.css"
+SRC = Path(__file__).resolve().parent.parent / "src"
+CSS_PATH = SRC / "style.css"
+APP_PATH = SRC / "app.ts"
+TEMPLATE_PATH = SRC / "index.template.html"
 
 # Custom properties a rule may read that the markup sets on the element itself
 # (src/util.ts writes the tile's two colours, src/app.ts the per-stage --c): they are
@@ -53,6 +57,14 @@ def luminance(hexcolor):
 
     r, g, b = channel(0), channel(2), channel(4)
     return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def toast_body(src):
+    """The body of app.ts's toast(), from its opening brace to the column-0 closing brace."""
+    m = re.search(r"function toast\(msg: string\): void \{(.*?)\n\}\n", src, re.S)
+    if not m:
+        raise AssertionError("src/app.ts has no toast(msg: string): void function")
+    return m.group(1)
 
 
 class FlatSurfaces(unittest.TestCase):
@@ -103,6 +115,47 @@ class FlatSurfaces(unittest.TestCase):
         for theme, tokens in self.themes():
             for fg, bg in UI_PAIRS:
                 self.assertGreaterEqual(self.contrast(tokens, fg, bg), 3.0, "%s on %s (%s theme)" % (fg, bg, theme))
+
+
+class ToastAnnouncements(unittest.TestCase):
+    """Issue #112: a role=status region is read out only when its content changes, so the second of
+    two identical toasts ('Saved.' twice) went unannounced. toast() now empties the region and sets
+    the text on the next animation frame, which makes every call a change; the browser suite drives
+    the real UI (tests/test_ui.py), and these source checks keep the shape from drifting back."""
+
+    def body(self):
+        return toast_body(APP_PATH.read_text())
+
+    def test_the_region_is_cleared_before_the_animation_frame(self):
+        body = self.body()
+        clear = body.find("toastEl.textContent = ''")
+        self.assertGreaterEqual(clear, 0, "toast() no longer clears the live region")
+        frame = body.find("requestAnimationFrame")
+        self.assertGreaterEqual(frame, 0, "toast() no longer defers the text to an animation frame")
+        self.assertLess(clear, frame, "the region has to be cleared before the next frame sets the text")
+
+    def test_the_text_is_set_inside_the_animation_frame(self):
+        body = self.body()
+        frame = body.find("requestAnimationFrame")
+        set_text = body.find("toastEl.textContent = msg")
+        self.assertGreaterEqual(set_text, 0, "toast() no longer sets the message text")
+        self.assertGreater(set_text, frame, "the message has to be set in the frame callback, not straight away")
+
+    def test_a_new_call_replaces_the_pending_frame_and_the_timer(self):
+        body = self.body()
+        self.assertIn("clearTimeout(toastTimer)", body, "the dismiss timer has to be reset per call")
+        self.assertIn("cancelAnimationFrame(toastFrame)", body, "a pending frame from an earlier call has to be cancelled")
+        arm = body.find("toastTimer = window.setTimeout")
+        self.assertGreater(arm, body.find("requestAnimationFrame"),
+                           "the dismiss timer is armed with the message, inside the frame callback")
+
+    def test_the_live_region_is_a_polite_atomic_status(self):
+        tags = re.findall(r"<div[^>]*id=\"toast\"[^>]*>", TEMPLATE_PATH.read_text())
+        self.assertEqual(len(tags), 1, "src/index.template.html needs exactly one #toast region")
+        tag = tags[0]
+        self.assertIn('role="status"', tag)
+        self.assertIn('aria-live="polite"', tag)
+        self.assertIn('aria-atomic="true"', tag, "a partial re-read would drop the start of the message")
 
 
 if __name__ == "__main__":

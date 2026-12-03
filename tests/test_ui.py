@@ -308,7 +308,8 @@ class UI(unittest.TestCase):
         self.assertEqual(pg.input_value("input[name=pay]"), "$85k-100k/yr")
         self.assertEqual(pg.input_value("input[name=posted_on]"), "2026-10-01")
         self.assertIn("Tableau", pg.input_value("textarea[name=description]"))
-        self.assertIn("kept what you typed for title", pg.inner_text("#toast"))
+        # Issue #112: the toast text lands on the next frame, so wait for it rather than reading it blind
+        pg.wait_for_function("document.getElementById('toast').textContent.includes('kept what you typed for title')")
         pg.fill("input[name=source]", "Referral")
         pg.click("form[data-form=add] button[type=submit]")
         pg.wait_for_selector(".hero >> text=via Referral")
@@ -923,6 +924,54 @@ class UI(unittest.TestCase):
             self.assertIn("Move a job here from its Move button", tp.inner_text(f"[data-col='{i}'] .empty"))
         self.assertEqual(self.errors, [])
         ctx.close()
+
+    def toast_text(self, pg, want):
+        """Wait for the toast region to carry exactly want (Issue #112 sets it a frame after the call)."""
+        pg.wait_for_function("(w) => document.getElementById('toast').textContent === w", arg=want)
+
+    def test_repeated_toast_is_announced_again(self):
+        # Issue #112: a role=status live region is announced only when its content changes, so
+        # two identical messages in a row ('Resume saved.' twice) were silent the second time.
+        # toast() clears the region and refills it on the next frame, making every call a change.
+        pg = self.page()
+        pg.click("[data-view=data]")
+        pg.fill("[data-resume-form] textarea", "- Built Python APIs")
+        pg.click("[data-resume-form] button")
+        self.toast_text(pg, "Resume saved.")
+        pg.evaluate("""() => {
+          window.__toastSeen = [];
+          const el = document.getElementById('toast');
+          new MutationObserver(() => window.__toastSeen.push(el.textContent))
+            .observe(el, {childList: true, characterData: true, subtree: true});
+        }""")
+        pg.fill("[data-resume-form] textarea", "- Built Python APIs")
+        pg.click("[data-resume-form] button")
+        pg.wait_for_function("() => (window.__toastSeen || []).includes('Resume saved.')")
+        seen = pg.evaluate("() => window.__toastSeen")
+        self.assertIn("", seen, "the live region was never cleared between two identical messages")
+        self.assertEqual([t for t in seen if t][-1], "Resume saved.")  # and refilled after the clear
+        self.assertLess(seen.index(""), seen.index("Resume saved."), "cleared before the text went back in")
+        self.assertEqual(self.errors, [])
+
+    def test_toast_timer_is_not_shortened_by_an_earlier_message(self):
+        # Issue #112: each call arms its own dismiss timer, and an earlier one must not cut the
+        # newer message short. 'Resume saved.' stays up 2200ms, so a second one 1200ms later
+        # keeps the toast on past the first call's deadline.
+        pg = self.page()
+        pg.click("[data-view=data]")
+        pg.fill("[data-resume-form] textarea", "- Built Python APIs")
+        pg.click("[data-resume-form] button")
+        self.toast_text(pg, "Resume saved.")
+        self.assertTrue(pg.evaluate("document.getElementById('toast').classList.contains('on')"))
+        pg.wait_for_timeout(1200)
+        pg.fill("[data-resume-form] textarea", "- Built Python APIs with tests")
+        pg.click("[data-resume-form] button")
+        self.toast_text(pg, "Resume saved.")
+        pg.wait_for_timeout(1400)  # 2600ms after the first message, 1400ms after the second
+        self.assertTrue(pg.evaluate("document.getElementById('toast').classList.contains('on')"),
+                        "an earlier message's timer cut the newer one short")
+        self.assertEqual(pg.inner_text("#toast"), "Resume saved.")
+        self.assertEqual(self.errors, [])
 
     @unittest.skipUnless(SHOTS, "set JL_SHOTS=dir to save screenshots")
     def test_screenshots(self):
