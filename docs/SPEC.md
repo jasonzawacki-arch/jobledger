@@ -140,7 +140,7 @@ Scope clarification (Jason, 2026-10-22): Play supersedes this wherever Play dist
 
 ## Addendum (2026-12-01) — Haptics standard (RB-1)
 
-Haptics are a portfolio-wide design standard (Jason, 2026-11-24). This section states the vocabulary as the **normative standard for JobLedger**. It is a to-be-bound standard: it binds every future build and audit, and it does **not** claim haptic calls exist in the code today (none do). A call-site binding item is owed once haptic calls land in the code.
+Haptics are a portfolio-wide design standard (Jason, 2026-11-24). This section states the vocabulary as the **normative standard for JobLedger**. It binds every future build and audit. Item #115 bound the standard to the shipped code: the helper and call sites are listed under **Binding** below.
 
 **H-1 — vocabulary.**
 1. Confirm-type feedback on primary confirms.
@@ -165,4 +165,9 @@ Haptics are a portfolio-wide design standard (Jason, 2026-11-24). This section s
 
 **H-5 — accessibility.** Haptics are never the only signal for an outcome; each keeps its visual/ARIA-live equivalent (U-4), and an OS-level haptics-off setting is honored.
 
-The H-2/H-3 lists are the checklist for the later call-site audit.
+**Binding (item #115).** The helper is `haptic(kind)` in `src/util.ts` — it calls `navigator.vibrate` (20 ms for `confirm`, 10 ms for `tick`), silently no-ops when the device has no vibrator, and no-ops under `prefers-reduced-motion: reduce` (H-5: haptics are never the only signal). Call sites wired in `src/app.ts` today:
+- H-2 `haptic('confirm')`: job save (add form and edit form submit), the delete confirmation (`data-delete-yes`), and a follow-up date being set (`data-fu` change with a value).
+- H-3 `haptic('tick')`: every stage move, both the stage track (`data-stage`) and the per-card Move menu (`data-move-to`) — both route through `moveTo()`, so there is one call site.
+- Tab switching, scrolling, search typing, and passive reads are untouched (H-4); `tests/test_phone.py::test_haptics_fire_only_on_confirms_and_steppers` pins it by stubbing `navigator.vibrate`.
+
+The H-2/H-3 lists are the checklist for the later call-site audit; the surfaces not yet bound (Contacted today, close, add interview, add prep item, restore, Billing, "+1 week follow-up") still owe a call site per that audit.

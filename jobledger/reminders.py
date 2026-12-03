@@ -23,14 +23,23 @@ def summary(job: dict) -> str:
     return f"Follow up: {job['title']} at {job['company']}"
 
 
+def _posting_line(url: str) -> Optional[str]:
+    """The "Posting: <url>" line shared by the follow-up and interview calendar details, or None
+    when the url is not an http(s) address. The url field accepts any case of the scheme (see
+    Tracker's _clean), so this check is case-insensitive too — the twin of postingLine in
+    src/engine/local.ts; change the two together."""
+    return f"Posting: {url}" if url.lower().startswith(("http://", "https://")) else None
+
+
 def details(job: dict) -> str:
     lines = [f"Stage: {job['stage_name']}."]
     if job.get("reminder_is_nudge"):
         lines.append("No follow-up date was set; this is when JobLedger's idle nudge fires if nothing happens first.")
     for c in job.get("contacts") or []:
         lines.append("Contact: " + ", ".join(x for x in (c["name"], c["role"], c["email"]) if x) + ".")
-    if job.get("url", "").startswith(("http://", "https://")):
-        lines.append(f"Posting: {job['url']}")
+    line = _posting_line(job.get("url", ""))
+    if line:
+        lines.append(line)
     lines.append("From JobLedger.")
     return "\n".join(lines)
 
@@ -65,8 +74,9 @@ def interview_details(iv: dict, job: dict) -> str:
     lines = []
     if iv.get("place"):
         lines.append(f"Where: {iv['place']}")
-    if str(job.get("url", "")).startswith(("http://", "https://")):
-        lines.append(f"Posting: {job['url']}")
+    line = _posting_line(str(job.get("url", "")))
+    if line:
+        lines.append(line)
     lines.append("From JobLedger.")
     return "\n".join(lines)
 

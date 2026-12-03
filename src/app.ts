@@ -1,14 +1,32 @@
 import { api, ApiError, getAiKey, getToken, setAiKey, setToken } from './api';
-import { FREE_JOB_CAP, isPro } from './pro';
+import { FREE_JOB_CAP, isPro, restoreGateMessage } from './pro';
 import { CLOSED_LABEL, Job, Match, Pulse, Rewrite, SOURCES, STAGES } from './types';
 import { checkForUpdate, snoozeVersion, ReleaseInfo } from './update';
-import { calLink, esc, userTimeZone, isoDay, plural, safeUrl, shortDate, tile, whenLocal } from './util';
+import { calLink, esc, haptic, userTimeZone, isoDay, plural, safeUrl, shortDate, tile, whenLocal } from './util';
 
 /** Which build this is: served by the Python server, the installable phone app, the demo, or the Play build. */
 const BUILD: 'server' | 'phone' | 'demo' | 'play' = ((window as unknown as { __JL_MODE__?: string }).__JL_MODE__ as 'phone' | 'demo' | 'play') || 'server';
 /** Touch-primary input (Req. 9): HTML5 drag-and-drop between columns does not work there. */
 const TOUCH = typeof matchMedia === 'function'
   && (matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0);
+const ADD_DEFAULTS_KEY = 'jobledger.addDefaults';
+function addDefaults(): { stage: number; source: string } {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(ADD_DEFAULTS_KEY) || 'null') as { stage?: unknown; source?: unknown } | null;
+    return {
+      stage: parsed?.stage === 1 ? 1 : 0,
+      source: typeof parsed?.source === 'string' ? parsed.source : '',
+    };
+  } catch { return { stage: 0, source: '' }; }
+}
+function saveAddDefaults(data: Record<string, unknown>): void {
+  try {
+    localStorage.setItem(ADD_DEFAULTS_KEY, JSON.stringify({
+      stage: Number(data.stage) === 1 ? 1 : 0,
+      source: typeof data.source === 'string' ? data.source : '',
+    }));
+  } catch { /* remembering add defaults must never block adding a job */ }
+}
 /** The JobLedger server the phone app is connected to, if any. */
 const REMOTE: string = (window as unknown as { __JL_REMOTE__?: string }).__JL_REMOTE__ || '';
 /** Where the data lives: 'server' (a JobLedger server), 'phone' (saved on this device), 'demo' (sample data, not saved) or 'play' (the Play build's device storage). */
@@ -16,16 +34,23 @@ const MODE: 'server' | 'phone' | 'demo' | 'play' = BUILD === 'phone' && REMOTE ?
 type View = 'board' | 'job' | 'pulse' | 'data';
 interface State {
   view: View; jobs: Job[]; sel: number | null; detail: Job | null; pulse: Pulse | null; match: Match | null; resume: string;
-  showClosed: boolean; form: 'add' | 'edit' | null; confirmDelete: boolean; pendingRestore: any | null;
-  needToken: boolean; error: string; loaded: boolean; moveMenu: number | null;
+  showClosed: boolean; form: 'add' | 'edit' | null; confirmDelete: boolean; pendingRestore: any | null; confirmErase: boolean;
+  needToken: boolean; error: string; importError: string; loaded: boolean; moveMenu: number | null; boardStage: number | null;
   rewrites: Record<string, Rewrite | 'busy'>; draft: boolean;
   query: string; hits: Set<number> | null; whereError: boolean;
 }
 const S: State = {
   view: 'board', jobs: [], sel: null, detail: null, pulse: null, match: null, resume: '', showClosed: false, form: null,
-  confirmDelete: false, pendingRestore: null, needToken: false, error: '', loaded: false, moveMenu: null, rewrites: {}, draft: false,
+  confirmDelete: false, pendingRestore: null, confirmErase: false, needToken: false, error: '', importError: '', loaded: false, moveMenu: null, boardStage: null, rewrites: {}, draft: false,
   query: '', hits: null, whereError: false,
 };
+/* ---------- Issue #76: the board's how-to hint collapses after the first card open or move ---------- */
+// The user learns the board once. After they open or move a card, hide the how-to paragraph
+// on every later visit. The flag lives in localStorage with the same try/catch pattern as the
+// theme so private-mode or a full quota never blocks the UI.
+const HINT_KEY = 'jobledger.hint.seen';
+function hintSeen(): boolean { try { return localStorage.getItem(HINT_KEY) === '1'; } catch { return false; } }
+function markHintSeen(): void { try { localStorage.setItem(HINT_KEY, '1'); } catch { /* ignore */ } }
 /* ---------- Issue #26: in-app update prompt (GitHub Releases feed; see src/update.ts) ---------- */
 // Play-installed builds defer to Play's own updater once installer detection lands with
 // Capacitor (Req. 2); until then the check+banner ship in this shared app shell for all builds.
@@ -61,14 +86,64 @@ const tabsEl = document.getElementById('tabs') as HTMLElement;
 const toastEl = document.getElementById('toast') as HTMLElement;
 const stColor = (i: number) => `var(--st${i})`;
 let toastTimer: number | undefined;
+let toastFrame: number | undefined;
+/* Issue #112: a role=status live region is announced only when its content changes, so the
+   second of two identical messages ('Saved.', 'Saved.') went unspoken, and a message that
+   replaced one still on screen could be swallowed with it. Clear the region now and set the
+   text in the next animation frame, so every call is a fresh change a screen reader reads out.
+   The pending frame is cancelled per call (a burst shows its last message) and the dismiss
+   timer is cleared before the new one is armed, so no earlier call can cut a message short.
+   The region is hidden while it is empty and shown in the same frame that sets its text, so
+   a box with no words in it is never painted. */
 function toast(msg: string): void {
-  toastEl.textContent = msg;
-  toastEl.classList.add('on');
   clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => toastEl.classList.remove("on"), Math.max(2200, msg.length * 45));
+  if (toastFrame !== undefined) window.cancelAnimationFrame(toastFrame);
+  toastEl.classList.remove('on');
+  toastEl.textContent = '';
+  toastFrame = window.requestAnimationFrame(() => {
+    toastFrame = undefined;
+    toastEl.textContent = msg;
+    toastEl.classList.add('on');
+    toastTimer = window.setTimeout(() => toastEl.classList.remove('on'), Math.max(2200, msg.length * 45));
+  });
 }
 const active = () => S.jobs.filter((j) => !j.closed_reason);
 const closed = () => S.jobs.filter((j) => j.closed_reason);
+/** Today in the viewer's own calendar, as "YYYY-MM-DD" — the shape every date input holds. */
+const todayIso = (): string => {
+  const t = new Date();
+  return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
+};
+const plusDaysIso = (days: number): string => {
+  const t = new Date();
+  t.setDate(t.getDate() + days);
+  return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
+};
+/* ---------- Issue #212: the date of the last backup, so the Data tab can nudge ---------- */
+// All data lives on this device; the user's own backup file is the only protection against a
+// lost phone or cleared storage. The date is kept in localStorage with the same try/catch as the
+// theme key, so private mode or a full quota never blocks the UI. In the demo build nothing is
+// stored: its sample data is not real and its backup button cannot download.
+const BACKUP_KEY = 'jobledger.lastBackup';
+const BACKUP_REMINDER_DAYS = 14;
+function lastBackupOn(): string | null {
+  try { return localStorage.getItem(BACKUP_KEY); } catch { return null; }
+}
+/** Whole days since the stored backup date, or null when there is none or it is not a date we wrote. */
+function backupDaysAgo(iso: string | null): number | null {
+  const m = iso ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso) : null;
+  if (!m) return null;
+  const then = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).getTime();
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  return Math.round((today - then) / 86400000);
+}
+function markBackup(): void {
+  try { localStorage.setItem(BACKUP_KEY, todayIso()); } catch { /* ignore */ }
+}
+function forgetBackup(): void {
+  try { localStorage.removeItem(BACKUP_KEY); } catch { /* ignore */ }
+}
 
 async function guard<T>(fn: () => Promise<T>): Promise<T | undefined> {
   try {
@@ -98,17 +173,49 @@ function setDetail(j: Job): void { S.detail = j; S.sel = j.id; }
 /* ---------- views */
 function renderTabs(): void {
   const t: [View, string][] = [['board', 'Board'], ['job', 'Job'], ['pulse', 'Pulse'], ['data', 'Data']];
-  tabsEl.innerHTML = t.map(([v, n]) => `<button class="tab" role="tab" data-view="${v}" aria-selected="${S.view === v}">${n}</button>`).join('');
+  // Issue #144: the Pulse tab carries the engine's own due count (pulse.follow_ups_due), so a
+  // follow-up due today or overdue is visible without opening the tab. No date rule is redone
+  // here; 0 hides the badge and leaves the tab's name as plain "Pulse".
+  const due = S.pulse?.follow_ups_due.length ?? 0;
+  // Roving tabindex: only the active tab is in the Tab order; Left/Right/Home/End move between the others.
+  tabsEl.innerHTML = t.map(([v, n]) => {
+    const counted = v === 'pulse' && due > 0;
+    const label = counted ? ` aria-label="Pulse, ${plural(due, 'follow-up')} due"` : '';
+    const badge = counted ? ` <span class="tabcount" aria-hidden="true">${due}</span>` : '';
+    return `<button class="tab" id="tab-${v}" role="tab" aria-controls="view" data-view="${v}" aria-selected="${S.view === v}" tabindex="${S.view === v ? 0 : -1}"${label}>${n}${badge}</button>`;
+  }).join('');
+  viewEl.setAttribute('aria-labelledby', `tab-${S.view}`);
+}
+/** Issue #140: which stage the phone board shows — the one the reader picked in the strip, else the
+    first stage that holds a card (so the board never opens on an empty column), else Saved. */
+function boardStageNow(): number {
+  if (S.boardStage !== null) return S.boardStage;
+  const i = STAGES.findIndex((_, n) => active().some((j) => j.stage === n));
+  return i === -1 ? 0 : i;
 }
 function renderStrip(): void {
-  // Req. 12 (U-2): at phone widths the strip doubles as the board's column jumper
-  // (data-jump handled in the click/keydown listeners below; .board snap columns in style.css).
-  stripEl.innerHTML = STAGES.map((n, i) => `<div style="--c:${stColor(i)}" data-jump="${i}" role="button" tabindex="0" aria-label="Show the ${n} column"><span>${n}</span><b>${active().filter((j) => j.stage === i).length}</b></div>`).join('');
+  // Req. 12 (U-2) + Issue #140: at phone widths the strip is the board's stage switch, and
+  // aria-pressed marks the stage on screen (data-jump handled in the click/keydown listeners below).
+  const cur = boardStageNow();
+  stripEl.innerHTML = STAGES.map((n, i) => `<div style="--c:${stColor(i)}" data-jump="${i}" role="button" tabindex="0" aria-pressed="${cur === i}" aria-label="Show the ${n} column"><span>${n}</span><b>${active().filter((j) => j.stage === i).length}</b></div>`).join('');
 }
 // Req. 12 (U-2): scroll the board's stage column into view; a no-op when the board
 // is not on screen or all columns already fit (wide layouts).
 function jumpToColumn(i: number): void {
   document.querySelector(`[data-col="${i}"]`)?.scrollIntoView({ block: 'nearest', inline: 'start', behavior: 'smooth' });
+}
+/* Issue #140: at phone widths the board shows one stage at a time and the strip switches it.
+   Selected in place rather than by re-rendering, so keyboard focus stays on the strip entry that
+   was pressed. Above 560px every column shows and the same selection only scrolls it into view. */
+function selectStage(i: number): void {
+  S.boardStage = i;
+  stripEl.querySelectorAll<HTMLElement>('[data-jump]').forEach((n) => {
+    n.setAttribute('aria-pressed', String(Number(n.dataset.jump) === i));
+  });
+  viewEl.querySelectorAll<HTMLElement>('.board [data-col]').forEach((n) => {
+    n.classList.toggle('sel', Number(n.dataset.col) === i);
+  });
+  jumpToColumn(i);
 }
 function card(j: Job, draggable: boolean): string {
   const tag = j.closed_reason ? `<span class="pill">${CLOSED_LABEL[j.closed_reason]}</span>`
@@ -122,37 +229,80 @@ function card(j: Job, draggable: boolean): string {
   const open = S.moveMenu === j.id;
   const menu = open ? `<div class="movemenu" role="menu" aria-label="Move ${esc(j.company)} to stage">${STAGES.map((n, i) =>
     `<button class="menui${i === j.stage ? ' cur' : ''}" role="menuitemradio" aria-checked="${i === j.stage}" data-move-to="${i}" data-open="${j.id}"><i style="--c:${stColor(i)}"></i>${n}</button>`).join('')}</div>` : '';
-  return `<div class="card" draggable="true" data-open="${j.id}">${body}<button class="movebtn" data-move="${j.id}" aria-haspopup="menu" aria-expanded="${open}" title="Move to another stage" aria-label="Move ${esc(j.company)} to another stage">⇄</button>${menu}</div>`;
+  // Issue #46 (A-6): the two most frequent board maintenance taps as in-card buttons. The contact
+  // stamp is hidden unless the job has someone to stamp; the follow-up button always shows for an
+  // open job and sets follow_up_on to today + 7. Both buttons stop the click from opening the job.
+  const first = (j.contacts ?? [])[0];
+  const acts = `<div class="cardacts">`
+    + `<button class="cardact" data-card-fu="${j.id}" title="Set a follow-up for 7 days from today" aria-label="Set a follow-up for ${esc(j.company)} to 7 days from today">Follow up</button>`
+    + (first ? `<button class="cardact" data-card-contacted="${j.id}" data-contact-id="${first.id}" title="Mark ${esc(first.name)} contacted today" aria-label="Mark ${esc(first.name)} at ${esc(j.company)} contacted today">Contacted</button>` : '')
+    + `</div>`;
+  return `<div class="card" draggable="true" data-open="${j.id}">${body}<button class="movebtn" data-move="${j.id}" aria-haspopup="menu" aria-expanded="${open}" title="Move to another stage" aria-label="Move ${esc(j.company)} to another stage">⇄</button>${menu}${acts}</div>`;
 }
 const shown = (j: Job) => S.hits === null || S.hits.has(j.id);
+/** Issue #238: a column leads with the follow-ups due, most overdue first — the day each came due
+    (its follow-up date, or the day its idle nudge fired), earliest first — then the rest in the
+    board's own order. The sort is stable, so cards due the same day keep that order. */
+function boardOrder(list: Job[]): Job[] {
+  const key = (j: Job): string | null => (j.follow_up_due ? j.reminder_on ?? '' : null);
+  return list.map((j, i) => ({ j, i })).sort((a, b) => {
+    const ka = key(a.j), kb = key(b.j);
+    if (ka !== null && kb !== null) { if (ka !== kb) return ka < kb ? -1 : 1; }
+    else if (ka !== null) return -1;
+    else if (kb !== null) return 1;
+    return a.i - b.i;
+  }).map((entry) => entry.j);
+}
 function boardResults(): string {
   const searching = S.hits !== null;
+  const cur = boardStageNow();
   const cols = STAGES.map((n, i) => {
-    const list = active().filter((j) => j.stage === i && shown(j));
-    const none = searching ? 'No matches.' : i === 4 ? 'No offers yet.' : TOUCH ? 'Nothing here yet.' : 'Drop a job here.';
-    return `<section class="col" data-col="${i}" aria-label="${n}"><h3><span class="dot" style="--c:${stColor(i)}"></span>${n}<span class="mono mute">${list.length}</span></h3>${
-      list.map((j) => card(j, true)).join('') || `<div class="empty">${none}</div>`}</section>`;
+    const list = boardOrder(active().filter((j) => j.stage === i && shown(j)));
+    // Issue #73: an empty column always says how a job gets into it. Saved opens the Add job form;
+    // the later stages name the Move button on touch (no drag there) or the drag on a pointer.
+    const empty = searching ? 'No matches.'
+      : i === 0 ? '<button class="btn" data-add>Add job</button>'
+      : TOUCH ? 'Move a job here from its Move button.' : 'Drop a job here.';
+    // Issue #140: .sel marks the stage the phone board shows; above 560px every column shows.
+    return `<section class="col${cur === i ? ' sel' : ''}" data-col="${i}" aria-label="${n}"><h3><span class="dot" style="--c:${stColor(i)}"></span>${n}<span class="mono mute">${list.length}</span></h3>${
+      list.map((j) => card(j, true)).join('') || `<div class="empty">${empty}</div>`}</section>`;
   }).join('');
   const c = closed().filter(shown);
   const open = S.showClosed;
   const closedSec = c.length
     ? `<div class="sect"><button class="btn" data-toggle-closed aria-expanded="${open}">${open ? 'Hide' : 'Show'} closed (${c.length})</button>${open ? `<div class="closed-list">${c.map((j) => card(j, false)).join('')}</div>` : ''}</div>` : '';
   const count = searching
-    ? `<p class="hint search-count" role="status">${S.hits!.size ? `${plural(S.hits!.size, 'job')} match \u201c${esc(S.query.trim())}\u201d${c.length && !S.showClosed ? ', including closed ones' : ''}.` : `Nothing matches \u201c${esc(S.query.trim())}\u201d.`} <button class="linkbtn" data-search-clear>Clear search</button></p>`
+    ? `<p class="hint search-count" role="status">${S.hits!.size ? `${plural(S.hits!.size, 'job')} match \u201c${esc(S.query.trim())}\u201d${c.length ? ', including closed ones' : ''}.` : `Nothing matches \u201c${esc(S.query.trim())}\u201d.`} <button class="linkbtn" data-search-clear>Clear search</button></p>`
     : '';
-  return `${count}<div class="board">${cols}</div>${closedSec}`;
+  // Issue #140: a search stacks every stage at phone widths — a match can be in any column.
+  return `${count}<div class="board${searching ? ' all' : ''}">${cols}</div>${closedSec}`;
+}
+/** Where a job's data is kept, in one line — true for the build the reader is in. */
+function dataWhere(): string {
+  return MODE === 'server' ? 'Saved in your own database. Nothing is sent anywhere.'
+    : MODE === 'demo' ? 'Sample data, kept on this page only.'
+    : 'Saved on this phone. Nothing is sent anywhere.';
+}
+/* Issue #73: first run explained in one place — what the board is for, the same Add job form as
+   the toolbar's button (data-add), and where the data goes. Shown only when the board is empty. */
+function firstRun(): string {
+  return `<div class="empty firstrun" data-first-run><p>Nothing is on your board yet. Add the first job you are going after.</p>`
+    + `<button class="btn pri" data-add>Add your first job</button>`
+    + `<p class="firstrun-where">${dataWhere()}</p></div>`;
 }
 function board(): string {
   const search = S.jobs.length
     ? `<label class="search"><span class="sr">Search jobs</span><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="m20 20-4-4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><input type="search" data-search placeholder="Search company, title, notes, people" value="${esc(S.query)}" autocomplete="off" enterkeyhint="search"></label>` : '';
-  const proHint = BUILD === 'play' && !isPro() ? `<span class="hint mono" style="margin:0 0 0 8px" role="status">Free tier: ${S.jobs.length}/${FREE_JOB_CAP} applications</span>` : '';
-  return `<div class="row toolbar">${search}<button class="btn pri" data-add>Add job</button>${proHint}</div>
-    <p class="hint" style="margin:0 0 10px">${TOUCH ? 'Tap a stage above to jump to its column, tap a card to open it, or use its Move button to change stage.' : 'Drag a card to another column to move it, or tap it to open.'}</p>${S.form === 'add' ? jobForm(null) : ''}
-    ${S.jobs.length === 0 && S.loaded ? '<div class="empty" style="margin-bottom:12px">Nothing tracked yet. Add your first job to get started.</div>' : ''}
+  const proHint = BUILD === 'play' && !isPro() ? `<span class="hint mono pro-hint" role="status">Free tier: ${S.jobs.length}/${FREE_JOB_CAP} applications</span>` : '';
+  // Issue #76: hide the how-to paragraph once the user has opened or moved a card at least once.
+  const howTo = hintSeen() ? '' : `<p class="hint board-hint">${TOUCH ? 'Tap a stage above to switch to it, tap a card to open it, or use its Move button to change stage.' : 'Drag a card to another column to move it, or tap it to open.'}</p>`;
+  return `<div class="row toolbar">${search}<button class="btn pri" data-add>Add job</button>${proHint}</div>${howTo}${S.form === 'add' ? jobForm(null) : ''}
+    ${S.jobs.length === 0 && S.loaded ? firstRun() : ''}
     <div data-results>${boardResults()}</div>`;
 }
 function jobForm(j: Job | null): string {
   const v = (k: keyof Job) => esc(j ? (j[k] as string) ?? '' : '');
+  const defaults = j ? null : addDefaults();
   return `<form class="panel" data-form="${j ? 'edit' : 'add'}" style="margin-bottom:14px"><h3>${j ? 'Edit job' : 'Add a job'}</h3>
     <div class="grid2">
       <label class="f">Company<input name="company" required maxlength="120" value="${v('company')}"></label>
@@ -161,8 +311,8 @@ function jobForm(j: Job | null): string {
       <label class="f">Pay<input name="pay" maxlength="80" value="${v('pay')}"></label>
       <label class="f">Posting link<span class="inline"><input name="url" type="url" maxlength="500" placeholder="https://" value="${v('url')}">${MODE === 'server' ? '<button class="btn" type="button" data-fill-link>Fill from link</button>' : ''}</span></label>
       <label class="f">Posted on<input name="posted_on" type="date" value="${v('posted_on')}"></label>
-      <label class="f">Where you found it<input name="source" maxlength="80" list="sources" placeholder="LinkedIn, referral…" value="${v('source')}"><datalist id="sources">${SOURCES.map((x) => `<option value="${esc(x)}">`).join('')}</datalist></label>
-      ${j ? '' : `<label class="f">Starting stage<select name="stage">${STAGES.slice(0, 2).map((n, i) => `<option value="${i}">${n}</option>`).join('')}</select></label>`}
+      <label class="f">Where you found it<input name="source" maxlength="80" list="sources" placeholder="LinkedIn, referral…" value="${j ? v('source') : esc(defaults?.source ?? '')}"><datalist id="sources">${SOURCES.map((x) => `<option value="${esc(x)}">`).join('')}</datalist></label>
+      ${j ? '' : `<label class="f">Starting stage<select name="stage">${STAGES.slice(0, 2).map((n, i) => `<option value="${i}"${i === defaults?.stage ? ' selected' : ''}>${n}</option>`).join('')}</select></label>`}
     </div>
     <label class="f">Posting text or notes about the role<textarea name="description" maxlength="60000">${v('description')}</textarea></label>
     ${MODE === 'server' ? '' : `<div class="btns" style="margin-top:-6px"><button class="btn" type="button" data-paste-posting>Paste from clipboard</button></div><p class="hint" style="margin:0 0 10px">On the phone app, paste the posting text — matching runs on it.</p>`}
@@ -178,11 +328,14 @@ function contactsPanel(j: Job): string {
       <div class="btns" style="grid-column:1/-1"><button class="btn pri" type="submit">Add person</button></div></form></section>`;
 }
 function interviewsPanel(j: Job): string {
+  const today = todayIso();
   const list = (j.interviews ?? []).map((iv) => {
     const place = iv.place ? (safeUrl(iv.place) ? `<a class="job-link" href="${esc(iv.place)}" target="_blank" rel="noopener noreferrer">Join link</a>` : esc(iv.place)) : '';
     const cal = !iv.past && calLink(iv.calendar_link) ? `<a class="btn" href="${esc(calLink(iv.calendar_link))}" target="_blank" rel="noopener noreferrer">Add to Google Calendar</a>` : '';
+    const nudge = iv.past && !j.closed_reason && (!j.follow_up_on || j.follow_up_on <= today)
+      ? '<button class="btn" data-follow-up-tomorrow>Set follow-up for tomorrow</button>' : '';
     return `<div class="fu${iv.past ? ' past' : ''}"><span><b>${esc(iv.label || 'Interview')}</b><br><small class="mute">${esc(whenLocal(iv.starts_at))} · ${iv.minutes} min${place ? ' · ' + place : ''}${iv.past ? ' · done' : ''}</small></span>
-      <span class="btns">${cal}<button class="btn danger" data-del-interview="${iv.id}" aria-label="Remove ${esc(iv.label || 'interview')}">Remove</button></span></div>`;
+      <span class="btns">${nudge}${cal}<button class="btn danger" data-del-interview="${iv.id}" aria-label="Remove ${esc(iv.label || 'interview')}">Remove</button></span></div>`;
   }).join('');
   return `<section class="panel"><h3>Interviews</h3>${list || '<div class="empty">No interviews scheduled yet.</div>'}
     <form data-interview-form class="grid2"><label class="f">Date and time<input name="starts_at" type="datetime-local" required></label>
@@ -193,7 +346,7 @@ function interviewsPanel(j: Job): string {
     <span class="mute" style="font-size:12.5px">While an interview is coming up, this job is not flagged for a follow-up. The Data tab's calendar file includes interviews, with an alert an hour before.</span></section>`;
 }
 function prepPanel(j: Job): string {
-  const items = (j.prep ?? []).map((p) => `<div class="fu"><label style="display:flex;gap:10px;align-items:center;min-width:0"><input type="checkbox" style="width:auto" data-prep="${p.id}" ${p.done ? 'checked' : ''}><span style="${p.done ? 'text-decoration:line-through;color:var(--mute)' : ''}">${esc(p.text)}</span></label><button class="btn danger" data-del-prep="${p.id}" aria-label="Remove item">Remove</button></div>`).join('');
+  const items = (j.prep ?? []).map((p) => `<div class="fu"><label class="prep-row" style="display:flex;gap:10px;align-items:center;min-width:0"><input type="checkbox" data-prep="${p.id}" ${p.done ? 'checked' : ''}><span style="${p.done ? 'text-decoration:line-through;color:var(--mute)' : ''}">${esc(p.text)}</span></label><button class="btn danger" data-del-prep="${p.id}" aria-label="Remove item">Remove</button></div>`).join('');
   const done = (j.prep ?? []).filter((p) => p.done).length;
   return `<section class="panel"><h3>Interview prep${j.prep?.length ? ` <span class="mono mute">${done}/${j.prep.length}</span>` : ''}</h3>${items || '<div class="empty">No checklist yet.</div>'}
     <form data-prep-form class="btns" style="flex-wrap:nowrap"><label class="f" style="flex:1"><span class="sr">New checklist item</span><input name="text" maxlength="200" placeholder="Add an item" required></label><button class="btn" type="submit">Add</button></form>
@@ -238,6 +391,10 @@ function jobView(): string {
     ? `<div class="confirm" role="alert"><span>Delete this job and its whole history? This cannot be undone.</span><button class="btn danger" data-delete-yes>Delete</button><button class="btn" data-delete-no>Keep it</button></div>`
     : `<button class="btn danger" data-delete>Delete job</button>`;
   const events = (j.events ?? []).map((e) => `<li><span class="mono mute">${shortDate(e.at)}</span><span class="pt"></span><span>${esc(e.text)}${e.kind === 'note' ? ' <span class="mono mute kind">note</span>' : ''}</span></li>`).join('');
+  // Issue #71: one tap advances the job a stage from the job view too (SPEC W1/Req. 9).
+  // Offers have nowhere left to go and closed jobs are off the board, so it is omitted for both.
+  const advance = !j.closed_reason && j.stage < STAGES.length - 1
+    ? `<div class="btns"><button class="btn pri advance" data-advance>Move to ${STAGES[j.stage + 1]}</button></div>` : '';
   return `<button class="back" data-go="board">&larr; Back to board</button>
   ${S.form === 'edit' ? jobForm(j) : ''}
   <section class="hero">
@@ -245,6 +402,7 @@ function jobView(): string {
       <div class="chips">${j.location ? `<span class="chip">${esc(j.location)}</span>` : ''}${j.pay ? `<span class="chip">${esc(j.pay)}</span>` : ''}${j.posted_on ? `<span class="chip">Posted ${esc(isoDay(j.posted_on))}</span>` : ''}${j.source ? `<span class="chip">via ${esc(j.source)}</span>` : ''}${j.follow_up_due ? '<span class="pill warn">Follow-up due</span>' : ''}</div></div>
     ${reopenBar}
     <div class="track" role="group" aria-label="Stage">${STAGES.map((n, i) => `<button class="step ${i < j.stage ? 'done' : ''}" style="--c:${stColor(i)}" data-stage="${i}" aria-pressed="${j.stage === i}"><i></i>${n}</button>`).join('')}</div>
+    ${advance}
     <div class="btns"><button class="btn" data-edit>Edit details</button>${url ? `<a class="btn job-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer">Open posting</a>` : ''}</div>
   </section>
   ${matchPanel()}
@@ -311,8 +469,12 @@ function pulseView(): string {
   const max = Math.max(...p.reached, 1);
   const closedTotal = p.closed.rejected + p.closed.withdrawn + p.closed.ghosted;
   const due = p.follow_ups_due.map((d) => `<div class="fu"><span><b>${esc(d.company)}</b><br><small class="mute">${esc(d.title)} · ${esc(d.stage_name)} · ${d.follow_up_on ? 'follow-up ' + esc(isoDay(d.follow_up_on)) : plural(d.idle_days, 'day') + ' quiet'}</small></span><button class="btn" data-open="${d.id}">Open</button></div>`).join('');
-  const soon = p.upcoming_interviews.map((u) => `<div class="fu"><span><b>${esc(whenLocal(u.starts_at))}</b><br><small class="mute">${esc(u.label || 'Interview')} · ${esc(u.company)} · ${esc(u.title)}</small></span><span class="btns">${calLink(u.calendar_link) ? `<a class="btn" href="${esc(calLink(u.calendar_link))}" target="_blank" rel="noopener noreferrer">Add to calendar</a>` : ''}<button class="btn" data-open="${u.job_id}">Open</button></span></div>`).join('');
+  const soon = p.upcoming_interviews.map((u) => `<div class="fu"><span><b>${esc(whenLocal(u.starts_at))}</b><br><small class="mute">${esc(u.label || 'Interview')} · ${esc(u.company)} · ${esc(u.title)}${u.prep_total ? ` · Prep ${u.prep_done} of ${u.prep_total}` : ''}</small></span><span class="btns">${calLink(u.calendar_link) ? `<a class="btn" href="${esc(calLink(u.calendar_link))}" target="_blank" rel="noopener noreferrer">Add to calendar</a>` : ''}<button class="btn" data-open="${u.job_id}">Open</button></span></div>`).join('');
   const wmax = Math.max(...p.weekly_applied.map((w) => w.applied), 1);
+  const weeklyHistory = p.weekly_applied.slice(-2);
+  const weeklySummary = p.weekly_applied.some((w) => w.applied > 0)
+    ? `<p class="hint" style="margin:0 0 8px">${plural(weeklyHistory[weeklyHistory.length - 1]?.applied ?? 0, 'application')} this week, ${weeklyHistory[weeklyHistory.length - 2]?.applied ?? 0} last week.</p>`
+    : '';
   const weeks = p.weekly_applied.map((w, i) => `<div class="wk" title="Week of ${esc(isoDay(w.week_of))}: ${plural(w.applied, 'application')}"><b>${w.applied || ''}</b><span style="height:calc((100% - 40px) * ${(w.applied / wmax).toFixed(3)})"></span><small>${i === p.weekly_applied.length - 1 ? 'Now' : esc(shortDay(w.week_of))}</small></div>`).join('');
   const src = p.by_source.map((r) => `<tr><td>${esc(r.source)}</td><td class="num">${r.applied}</td><td class="num">${r.heard_back}</td><td class="num">${Math.round((r.heard_back / r.applied) * 100)}%</td></tr>`).join('');
   return `<div class="tiles">
@@ -323,7 +485,7 @@ function pulseView(): string {
   <div class="two">
     <section class="panel"><h3>Coming up</h3>${soon || '<div class="empty">No interviews in the next two weeks.</div>'}</section>
     <section class="panel"><h3>Follow-ups due</h3>${due || '<div class="empty">Nothing is waiting. Nice.</div>'}</section>
-    <section class="panel"><h3>Applications per week</h3><div class="weeks" role="img" aria-label="Applications per week, last 8 weeks: ${p.weekly_applied.map((w) => w.applied).join(', ')}">${weeks}</div></section>
+    <section class="panel"><h3>Applications per week</h3>${weeklySummary}<div class="weeks" role="img" aria-label="Applications per week, last 8 weeks: ${p.weekly_applied.map((w) => w.applied).join(', ')}">${weeks}</div></section>
     <section class="panel"><h3>How far applications get</h3><div class="mono mute">Jobs that ever reached this stage</div>
       ${STAGES.map((n, i) => `<div class="bar"><span>${n}</span><span class="trk"><i style="--c:${stColor(i)};width:${(p.reached[i] / max) * 100}%"></i></span><b>${p.reached[i]}</b></div>`).join('')}
       <p class="hint" style="margin:0">${closedTotal ? `Closed: ${p.closed.rejected} rejected, ${p.closed.ghosted} no response, ${p.closed.withdrawn} withdrawn.` : 'Nothing closed yet.'}</p>
@@ -366,12 +528,26 @@ function syncPanel(): string {
 function dataView(): string {
   const theme = (() => { try { return localStorage.getItem('jobledger.theme') || 'system'; } catch { return 'system'; } })();
   const pr = S.pendingRestore;
+  // Issue #172: a restore of the user's own backup is never blocked. On the Play build, when that
+  // backup already holds more jobs than the free tier allows, the confirm step says so first: every
+  // job in it is kept, and only adding new jobs afterwards needs Pro.
+  const restoreGate = pr ? restoreGateMessage(BUILD, isPro(), pr.jobs.length) : null;
+  // Issue #212: when the user last made a backup, and a calm nudge when it is missing or stale. Any
+  // job on the board is worth protecting; with no jobs there is nothing to nag about. The demo
+  // stores nothing and its sample data cannot be backed up, so it shows neither line.
+  const trackBackup = MODE !== 'demo';
+  const lastBackup = trackBackup ? lastBackupOn() : null;
+  const backupAge = backupDaysAgo(lastBackup);
+  const backupWhen = lastBackup && backupAge !== null ? `<p class="hint backup-when">Last backup: ${esc(isoDay(lastBackup))}</p>` : '';
+  const backupNudge = trackBackup && S.jobs.length > 0 && (backupAge === null || backupAge >= BACKUP_REMINDER_DAYS)
+    ? '<p class="hint backup-remind">Download a backup to keep your job search safe if this phone is lost or its data is cleared.</p>' : '';
   return `<div class="two">${syncPanel()}${BUILD === 'phone' ? wherePanel() : ''}
     <section class="panel"><h3>Your data</h3>
       <p class="hint" style="margin:0">${MODE === 'server' ? (REMOTE ? `Everything lives on your JobLedger server at ${esc(REMOTE)}.` : 'Everything lives in a SQLite file on the machine running the server. Nothing is sent anywhere.')
         : MODE === 'phone' ? 'Everything is saved on this device, in this browser. Nothing is sent anywhere. Download a backup now and then: it is your copy if the phone is lost or the browser data is cleared, and the JobLedger server on a computer can restore it too.'
         : MODE === 'play' ? 'Everything is saved in the app on this device. Nothing is sent anywhere. Download a backup now and then: it is your copy if the phone is lost or the app data is cleared.'
         : 'This is a preview with sample data. Changes stay on this page until you reload, and nothing is saved.'}</p>
+      ${backupWhen}${backupNudge}
       <div class="btns"><button class="btn" data-export-csv>Export CSV</button><button class="btn" data-backup>Download backup (JSON)</button></div>
       <h3>Follow-up reminders</h3>
       <p class="hint" style="margin:0">One calendar file with a 9:00 AM event and alert for every open job's follow-up (your date, or the day its idle nudge fires). Import it into Google Calendar on the web, Outlook or Apple Calendar so reminders reach you while JobLedger is closed. Importing again updates events in calendars that support it.</p>
@@ -379,11 +555,16 @@ function dataView(): string {
       <h3>Import from a spreadsheet</h3>
       <p class="hint" style="margin:0">A CSV with company and title columns. Optional columns: location, pay, url, posted_on, stage, status, follow_up_on. Your own export works too.</p>
       <label class="f"><span class="sr">CSV file</span><input type="file" accept=".csv,text/csv" data-import-file></label>
+      ${S.importError ? `<p class="err" role="alert" data-import-error>${esc(S.importError)}</p>` : ''}
       <h3>Restore from a backup</h3>
       <p class="hint" style="margin:0">Restoring replaces all current jobs and history with the file's contents.</p>
       <label class="f"><span class="sr">Backup file</span><input type="file" accept="application/json,.json" data-restore-file></label>
-      ${pr ? `<div class="confirm" role="alert"><span>Replace everything with this backup (${pr.jobs.length} jobs)?${gsync()?.state.on ? ' <b>Sync is on:</b> the restored file replaces the data on this device only. The next sync reconciles with your Drive copy — newer changes from your other devices win over the restored file, and jobs deleted there stay deleted. Restoring never pushes the backup over newer synced changes.' : ''}</span><button class="btn danger" data-restore-yes>Replace my data</button><button class="btn" data-restore-no>Cancel</button></div>` : ''}
+      ${pr ? `<div class="confirm" role="alert"><span>Replace everything with this backup (${pr.jobs.length} jobs)?${gsync()?.state.on ? ' <b>Sync is on:</b> the restored file replaces the data on this device only. The next sync reconciles with your Drive copy — newer changes from your other devices win over the restored file, and jobs deleted there stay deleted. Restoring never pushes the backup over newer synced changes.' : ''}${restoreGate ? ' ' + esc(restoreGate) : ''}</span><button class="btn danger" data-restore-yes>Replace my data</button><button class="btn" data-restore-no>Cancel</button></div>` : ''}
       ${S.error ? `<p class="err" role="alert">${esc(S.error)}</p>` : ''}
+      ${MODE === 'phone' || MODE === 'play' ? `<h3>Erase everything on this phone</h3>
+      <p class="hint" style="margin:0">Removes every job, its history, people, checklists, interviews, your resume and the last-backup date from this ${MODE === 'play' ? 'app' : 'browser'}. It cannot be undone.</p>
+      ${S.confirmErase ? `<div class="confirm" role="alert"><span>Erase everything on this phone? This removes ${plural(S.jobs.length, 'job')} and everything saved with them.</span><button class="btn" data-backup>Download a backup first</button><button class="btn danger" data-erase-yes>Erase</button><button class="btn" data-erase-no>Cancel</button></div>`
+        : '<div class="btns"><button class="btn danger" data-erase>Erase everything on this phone</button></div>'}` : ''}
     </section>
     <form class="panel" data-resume-form><h3>Your resume</h3>
       <p class="hint" style="margin:0">Paste your resume, one accomplishment per line (bullets are fine). It is stored only in your database and is used for matching on each job.</p>
@@ -408,11 +589,22 @@ function gate(): string {
     ${getToken() ? '<p class="err" role="alert">That token was not accepted.</p>' : ''}
     <div class="btns"><button class="btn pri" type="submit">Continue</button></div></form>`;
 }
+/* render() replaces #view, which drops keyboard and TalkBack focus to <body>. An action that changes
+   the view or closes a form sets focusNext; the next render() runs it once and then clears it, so
+   later re-renders (saves, refreshes, search) never pull focus back. */
+let focusNext: (() => void) | null = null;
+const focusView = (): void => { focusNext = () => viewEl.focus(); };
+const focusSelector = (sel: string): void => { focusNext = () => document.querySelector<HTMLElement>(sel)?.focus(); };
 function render(): void {
   renderTabs();
-  if (S.needToken) { stripEl.innerHTML = ''; viewEl.innerHTML = gate(); return; }
-  renderStrip();
-  viewEl.innerHTML = S.view === 'board' ? board() : S.view === 'job' ? jobView() : S.view === 'pulse' ? pulseView() : dataView();
+  const refocus = focusNext;
+  focusNext = null;
+  if (S.needToken) { stripEl.innerHTML = ''; viewEl.innerHTML = gate(); }
+  else {
+    renderStrip();
+    viewEl.innerHTML = S.view === 'board' ? board() : S.view === 'job' ? jobView() : S.view === 'pulse' ? pulseView() : dataView();
+  }
+  refocus?.();
 }
 
 /* ---------- actions */
@@ -421,14 +613,16 @@ function applyTheme(t: string): void {
   else document.documentElement.removeAttribute('data-theme');
 }
 async function open(id: number): Promise<void> {
+  focusView();
   S.sel = id; S.confirmDelete = false; S.form = null; S.view = 'job'; S.rewrites = {}; S.draft = false; S.moveMenu = null;
   const j = await guard(() => api.job(id));
   if (j) { setDetail(j); S.match = (await guard(() => api.match(id))) ?? null; }
   render();
 }
 async function moveTo(id: number, stage: number): Promise<void> {
+  markHintSeen(); // Issue #76: a move from the board also retires the how-to hint
   const j = await guard(() => api.move(id, stage));
-  if (j) { setDetail(j); toast(`Moved to ${STAGES[stage]}.`); }
+  if (j) { setDetail(j); toast(`Moved to ${STAGES[stage]}.`); haptic('tick'); } // H-3: a stage move is a light tick
   await reload();
 }
 /* Issue #19: render() replaces the board DOM, so a focused Move button or menu
@@ -449,14 +643,20 @@ function formData(f: HTMLFormElement): Record<string, unknown> {
 }
 
 document.addEventListener('click', async (ev) => {
-  const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-view],[data-open],[data-go],[data-add],[data-cancel-form],[data-toggle-closed],[data-stage],[data-close],[data-reopen],[data-edit],[data-delete],[data-delete-yes],[data-delete-no],[data-fu-clear],[data-export-csv],[data-backup],[data-restore-yes],[data-restore-no],[data-signout],[data-contacted],[data-del-contact],[data-del-prep],[data-prep-defaults],[data-draft],[data-draft-close],[data-copy-draft],[data-suggest],[data-copy-suggestion],[data-key-remove],[data-search-clear],[data-ics],[data-ics-all],[data-fill-link],[data-paste-posting],[data-del-interview],[data-use-phone],[data-gs-on],[data-gs-now],[data-gs-off],[data-gs-ch],[data-move],[data-move-to],[data-jump],[data-update-dismiss]');
+  const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-view],[data-open],[data-go],[data-add],[data-cancel-form],[data-toggle-closed],[data-stage],[data-advance],[data-close],[data-reopen],[data-edit],[data-delete],[data-delete-yes],[data-delete-no],[data-fu-clear],[data-follow-up-tomorrow],[data-export-csv],[data-backup],[data-restore-yes],[data-restore-no],[data-erase],[data-erase-yes],[data-erase-no],[data-signout],[data-contacted],[data-del-contact],[data-del-prep],[data-prep-defaults],[data-draft],[data-draft-close],[data-copy-draft],[data-suggest],[data-copy-suggestion],[data-key-remove],[data-search-clear],[data-ics],[data-ics-all],[data-fill-link],[data-paste-posting],[data-del-interview],[data-use-phone],[data-gs-on],[data-gs-now],[data-gs-off],[data-gs-ch],[data-move],[data-move-to],[data-jump],[data-update-dismiss],[data-card-fu],[data-card-contacted]');
   if (!t) return;
   const d = t.dataset;
+  if (d.followUpTomorrow !== undefined && S.sel !== null) {
+    const when = plusDaysIso(1);
+    const j = await guard(() => api.update(S.sel!, { follow_up_on: when }));
+    if (j) { setDetail(j); toast('Follow-up date set.'); haptic('confirm'); }
+    await reload(); return;
+  }
   if (d.updateDismiss !== undefined) { // Issue #26: snooze this version; a newer one re-prompts
     if (pendingUpdate) snoozeVersion(pendingUpdate.version);
     pendingUpdate = null; renderUpdateBanner(); return;
   }
-  if (d.jump !== undefined) { jumpToColumn(Number(d.jump)); return; }
+  if (d.jump !== undefined) { selectStage(Number(d.jump)); return; }
   if (d.move !== undefined) { // Req. 9: toggle the per-card Move menu (board)
     const id = Number(d.move);
     const opening = S.moveMenu !== id;
@@ -473,34 +673,57 @@ document.addEventListener('click', async (ev) => {
     focusMoveButton(id);
     return;
   }
+  if (d.cardFu !== undefined) { // Issue #46 (A-6): board shortcut — follow_up_on = today + 7
+    const id = Number(d.cardFu);
+    const when = plusDaysIso(7);
+    const j = await guard(() => api.update(id, { follow_up_on: when }));
+    if (j) { toast(`Follow-up set for ${isoDay(when)}.`); haptic('tick'); } // H-3: the "+1 week follow-up" is a stepper
+    await reload(); return;
+  }
+  if (d.cardContacted !== undefined) { // Issue #46 (A-6): board shortcut — stamp the first contact
+    const id = Number(d.cardContacted), cid = Number(d.contactId);
+    const j = await guard(() => api.updateContact(id, cid, { last_contacted_on: todayIso() }));
+    if (j) {
+      const c = (j.contacts ?? []).find((x) => x.id === cid);
+      toast(c ? `Marked ${c.name} contacted today.` : 'Marked contacted today.');
+      haptic('confirm'); // H-2: "Contacted today"
+    }
+    await reload(); return;
+  }
   if (d.gsOn !== undefined) { void gsync()?.link(); return; }
   if (d.gsNow !== undefined) { void gsync()?.now(true); return; }
   if (d.gsOff !== undefined) { gsync()?.off(); return; }
   if (d.gsCh) { void gsync()?.choose(d.gsCh); return; }
   if (d.view) {
+    focusView();
     S.view = d.view as View; S.form = null; S.error = ''; S.whereError = false;
     if (S.view === 'job' && !S.detail && S.jobs.length) { await open((active()[0] ?? S.jobs[0]).id); return; }
     if (S.view === 'pulse') await guard(refresh);
-  } else if (d.open) { await open(Number(d.open)); return; }
-  else if (d.go) { S.view = d.go as View; S.form = null; }
-  else if (d.add !== undefined) { S.form = S.form === 'add' ? null : 'add'; S.error = ''; }
-  else if (d.cancelForm !== undefined) { S.form = null; S.error = ''; }
+  } else if (d.open) { markHintSeen(); await open(Number(d.open)); return; }
+  else if (d.go) { focusView(); S.view = d.go as View; S.form = null; }
+  else if (d.add !== undefined) { if (S.form === 'add') focusSelector('[data-add]'); else focusView(); S.form = S.form === 'add' ? null : 'add'; S.error = ''; }
+  else if (d.cancelForm !== undefined) { focusSelector(S.form === 'edit' ? '[data-edit]' : '[data-add]'); S.form = null; S.error = ''; }
   else if (d.toggleClosed !== undefined) S.showClosed = !S.showClosed;
   else if (d.searchClear !== undefined) { S.query = ''; S.hits = null; render(); document.querySelector<HTMLInputElement>('[data-search]')?.focus(); return; }
   else if (d.stage !== undefined && S.sel !== null) { await moveTo(S.sel, Number(d.stage)); return; }
-  else if (d.close && S.sel !== null) { const j = await guard(() => api.close(S.sel!, d.close!)); if (j) { setDetail(j); toast('Moved off your board.'); } await reload(); return; }
+  else if (d.advance !== undefined && S.sel !== null && S.detail) { // Issue #71: one tap advances from the job view
+    if (!S.detail.closed_reason && S.detail.stage < STAGES.length - 1) await moveTo(S.sel, S.detail.stage + 1);
+    return;
+  }
+  else if (d.close && S.sel !== null) { const j = await guard(() => api.close(S.sel!, d.close!)); if (j) { setDetail(j); toast('Moved off your board.'); haptic('confirm'); } await reload(); return; } // H-2: closing a job
   else if (d.reopen !== undefined && S.sel !== null) { const j = await guard(() => api.reopen(S.sel!)); if (j) { setDetail(j); toast('Back on your board.'); } await reload(); return; }
   else if (d.edit !== undefined) { S.form = 'edit'; S.error = ''; }
   else if (d.delete !== undefined) S.confirmDelete = true;
   else if (d.deleteNo !== undefined) S.confirmDelete = false;
   else if (d.deleteYes !== undefined && S.sel !== null) {
     await guard(() => api.remove(S.sel!));
-    S.sel = null; S.detail = null; S.confirmDelete = false; S.view = 'board'; toast('Job deleted.');
+    S.sel = null; S.detail = null; S.confirmDelete = false; S.view = 'board'; toast('Job deleted.'); haptic('confirm'); // H-2: the delete confirm
     await reload(); return;
   } else if (d.fuClear !== undefined && S.sel !== null) { const j = await guard(() => api.update(S.sel!, { follow_up_on: null })); if (j) setDetail(j); await reload(); return; }
   else if (d.contacted && S.sel !== null) {
-    const today = new Date(); const iso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
-    const j = await guard(() => api.updateContact(S.sel!, Number(d.contacted), { last_contacted_on: iso })); if (j) setDetail(j); await reload(); return;
+    const j = await guard(() => api.updateContact(S.sel!, Number(d.contacted), { last_contacted_on: todayIso() }));
+    if (j) { setDetail(j); toast('Marked contacted today.'); haptic('confirm'); } // H-2: "Contacted today"
+    await reload(); return;
   }
   else if (d.delContact && S.sel !== null) { const j = await guard(() => api.delContact(S.sel!, Number(d.delContact))); if (j) setDetail(j); await reload(); return; }
   else if (d.delPrep && S.sel !== null) { const j = await guard(() => api.delPrep(S.sel!, Number(d.delPrep))); if (j) setDetail(j); render(); return; }
@@ -525,7 +748,7 @@ document.addEventListener('click', async (ev) => {
     return;
   }
   else if (d.keyRemove !== undefined) { setAiKey(''); S.rewrites = {}; toast('Key removed.'); }
-  else if (d.exportCsv !== undefined) { await guard(() => api.download('/api/export.csv', 'jobledger.csv')); return; }
+  else if (d.exportCsv !== undefined) { if (await guard(async () => { await api.download('/api/export.csv', 'jobledger.csv'); return true; })) toast('Spreadsheet downloaded.'); return; }
   else if (d.usePhone !== undefined) { (window as unknown as { __JL_CONNECT__?: { useThisPhone: () => void } }).__JL_CONNECT__?.useThisPhone(); location.reload(); return; }
   else if (d.delInterview && S.sel !== null) { const j = await guard(() => api.delInterview(S.sel!, Number(d.delInterview))); if (j) { setDetail(j); toast('Interview removed.'); await reload(); } return; }
   else if (d.fillLink !== undefined) { await fillFromLink(t as HTMLButtonElement); return; }
@@ -537,17 +760,40 @@ document.addEventListener('click', async (ev) => {
     }
     return;
   }
-  else if (d.ics !== undefined && S.sel !== null) { await guard(() => api.download(`/api/jobs/${S.sel}/calendar.ics?tz=${encodeURIComponent(userTimeZone())}`, `jobledger-follow-up-${S.sel}.ics`)); return; }
+  else if (d.ics !== undefined && S.sel !== null) { if (await guard(async () => { await api.download(`/api/jobs/${S.sel}/calendar.ics?tz=${encodeURIComponent(userTimeZone())}`, `jobledger-follow-up-${S.sel}.ics`); return true; })) toast('Calendar file downloaded.'); return; }
   else if (d.icsAll !== undefined) {
     if (!S.jobs.some((j) => !j.closed_reason && j.reminder_on)) { toast('No open jobs have a follow-up yet.'); return; }
     if (await guard(async () => { await api.download(`/api/calendar.ics?tz=${encodeURIComponent(userTimeZone())}`, 'jobledger-follow-ups.ics'); return true; })) toast('Calendar file downloaded.'); return;
   }
-  else if (d.backup !== undefined) { if (await guard(async () => { await api.download('/api/backup', 'jobledger-backup.json'); return true; })) toast('Backup downloaded.'); return; }
+  else if (d.backup !== undefined) {
+    // Issue #212: a successful download records today as the last backup, so the Data tab can show
+    // when it was made and stop nudging until it goes stale. The demo build stores nothing.
+    if (await guard(async () => { await api.download('/api/backup', 'jobledger-backup.json'); return true; })) {
+      if (MODE !== 'demo') { markBackup(); render(); }
+      toast('Backup downloaded.');
+    }
+    return;
+  }
   else if (d.restoreNo !== undefined) S.pendingRestore = null;
+  else if (d.erase !== undefined) { S.confirmErase = true; focusSelector('[data-erase-no]'); } // Cancel is the default focus
+  else if (d.eraseNo !== undefined) S.confirmErase = false;
+  else if (d.eraseYes !== undefined && S.confirmErase) {
+    haptic('confirm'); // H-2: the erase confirm, once, when pressed
+    const r = await guard(() => api.erase());
+    S.confirmErase = false;
+    if (!r) return; // guard() re-rendered with S.error inside the panel
+    forgetBackup(); S.view = 'board'; S.sel = null; S.detail = null; S.pendingRestore = null; S.form = null;
+    toast('Everything on this phone is erased.');
+    await reload(); return;
+  }
   else if (d.restoreYes !== undefined && S.pendingRestore) {
     const r = await guard(() => api.restore(S.pendingRestore));
+    // A failed restore keeps the confirm up (guard() re-rendered with S.error inside the panel),
+    // so the user can fix the file without picking it again. Only a real success clears the state.
+    if (!r) return;
     S.pendingRestore = null; S.sel = null; S.detail = null;
-    if (r) toast(`Restored ${plural(r.jobs, 'job')}.`);
+    toast(`Restored ${plural(r.jobs, 'job')}.`);
+    haptic('confirm'); // H-2: the final confirm of a restore
     await reload(); return;
   } else if (d.signout !== undefined) { setToken(''); S.needToken = true; }
   render();
@@ -571,12 +817,12 @@ document.addEventListener('submit', async (ev) => {
     const fd = new FormData(f);
     const d = { starts_at: String(fd.get('starts_at') || ''), minutes: Number(fd.get('minutes') || 60), label: String(fd.get('label') || ''), place: String(fd.get('place') || '') };
     const j = await guard(() => api.addInterview(S.sel!, d));
-    if (j) { setDetail(j); toast('Interview added.'); } else return;
+    if (j) { setDetail(j); toast('Interview added.'); haptic('confirm'); } else return; // H-2: add interview
     await reload(); return;
   }
   if (f.matches('[data-prep-form]') && S.sel !== null) {
     const j = await guard(() => api.addPrep(S.sel!, String(new FormData(f).get('text') || '')));
-    if (j) setDetail(j);
+    if (j) { setDetail(j); haptic('confirm'); } // H-2: add prep item
     render(); return;
   }
   if (f.matches('[data-where-form]')) {
@@ -611,11 +857,14 @@ document.addEventListener('submit', async (ev) => {
     return;
   }
   if (f.dataset.form === 'add') {
-    const j = await guard(() => api.add(formData(f)));
-    if (j) { S.form = null; toast('Job added.'); await open(j.id); await guard(refresh); render(); } else render();
+    const data = formData(f);
+    const j = await guard(() => api.add(data));
+    if (j) saveAddDefaults(data);
+    // Issue #140: the phone board shows one stage, so it follows the new job into its stage.
+    if (j) { S.form = null; S.boardStage = j.stage; toast('Job added.'); haptic('confirm'); await open(j.id); await guard(refresh); render(); } else render(); // H-2: saving a job
   } else if (f.dataset.form === 'edit' && S.sel !== null) {
     const j = await guard(() => api.update(S.sel!, formData(f)));
-    if (j) { setDetail(j); S.form = null; toast('Saved.'); await reload(); } else render();
+    if (j) { setDetail(j); S.form = null; toast('Saved.'); haptic('confirm'); focusSelector('[data-edit]'); await reload(); } else render(); // H-2: saving a job
   }
 });
 
@@ -623,7 +872,7 @@ document.addEventListener('change', async (ev) => {
   const t = ev.target as HTMLInputElement;
   if (t.matches('[data-fu]') && S.sel !== null) {
     const j = await guard(() => api.update(S.sel!, { follow_up_on: t.value || null }));
-    if (j) { setDetail(j); toast(t.value ? 'Follow-up date set.' : 'Follow-up date cleared.'); }
+    if (j) { setDetail(j); toast(t.value ? 'Follow-up date set.' : 'Follow-up date cleared.'); if (t.value) haptic('confirm'); } // H-2: a follow-up is set
     await reload();
   } else if (t.matches('[data-theme]')) {
     try { localStorage.setItem('jobledger.theme', t.value); } catch { /* ignore */ }
@@ -634,11 +883,29 @@ document.addEventListener('change', async (ev) => {
     render();
   } else if (t.matches('[data-import-file]') && t.files?.[0]) {
     const text = await t.files[0].text();
+    S.importError = '';
     const r = await guard(() => api.importCsv(text));
-    if (r) { toast(`Imported ${plural(r.imported, 'job')}.`); await reload(); } else render();
+    // Issue #139: a rejected import says which row and which column to fix, and that line stays
+    // on screen next to the file picker — the toast alone is gone before a reader with a 40-row
+    // sheet has found the cell it names.
+    if (r) {
+      // Issue #170: a row already in the list is skipped, and the toast says how many were, so a
+      // second import of the same file reads as "nothing new" instead of a fresh import.
+      const skipped = r.skipped ? `, skipped ${r.skipped} already in your list` : '';
+      toast(`Imported ${plural(r.imported, 'job')}${skipped}.`);
+      await reload();
+    } else { S.importError = S.error; S.error = ''; render(); }
   } else if (t.matches('[data-restore-file]') && t.files?.[0]) {
+    // Issue #110: hold the File before clearing the input. Browsers do not fire change on a file
+    // input whose value has not changed, so re-picking the same backup used to do nothing. Clear
+    // it once the file has been read; the confirm step (pendingRestore) then survives a failed
+    // restore below, so the user can press Replace again with the same file still in hand.
+    const file = t.files[0];
+    const text = await file.text(); // read first, so resetting the input cannot break the read
+    t.value = '';
+    focusView();
     try {
-      const data = JSON.parse(await t.files[0].text());
+      const data = JSON.parse(text);
       if (!data || data.app !== 'jobledger' || !Array.isArray(data.jobs)) throw new Error('That file is not a JobLedger backup.');
       S.pendingRestore = data; S.error = '';
     } catch (e) { S.pendingRestore = null; S.error = e instanceof Error && e.message.startsWith('That') ? e.message : 'That file could not be read as a backup.'; }
@@ -698,7 +965,15 @@ document.addEventListener('keydown', (ev) => {
   const t = ev.target as HTMLInputElement;
   if (ev.key === 'Escape' && t.matches('[data-search]') && t.value) { t.value = ''; S.query = ''; clearTimeout(searchTimer); void runSearch(); }
   else if (ev.key === 'Escape' && S.moveMenu !== null) { const id = S.moveMenu; S.moveMenu = null; render(); focusMoveButton(id); }
-  else if ((ev.key === 'Enter' || ev.key === ' ') && t.matches('[data-jump]')) { ev.preventDefault(); jumpToColumn(Number(t.dataset.jump)); }
+  else if ((ev.key === 'Enter' || ev.key === ' ') && t.matches('[data-jump]')) { ev.preventDefault(); selectStage(Number(t.dataset.jump)); }
+  else if (t.matches('[role="tab"]') && ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(ev.key)) {
+    // ARIA tabs with manual activation: arrows move focus, Enter or Space (the button's click) switches the view.
+    ev.preventDefault();
+    const tabs = [...tabsEl.querySelectorAll<HTMLElement>('[role="tab"]')];
+    const i = tabs.indexOf(t);
+    const n = ev.key === 'Home' ? 0 : ev.key === 'End' ? tabs.length - 1 : (i + (ev.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length;
+    tabs[n].focus();
+  }
 });
 
 /* drag and drop between columns */
@@ -728,6 +1003,18 @@ window.addEventListener('jobledger:sync', () => { if (S.view === 'data') render(
 window.addEventListener('jobledger:data', () => { void reload(); });
 window.addEventListener('jobledger:save-failed', () => toast('This browser would not save your change. Check that it has storage space, then download a backup.'));
 
+/* Issue #239: the Add job shortcut in the web app manifest opens ./?add=1. Open the add-job form
+   once on load, then take the parameter out of the address bar with history.replaceState, so a
+   later reload or a bookmark of the address does not reopen it. Other query params are kept. */
+function takeAddShortcut(): boolean {
+  let url: URL;
+  try { url = new URL(location.href); } catch { return false; }
+  if (url.searchParams.get('add') !== '1') return false;
+  url.searchParams.delete('add');
+  history.replaceState(history.state, '', url.pathname + url.search + url.hash);
+  return true;
+}
+
 /* ---------- start */
 // The Play build registers no service worker (Req. 1); Capacitor serves the bundle itself.
 if (MODE !== 'demo' && MODE !== 'play' && 'serviceWorker' in navigator && (location.protocol === 'https:' || ['localhost', '127.0.0.1'].includes(location.hostname))) {
@@ -735,6 +1022,7 @@ if (MODE !== 'demo' && MODE !== 'play' && 'serviceWorker' in navigator && (locat
 }
 (async () => {
   try { applyTheme(localStorage.getItem('jobledger.theme') || 'system'); } catch { /* ignore */ }
+  if (takeAddShortcut()) S.form = 'add';
   render();
   void checkUpdateAtBoot(); // Issue #26: at most daily, fail-silent; never blocks first paint
   await guard(refresh);

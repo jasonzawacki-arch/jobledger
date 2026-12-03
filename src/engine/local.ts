@@ -50,9 +50,75 @@ export const DEFAULT_PREP = [
   'Plan how you will say you are returning to work after a break',
 ];
 const STAGE_MOVE = /^Moved from (\w+) to (\w+)\.$/;
+/** What a refused stage value says. The Python service (Tracker._check_stage) answers with these same words. */
+export const STAGE_ERROR = 'stage must be a number from 0 to 4';
+
+/** Why a stage value is not one of the five stages, or null when it is. The one rule for a stage value,
+ *  so every route rejects the same things with the same message — the twin of Tracker._check_stage:
+ *  a string, a float, a boolean or a number past either end is refused, on /api/jobs/:id/move and on a PATCH alike. */
+export function stageError(stage: unknown): string | null {
+  return typeof stage === 'number' && Number.isInteger(stage) && stage >= 0 && stage <= 4 ? null : STAGE_ERROR;
+}
+
+/** The "Posting: <url>" line shared by the follow-up and interview calendar details, or null when
+ *  the url is not an http(s) address. The url field accepts any case of the scheme (see clean()), so
+ *  this check is case-insensitive too — the twin of _posting_line in jobledger/reminders.py; change
+ *  the two together. */
+export function postingLine(url: string): string | null {
+  return /^https?:\/\//i.test(url) ? `Posting: ${url}` : null;
+}
 
 class Bad extends Error { status = 400; }
 class Missing extends Error { status = 404; constructor(m = 'Not found') { super(m); } }
+
+/** Answers which jobs (open or closed) match every word of the query, in job-id order.
+ *
+ *  The job's notes, contacts and interviews are grouped by job id once per call, so a big history
+ *  costs O(jobs + events + contacts + interviews) per keystroke rather than jobs x events. Each
+ *  haystack is assembled from those groups in the same shape the Python service (Tracker.search)
+ *  concatenates in SQL, right down to the space between a contact's name, role and email and the
+ *  order of the sections inside each job, so the answer is unchanged. */
+export function searchJobs(d: Pick<Data, 'jobs' | 'events' | 'contacts' | 'interviews'>, q: unknown): number[] {
+  if (typeof q !== 'string' || q.length > 200) throw new Bad('Search for up to 200 characters');
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return [];
+  const notes = new Map<number, string[]>(), people = new Map<number, string[]>(), meetings = new Map<number, string[]>();
+  for (const e of d.events) if (e.kind === 'note') {
+    const list = notes.get(e.job_id);
+    if (list) list.push(e.text); else notes.set(e.job_id, [e.text]);
+  }
+  for (const c of d.contacts) {
+    const line = `${c.name} ${c.role} ${c.email}`, list = people.get(c.job_id);
+    if (list) list.push(line); else people.set(c.job_id, [line]);
+  }
+  for (const i of d.interviews) {
+    const line = `${i.label} ${i.place}`, list = meetings.get(i.job_id);
+    if (list) list.push(line); else meetings.set(i.job_id, [line]);
+  }
+  return [...d.jobs].sort((a, b) => a.id - b.id).filter((j) => {
+    const hay = [j.company, j.title, j.location, j.pay, j.description, j.source,
+      ...(notes.get(j.id) ?? []),
+      ...(people.get(j.id) ?? []),
+      ...(meetings.get(j.id) ?? [])].join(' ').toLowerCase();
+    return words.every((w) => hay.includes(w));
+  }).map((j) => j.id);
+}
+
+/** A job's checklist count for the Pulse's upcoming rows: prep_done of prep_total. The twin of the
+ *  prep_done / prep_total subqueries in Tracker.upcoming_interviews; change the two together. */
+export function prepProgress(prep: { job_id: number; done: boolean | number }[], jobId: number): { prep_done: number; prep_total: number } {
+  const mine = prep.filter((p) => p.job_id === jobId);
+  return { prep_done: mine.filter((p) => !!p.done).length, prep_total: mine.length };
+}
+
+/** The pulse's follow-ups due, most overdue first: by the day each came due (its own follow-up date,
+ *  or the day the idle nudge fired), earliest first. Array.prototype.sort is stable, so jobs due the
+ *  same day keep their order. The twin of the sort key in Tracker.pulse (jobledger/service.py); change
+ *  the two together. */
+export function dueSoonestFirst<T extends { follow_up_on: string | null; reminder_on: string | null }>(due: T[]): T[] {
+  const day = (x: T): string => x.follow_up_on ?? x.reminder_on ?? '';
+  return [...due].sort((a, b) => (day(a) < day(b) ? -1 : day(a) > day(b) ? 1 : 0));
+}
 
 // ---------- dates (local wall-clock, like the server with its own time zone)
 const pad = (n: number): string => (n < 10 ? '0' : '') + n;
@@ -93,7 +159,13 @@ function fold(line: string): string {
   out.push(cur);
   return out.join('\r\n ');
 }
-const csvSafe = (v: string): string => (/^[=+\-@]/.test(v) ? "'" + v : v);
+/** A first character a spreadsheet would run as a formula (OWASP's CSV injection list: = + - @ and
+ *  the whitespace controls tab and carriage return); export prefixes one quote to stop it. */
+const CSV_FORMULA = /^[=+\-@\t\r]/;
+const csvSafe = (v: string): string => (CSV_FORMULA.test(v) ? "'" + v : v);
+/** The formula guard undone: only the quote csvSafe added comes off, so a company named 'Tis Hiring
+ *  keeps its apostrophe (Issue #168). The twin of _csv_unsafe in jobledger/service.py. */
+const csvUnsafe = (v: string): string => (v.startsWith("'") && CSV_FORMULA.test(v.slice(1)) ? v.slice(1) : v);
 const csvCell = (v: string | number): string => { const s = String(v); return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
 
 /** RFC 4180 CSV, as Python's csv module reads it. */
@@ -116,6 +188,38 @@ function parseCsv(text: string): string[][] {
   }
   if (started || cell || row.length) { row.push(cell); rows.push(row); }
   return rows;
+}
+
+/** Column names as a reader sees them in their spreadsheet, for import errors that name the cell to fix. */
+const CSV_LABELS: Record<string, string> = {
+  company: 'Company', title: 'Title', location: 'Location', pay: 'Pay', url: 'URL', posted_on: 'Posted on',
+  description: 'Description', source: 'Source', stage: 'Stage', status: 'Status', follow_up_on: 'Follow up on',
+  created_utc: 'Created (UTC)',
+};
+/** A row's field error, worded with its column name: "Company is required", not "company is required". */
+function columnError(field: string, message: string): string {
+  const label = CSV_LABELS[field] ?? field;
+  const rest = message.startsWith(field + ' ') ? message.slice(field.length + 1) : message;
+  return `${label} ${rest}`;
+}
+/** One CSV row, checked and ready to add: the values exactly as addJob takes them. */
+type ImportRow = { vals: Record<Editable, string>; follow: string | null; stage: number; status: string; created: number | null };
+/** Issue #247: the created_utc cell exportCsv writes ("YYYY-MM-DD HH:MM", UTC) as epoch seconds, so an
+ *  imported job keeps its age. Blank is null (the job is new as of now); anything else that is not a real
+ *  date and time in that shape is refused, named by its column like every other cell (Issue #139). */
+function createdUtc(cell: string): number | null {
+  if (!cell) return null;
+  const m = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})$/.exec(cell);
+  const t = m ? Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]) : NaN;
+  if (!m || Number.isNaN(t) || new Date(t).toISOString().slice(0, 16).replace('T', ' ') !== cell) {
+    throw new Bad(columnError('created_utc', 'must be a date and time like 2026-01-31 14:05'));
+  }
+  return t / 1000;
+}
+/** What makes two jobs the same one for an import (Issue #170): company, title and url, trimmed and
+ *  case-insensitive. JSON keeps the three apart whatever characters a company or a title holds. */
+function jobKey(v: { company: string; title: string; url: string }): string {
+  return JSON.stringify([v.company, v.title, v.url].map((s) => s.trim().toLowerCase()));
 }
 
 export class Engine {
@@ -165,6 +269,11 @@ export class Engine {
     if (typeof v !== 'string' || !isDate(v)) throw new Bad('follow_up_on must be a date like 2026-10-24');
     return v;
   }
+  private static stage(stage: unknown): number {
+    const why = stageError(stage);
+    if (why !== null) throw new Bad(why);
+    return stage as number; // stageError clears only a whole number from 0 to 4
+  }
 
   // ---------- views (same fields as Tracker._view and get_job)
   private nextInterview(jobId: number): string | null {
@@ -201,14 +310,14 @@ export class Engine {
     const lines = [`Stage: ${j.stage_name}.`];
     if (j.reminder_is_nudge) lines.push("No follow-up date was set; this is when JobLedger's idle nudge fires if nothing happens first.");
     for (const c of contacts) lines.push('Contact: ' + [c.name, c.role, c.email].filter(Boolean).join(', ') + '.');
-    if (/^https?:\/\//.test(j.url)) lines.push(`Posting: ${j.url}`);
+    const line = postingLine(j.url); if (line) lines.push(line);
     lines.push('From JobLedger.');
     return lines.join('\n');
   }
   private interviewDetails(i: InterviewRow, url: string): string {
     const lines: string[] = [];
     if (i.place) lines.push(`Where: ${i.place}`);
-    if (/^https?:\/\//.test(url)) lines.push(`Posting: ${url}`);
+    const line = postingLine(url); if (line) lines.push(line);
     lines.push('From JobLedger.');
     return lines.join('\n');
   }
@@ -260,26 +369,30 @@ export class Engine {
     return this.getJob(id);
   }
   move(id: number, stage: unknown) {
-    if (typeof stage !== 'number' || !Number.isInteger(stage) || stage < 0 || stage > 4) throw new Bad('stage must be a number from 0 to 4');
+    const s = Engine.stage(stage);
     const r = this.row(id);
-    if (r.stage === stage && r.closed_reason === null) return this.getJob(id);
+    if (r.stage === s && r.closed_reason === null) return this.getJob(id);
     const wasClosed = r.closed_reason !== null, from = r.stage;
-    r.stage = stage; r.max_stage = Math.max(r.max_stage, stage); r.closed_reason = null; r.stage_changed_at = r.updated_at = this.now();
-    this.event(id, wasClosed ? 'reopened' : 'stage', wasClosed ? `Reopened at ${STAGES[stage]}.` : `Moved from ${STAGES[from]} to ${STAGES[stage]}.`);
+    r.stage = s; r.max_stage = Math.max(r.max_stage, s); r.closed_reason = null; r.stage_changed_at = r.updated_at = this.now();
+    this.event(id, wasClosed ? 'reopened' : 'stage', wasClosed ? `Reopened at ${STAGES[s]}.` : `Moved from ${STAGES[from]} to ${STAGES[s]}.`);
     return this.getJob(id);
   }
   updateJob(id: number, p: unknown) {
     if (!p || typeof p !== 'object') throw new Bad('Expected an object');
     const o = p as Record<string, unknown>, r = this.row(id);
+    // Every value is checked before the row is touched, so a PATCH with a good company and a bad
+    // stage is refused whole: the job is left exactly as it was, never half-updated. The Python
+    // service (Tracker.update_job) works the same way.
     const next: Partial<Record<Editable, string>> = {};
     let changed = false;
     for (const f of EDITABLE) if (f in o) { next[f] = this.clean(f, o[f]); changed = true; }
     let fu: string | null = null;
     if ('follow_up_on' in o) { fu = this.follow(o.follow_up_on); changed = true; }
+    const stage = 'stage' in o ? Engine.stage(o.stage) : null;
     Object.assign(r, next);
     if ('follow_up_on' in o) r.follow_up_on = fu;
     if (changed) { this.touch(r); if ('follow_up_on' in o) this.event(id, 'follow_up', fu ? `Follow-up set for ${fu}.` : 'Follow-up date cleared.'); }
-    if ('stage' in o) this.move(id, o.stage);
+    if (stage !== null) this.move(id, stage);
     return this.getJob(id);
   }
   close(id: number, reason: unknown) {
@@ -368,30 +481,21 @@ export class Engine {
       const s = parseLocal(i.starts_at);
       if (s > until || new Date(s.getTime() + i.minutes * 60000) < t) continue;
       out.push({ id: i.id, job_id: j.id, starts_at: i.starts_at, minutes: i.minutes, label: i.label, place: i.place, company: j.company, title: j.title,
-        url: j.url, stage: j.stage, calendar_link: this.interviewLink(i, j) });
+        url: j.url, stage: j.stage, calendar_link: this.interviewLink(i, j), ...prepProgress(this.d.prep, j.id) });
     }
     return out.sort((a, b) => (a.starts_at < b.starts_at ? -1 : a.starts_at > b.starts_at ? 1 : a.id - b.id));
   }
 
   // ---------- search and summaries
   search(q: unknown): number[] {
-    if (typeof q !== 'string' || q.length > 200) throw new Bad('Search for up to 200 characters');
-    const words = q.toLowerCase().split(/\s+/).filter(Boolean);
-    if (!words.length) return [];
-    return [...this.d.jobs].sort((a, b) => a.id - b.id).filter((j) => {
-      const hay = [j.company, j.title, j.location, j.pay, j.description, j.source,
-        ...this.d.events.filter((e) => e.job_id === j.id && e.kind === 'note').map((e) => e.text),
-        ...this.d.contacts.filter((c) => c.job_id === j.id).map((c) => `${c.name} ${c.role} ${c.email}`),
-        ...this.d.interviews.filter((i) => i.job_id === j.id).map((i) => `${i.label} ${i.place}`)].join(' ').toLowerCase();
-      return words.every((w) => hay.includes(w));
-    }).map((j) => j.id);
+    return searchJobs(this.d, q);
   }
   pulse() {
     const jobs = this.listJobs(true), active = jobs.filter((j) => j.closed_reason === null);
     const reached = [0, 1, 2, 3, 4].map((i) => jobs.filter((j) => j.max_stage >= i).length);
     const closed: Record<string, number> = { rejected: 0, withdrawn: 0, ghosted: 0 };
     for (const j of jobs) if (j.closed_reason) closed[j.closed_reason]++;
-    const due = active.filter((j) => j.follow_up_due);
+    const due = dueSoonestFirst(active.filter((j) => j.follow_up_due));
     // when each job was applied to and first heard back (same rules as Tracker._response_stats)
     const applied = new Map<number, number>(), heard = new Map<number, number>();
     for (const e of [...this.d.events].sort((a, b) => a.at - b.at || a.id - b.id)) {
@@ -476,15 +580,18 @@ export class Engine {
     return L.map(fold).join('\r\n') + '\r\n';
   }
   exportCsv(): string {
-    const rows = [['company', 'title', 'location', 'pay', 'url', 'posted_on', 'source', 'stage', 'furthest_stage', 'status', 'follow_up_on', 'days_in_stage', 'created_utc']];
+    // Issue #169: the posting text travels with the export. Without it a spreadsheet round trip (or a new
+    // phone) dropped every description, and the resume match that runs on it went blank. importCsv reads
+    // the column back, and a file exported before this column existed still imports (the cell is blank).
+    const rows = [['company', 'title', 'location', 'pay', 'url', 'posted_on', 'source', 'description', 'stage', 'furthest_stage', 'status', 'follow_up_on', 'days_in_stage', 'created_utc']];
     for (const j of this.listJobs(true)) {
-      rows.push([csvSafe(j.company), csvSafe(j.title), csvSafe(j.location), csvSafe(j.pay), csvSafe(j.url), j.posted_on, csvSafe(j.source), j.stage_name,
+      rows.push([csvSafe(j.company), csvSafe(j.title), csvSafe(j.location), csvSafe(j.pay), csvSafe(j.url), j.posted_on, csvSafe(j.source), csvSafe(j.description), j.stage_name,
         STAGES[j.max_stage], j.closed_reason || 'active', j.follow_up_on || '', String(j.days_in_stage),
         new Date(j.created_at * 1000).toISOString().slice(0, 16).replace('T', ' ')]);
     }
     return rows.map((r) => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
   }
-  importCsv(text: unknown): { imported: number } {
+  importCsv(text: unknown): { imported: number; skipped: number } {
     if (typeof text !== 'string' || !text.trim()) throw new Bad('The file is empty');
     if (new TextEncoder().encode(text).length > IMPORT_MAX_BYTES) throw new Bad('The file is too large');
     const table = parseCsv(text.replace(/^\ufeff/, ''));
@@ -492,55 +599,98 @@ export class Engine {
     if (!header || !header.some((h) => h)) throw new Bad('The file has no header row');
     const norm = header.map((h) => h.trim().toLowerCase().replace(/ /g, '_'));
     if (!norm.includes('company') || !norm.includes('title')) throw new Bad('The first row must include company and title columns');
-    const rows: { vals: Record<Editable, string>; follow: string | null; stage: number; status: string }[] = [];
+    const rows: ImportRow[] = [];
     let n = 1;
     for (const raw of table) {
       n++;
       if (n - 1 > IMPORT_MAX_ROWS) throw new Bad(`Too many rows (limit ${IMPORT_MAX_ROWS})`);
       const r: Record<string, string> = {};
-      norm.forEach((k, i) => { if (header[i]) r[k] = (raw[i] ?? '').trim().replace(/^'/, ''); });
+      norm.forEach((k, i) => { if (header[i]) r[k] = csvUnsafe((raw[i] ?? '').trim()); });
       if (!Object.values(r).some((v) => v)) continue;
       try {
+        // Issue #139: a rejected import names the 1-based row and the column to fix, so a reader
+        // with a 40-row export can find the one cell at fault instead of guessing.
         const vals = {} as Record<Editable, string>;
-        for (const f of EDITABLE) vals[f] = this.clean(f, r[f] ?? '');
-        const follow = this.follow(r.follow_up_on || null);
+        for (const f of EDITABLE) {
+          try { vals[f] = this.clean(f, r[f] ?? ''); }
+          catch (e) { if (e instanceof Bad) throw new Bad(columnError(f, e.message)); throw e; }
+        }
+        let follow: string | null = null;
+        try { follow = this.follow(r.follow_up_on || null); }
+        catch (e) { if (e instanceof Bad) throw new Bad(columnError('follow_up_on', e.message)); throw e; }
+        // A blank stage cell means Saved (an export of a Saved job writes one); anything else the
+        // app does not recognise is named, never silently filed as Saved.
         const label = (r.stage || '').trim().toLowerCase(), si = STAGES.map((s) => s.toLowerCase()).indexOf(label);
+        if (label && si < 0) throw new Bad(`Stage is not one of ${STAGES.join(', ')}`);
         const status = (r.status || 'active').trim().toLowerCase();
-        if (status !== 'active' && !CLOSED.includes(status)) throw new Bad('status must be active, rejected, withdrawn or ghosted');
-        rows.push({ vals, follow, stage: si < 0 ? 0 : si, status });
+        if (status !== 'active' && !CLOSED.includes(status)) throw new Bad('Status must be active, rejected, withdrawn or ghosted');
+        rows.push({ vals, follow, stage: si < 0 ? 0 : si, status, created: createdUtc(r.created_utc || '') });
       } catch (e) {
         if (e instanceof Bad) throw new Bad(`Row ${n}: ${e.message}`);
         throw e;
       }
     }
     if (!rows.length) throw new Bad('No jobs found in the file');
+    // Issue #170: importing the same file twice (an easy mistake after a failed-looking import)
+    // used to double every job, and on the Play build the doubled rows used up the free tier.
+    // A row whose company, title and url match a job already in the list — compared trimmed and
+    // case-insensitive — is skipped and counted in the reply instead of being added again. A row
+    // that repeats an earlier row of the same file is skipped too: by then the first one is in.
+    const seen = new Set(this.d.jobs.map((j) => jobKey(j)));
+    const fresh: ImportRow[] = [];
+    let skipped = 0;
+    for (const row of rows) {
+      const key = jobKey(row.vals);
+      if (seen.has(key)) { skipped++; continue; }
+      seen.add(key);
+      fresh.push(row);
+    }
+    // Nothing new: never refused and never touched, even when the list already holds more jobs
+    // than the free tier allows (a restored backup, Issue #172).
+    if (!fresh.length) return { imported: 0, skipped };
     // Issue #24: capacity preflight BEFORE any mutation. Without it, addJob's free-tier gate
     // threw part-way through the loop below on the Play build, leaving the rows added so far
     // in memory — a later successful save then persisted a partial import the user was told
-    // had failed. The import is atomic: it fits whole, or nothing is imported.
+    // had failed. The import is atomic: it fits whole, or nothing is imported. Issue #170: it
+    // counts only the rows that will be added, so re-importing a file is never refused for it.
     const mode = typeof window !== 'undefined' ? ((window as unknown as { __JL_MODE__?: string }).__JL_MODE__ || '') : '';
-    const deniedImport = importGateMessage(mode, isPro(), this.d.jobs.length, rows.length);
+    const deniedImport = importGateMessage(mode, isPro(), this.d.jobs.length, fresh.length);
     if (deniedImport) throw new Bad(deniedImport);
     // Belt and braces: snapshot the dataset and roll back on ANY failure in the mutation
     // loop, so no error path can ever leave a partial import behind.
     const before = JSON.parse(JSON.stringify(this.d)) as Data;
     try {
-      for (const { vals, follow, stage, status } of rows) {
+      for (const { vals, follow, stage, status, created } of fresh) {
+        const firstEvent = this.d.events.length;
         const j = this.addJob({ ...vals, stage: Math.min(stage, 1), follow_up_on: follow });
         if (stage > 1) this.move(j.id, stage);
         if (status !== 'active') this.close(j.id, status);
+        // Issue #247: a job exported with its created time keeps it, so idle days, the stale nudge and
+        // the weekly applications chart carry on from the file instead of restarting at the import.
+        // The file holds no later dates, so every event the import just wrote for the job takes the
+        // same time. A time after now (another device's clock running ahead) is held to now.
+        if (created !== null) {
+          const t = Math.min(created, this.now()), r = this.row(j.id);
+          r.created_at = r.stage_changed_at = t;
+          for (const e of this.d.events.slice(firstEvent)) if (e.job_id === j.id) e.at = t;
+        }
       }
     } catch (e) {
       this.d = before;
       throw e;
     }
-    return { imported: rows.length };
+    return { imported: fresh.length, skipped };
   }
+  /** Empties every record, for Erase everything on this phone. The save that follows writes the empty set. */
+  erase(): void { this.d = emptyData(); }
   backup(): Data {
     return JSON.parse(JSON.stringify({ ...this.d, app: 'jobledger', version: 1, exported_at: this.now(),
       prep: this.d.prep.map((p) => ({ ...p, done: p.done ? 1 : 0 })) }));
   }
-  /** Replaces everything with a backup (from the phone or the server). Validated first; all or nothing. */
+  /** Replaces everything with a backup (from the phone or the server). Validated first; all or nothing.
+   *  Issue #172: a restore is never blocked by the free-tier cap — the user's own data is kept even when
+   *  the backup holds more than FREE_JOB_CAP jobs. On the Play build the confirm step says so before
+   *  replacing anything (restoreGateMessage in ../pro); only adding new jobs is then refused. */
   restore(data: unknown): { jobs: number; events: number } {
     const o = data as Partial<Data> | null;
     if (!o || typeof o !== 'object' || o.app !== 'jobledger' || o.version !== 1) throw new Bad('That file is not a JobLedger backup');
@@ -571,26 +721,33 @@ export class Engine {
       row.follow_up_on = this.follow(j.follow_up_on);
       outJobs.push(row as unknown as JobRow);
     }
+    // Issue #43: with sync on, child records get the same large, unique ids that nextId() hands
+    // out, so a remote item left at a small id from before unique ids switched on cannot replace
+    // an unrelated restored record on the next sync. Jobs keep their ids so remote edits and
+    // deletions still reconcile against them. One base per restore keeps the ids distinct.
+    const syncOn = this.uniqueIds();
+    const freshBase = syncOn ? Date.now() * 100 + Math.floor(Math.random() * 100) : 0;
+    const childId = (i: number): number => (syncOn ? freshBase + i : i + 1);
     const kinds = ['created', 'stage', 'note', 'closed', 'reopened', 'follow_up', 'interview'];
     const outEvents: EventRow[] = (events as unknown as Record<string, unknown>[]).map((e, i) => {
       if (!e || typeof e !== 'object' || !ids.has(e.job_id as number) || !kinds.includes(e.kind as string) || typeof e.text !== 'string' || typeof e.at !== 'number') throw new Bad('An event in the backup is invalid');
-      return { id: i + 1, job_id: e.job_id as number, at: e.at, kind: e.kind as string, text: (e.text as string).slice(0, 2000) };
+      return { id: childId(i), job_id: e.job_id as number, at: e.at, kind: e.kind as string, text: (e.text as string).slice(0, 2000) };
     });
     const outContacts: ContactRow[] = (contacts as unknown as Record<string, unknown>[]).map((c, i) => {
       if (!c || typeof c !== 'object' || !ids.has(c.job_id as number)) throw new Bad('A contact in the backup is invalid');
       const f = this.contactFields({ name: c.name ?? '', role: c.role ?? '', email: c.email ?? '', last_contacted_on: c.last_contacted_on ?? '' }, false);
-      return { id: i + 1, job_id: c.job_id as number, name: f.name!, role: f.role ?? '', email: f.email ?? '', last_contacted_on: f.last_contacted_on ?? '' };
+      return { id: childId(i), job_id: c.job_id as number, name: f.name!, role: f.role ?? '', email: f.email ?? '', last_contacted_on: f.last_contacted_on ?? '' };
     });
     const outInterviews: InterviewRow[] = (interviews as unknown as Record<string, unknown>[]).map((v, i) => {
       if (!v || typeof v !== 'object' || !ids.has(v.job_id as number)) throw new Bad('An interview in the backup is invalid');
       const pick: Record<string, unknown> = {};
       for (const k of ['starts_at', 'minutes', 'label', 'place']) if (k in v) pick[k] = v[k];
       const f = this.interviewFields(pick, false);
-      return { id: i + 1, job_id: v.job_id as number, starts_at: f.starts_at!, minutes: f.minutes ?? 60, label: f.label ?? '', place: f.place ?? '' };
+      return { id: childId(i), job_id: v.job_id as number, starts_at: f.starts_at!, minutes: f.minutes ?? 60, label: f.label ?? '', place: f.place ?? '' };
     });
     const outPrep: PrepRow[] = (prep as unknown as Record<string, unknown>[]).map((p, i) => {
       if (!p || typeof p !== 'object' || !ids.has(p.job_id as number) || typeof p.text !== 'string' || ![0, 1, true, false].includes(p.done as number | boolean)) throw new Bad('A checklist item in the backup is invalid');
-      return { id: i + 1, job_id: p.job_id as number, text: (p.text as string).slice(0, 200), done: !!p.done, position: typeof p.position === 'number' ? p.position : i };
+      return { id: childId(i), job_id: p.job_id as number, text: (p.text as string).slice(0, 200), done: !!p.done, position: typeof p.position === 'number' ? p.position : i };
     });
     this.d = { app: 'jobledger', version: 1, jobs: outJobs, events: outEvents, contacts: outContacts, prep: outPrep, interviews: outInterviews, resume: resume.trim() };
     return { jobs: outJobs.length, events: outEvents.length };
@@ -615,7 +772,7 @@ export class Engine {
       return { status: 502, json: { error: 'Could not reach Anthropic. Check your connection.' } };
     }
     if (res.status === 401 || res.status === 403) return { status: 502, json: { error: 'Anthropic did not accept that API key.' } };
-    if (res.status === 429) return { status: 502, json: { error: 'Anthropic says you are over your rate limit. Try again in a minute.' } };
+    if (res.status === 429) return { status: 502, json: { error: 'Anthropic is over a rate limit. Try again in a minute.' } };
     if (!res.ok) return { status: 502, json: { error: `Anthropic returned an error (${res.status}).` } };
     let suggestion = '';
     try {
@@ -663,6 +820,7 @@ export class Engine {
     if (path === '/api/posting') throw new Bad('Fill from link needs the JobLedger server on your computer, because a phone app cannot read other websites. Paste the posting text instead.');
     if (path === '/api/import') { if (this.demo) sandbox('Importing a file'); const t = (body as { csv?: unknown } | null)?.csv; return this.changed(this.importCsv(t), 201); }
     if (path === '/api/restore') { if (this.demo) sandbox('Restoring a backup'); const c = this.restore(body); this.restoredSync = true; return this.changed(c); }
+    if (path === '/api/erase') { if (this.demo) sandbox('Erasing the data'); this.erase(); return this.changed({ jobs: 0, events: 0 }); }
     if (path === '/api/export.csv') { if (this.demo) sandbox('Downloading files'); return { status: 200, text: this.exportCsv(), type: 'text/csv', filename: 'jobledger.csv' }; }
     if (path === '/api/backup') { if (this.demo) sandbox('Downloading files'); return { status: 200, text: JSON.stringify(this.backup()), type: 'application/json', filename: 'jobledger-backup.json' }; }
     if (path === '/api/calendar.ics') { if (this.demo) sandbox('Downloading files'); return { status: 200, text: this.calendar(null), type: 'text/calendar', filename: 'jobledger-follow-ups.ics' }; }

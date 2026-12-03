@@ -1,10 +1,12 @@
 """Browser tests for the phone app (dist/app, served as plain static files with no JobLedger server) and the
 demo preview. Skipped when Playwright or the built files are missing."""
-import functools, http.server, json, os, tempfile, threading, unittest
+import functools, http.server, json, os, shutil, sys, tempfile, threading, time, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
 APP = ROOT / "dist" / "app"
+SW = ROOT / "src" / "pwa" / "sw-phone.js"
 try:
     from playwright.sync_api import sync_playwright
 except ImportError:  # pragma: no cover
@@ -26,6 +28,88 @@ class Static:
 
     def stop(self):
         self.httpd.shutdown(); self.httpd.server_close()
+
+
+class ServiceWorkerSource(unittest.TestCase):
+    """Source checks on the phone service worker that need no browser (Issue #117)."""
+
+    def test_offline_asset_miss_fails_cleanly(self):
+        # An asset that is not in the install list, requested offline, used to reject fetch() out of
+        # respondWith -> an unhandled error and a broken resource. It now surfaces as Response.error().
+        src = SW.read_text()
+        self.assertIn(".catch(() => Response.error())", src)
+        self.assertIn("e.respondWith(caches.match(e.request).then((r) => r || fetch(e.request)).catch(() => Response.error()))", src)
+
+    def test_asset_handling_never_fills_the_cache(self):
+        # Only the install list is cached; a successful live fetch is passed through, never stored.
+        src = SW.read_text()
+        assets = src.split("e.respondWith(caches.match(e.request)", 1)[1]
+        self.assertNotIn("caches.open", assets)
+        self.assertNotIn("c.put", assets)
+
+    def test_install_list_is_unchanged(self):
+        src = SW.read_text()
+        self.assertIn("const FILES = ['./', './index.html', './manifest.webmanifest', './icon-192.png', "
+                      "'./icon-512.png', './icon-maskable-512.png'];",
+                      src)
+
+
+INSTALL_CHECK = r"""
+// Runs the built dist/app/sw.js against a fake cache and network: icon-512 is a 404, everything else is served.
+const vm = require('node:vm');
+const fs = require('node:fs');
+const base = 'http://phone.test/app/';
+const served = new Map([[base + 'index.html', '<html>app</html>'], [base, '<html>app</html>'],
+  [base + 'manifest.webmanifest', '{}'], [base + 'icon-192.png', 'a'], [base + 'icon-maskable-512.png', 'b']]);
+const stores = new Map();
+let offline = false;
+const net = async (url) => { if (offline) throw new TypeError('offline'); return served.has(url) ? new Response(served.get(url)) : new Response('', { status: 404 }); };
+const caches = {
+  open: async (name) => { if (!stores.has(name)) stores.set(name, new Map()); const m = stores.get(name);
+    const add = async (u) => { const url = new URL(u, base).href; const r = await net(url); if (!r.ok) throw new TypeError('bad ' + r.status); m.set(url, r); };
+    return { add, addAll: (list) => Promise.all(list.map(add)), // like Cache.addAll: rejects if any entry fails
+      put: async (u, r) => { m.set(new URL(u, base).href, r); } }; },
+  match: async (req) => { const key = typeof req === 'string' ? new URL(req, base).href : req.url; for (const m of stores.values()) if (m.has(key)) return m.get(key).clone(); },
+  keys: async () => [...stores.keys()],
+  delete: async (name) => stores.delete(name),
+};
+const handlers = {};
+const self = { addEventListener: (t, f) => { handlers[t] = f; }, skipWaiting: async () => { self.skipped = true; },
+  clients: { claim: async () => {} }, registration: { scope: base } };
+const ctx = { self, caches, fetch: (r) => net(typeof r === 'string' ? r : r.url), Response, URL, location: new URL(base + 'sw.js'), console };
+vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), ctx);
+const run = (type, ev) => { const waits = []; handlers[type]({ ...ev, waitUntil: (p) => waits.push(p), respondWith: (p) => { ev.responded = p; } }); return Promise.all(waits); };
+const out = {};
+stores.set('jobledger-app-old', new Map([[base + 'index.html', new Response('old')]]));
+(async () => {
+  await run('install', {});
+  out.skipped = !!self.skipped;
+  out.cacheNames = [...stores.keys()].filter((k) => k !== 'jobledger-app-old');
+  await run('activate', {});
+  out.oldCacheKept = stores.has('jobledger-app-old');
+  const ev = { request: { url: base, method: 'GET', mode: 'navigate' }, respondWith: (p) => { ev.responded = p; } };
+  offline = true;
+  handlers.fetch(ev);
+  out.offlineNavigation = await ev.responded.then((r) => r.text());
+  console.log(JSON.stringify(out));
+})().catch((err) => { console.error(err); process.exit(1); });
+"""
+
+
+class ServiceWorkerInstall(unittest.TestCase):
+    """Runs the built phone worker in node: install with one icon missing, then offline navigation (Issue #216)."""
+
+    @unittest.skipUnless((APP / "sw.js").exists() and shutil.which("node"), "needs `node` and `npm run build`")
+    def test_install_tolerates_a_missing_icon(self):
+        import subprocess
+        proc = subprocess.run(["node", "-e", INSTALL_CHECK, str(APP / "sw.js")], capture_output=True, text=True, timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        out = json.loads(proc.stdout)
+        self.assertTrue(out["skipped"])  # install finished, so the new worker takes over
+        self.assertEqual(len(out["cacheNames"]), 1)
+        self.assertRegex(out["cacheNames"][0], r"^jobledger-app-.+")  # the cache name carries the build version
+        self.assertEqual(out["offlineNavigation"], "<html>app</html>")
+        self.assertFalse(out["oldCacheKept"])  # activate deletes the previous version's cache
 
 
 @unittest.skipUnless(sync_playwright and (APP / "index.html").exists(), "needs playwright and `npm run build`")
@@ -65,9 +149,22 @@ class Phone(unittest.TestCase):
         pg.wait_for_selector(".hero h2")
         pg.click("[data-go=board]")
 
+    def saved_record(self, pg):
+        """The phone database's data record, read the way the engine does."""
+        return pg.evaluate("""() => new Promise((resolve, reject) => {
+            const req = indexedDB.open('jobledger', 1);
+            req.onupgradeneeded = () => req.result.createObjectStore('state');
+            req.onsuccess = () => {
+                const get = req.result.transaction('state', 'readonly').objectStore('state').get('data');
+                get.onsuccess = () => resolve(get.result);
+                get.onerror = () => reject(get.error);
+            };
+            req.onerror = () => reject(req.error);
+        })""")
+
     def test_data_is_saved_on_the_phone(self):
         pg = self.open()
-        pg.wait_for_selector("text=Nothing tracked yet")
+        pg.wait_for_selector("[data-first-run]")  # the first-run block replaced "Nothing tracked yet" (Issue #73)
         self.assertEqual(pg.locator("[data-fill-link]").count(), 0)  # needs the server
         self.add(pg, "Initech", "Data Analyst")
         pg.click(".card >> text=Initech")
@@ -83,6 +180,246 @@ class Phone(unittest.TestCase):
         self.assertIn("Panel", pg.inner_text("section:has(h3:text('Interviews'))"))
         pg.click("[data-view=data]")
         self.assertIn("saved on this device", pg.inner_text("section:has(h3:text('Your data'))"))
+        self.assertEqual((self.errors, self.api_calls), ([], []))
+
+    def test_data_tab_shows_the_date_of_the_last_backup(self):
+        # Issue #212: all the data is on the phone, so the Data tab says when the user last made a
+        # backup and nudges calmly when there is none or it is stale. A successful download records
+        # the day. With no jobs there is nothing to protect, so nothing shows.
+        pg = self.open()
+        pg.click("[data-view=data]")
+        pg.wait_for_selector("[data-backup]")
+        self.assertEqual(pg.locator(".backup-remind").count(), 0)  # no jobs yet
+        self.assertEqual(pg.locator(".backup-when").count(), 0)
+        pg.click("[data-view=board]")  # [data-add] lives on the board, not the Data tab
+        self.add(pg, "Initech", "Analyst")
+        pg.click("[data-view=data]")
+        pg.wait_for_selector(".backup-remind")
+        self.assertIn("Download a backup", pg.inner_text(".backup-remind"))
+        self.assertEqual(pg.locator(".backup-when").count(), 0)  # never backed up
+        with pg.expect_download() as dl:
+            pg.click("[data-backup]")  # a real backup of the phone's own data
+        self.assertTrue(json.loads(Path(dl.value.path()).read_text())["jobs"])
+        pg.wait_for_selector(".backup-when")
+        self.assertIn("Last backup:", pg.inner_text(".backup-when"))
+        self.assertEqual(pg.locator(".backup-remind").count(), 0)  # just backed up
+        stored = pg.evaluate("localStorage.getItem('jobledger.lastBackup')")
+        self.assertRegex(stored, r"^\d{4}-\d{2}-\d{2}$")
+        # the stored day survives a relaunch and is what the tab reads
+        pg.reload(); pg.wait_for_selector("[data-view=data]")
+        pg.click("[data-view=data]")
+        pg.wait_for_selector(".backup-when")
+        stale = pg.evaluate("(() => { const t = new Date(); t.setDate(t.getDate() - 20);"
+                            " return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; })()")
+        pg.evaluate("(v) => localStorage.setItem('jobledger.lastBackup', v)", stale)
+        pg.click("[data-view=board]"); pg.click("[data-view=data]")
+        pg.wait_for_selector(".backup-remind")
+        self.assertEqual((self.errors, self.api_calls), ([], []))
+
+    def test_erase_everything_on_this_phone(self):
+        # Erase everything on this phone: a two-step confirm that names the job count and offers a backup
+        # first. Cancel (the default focus) changes nothing; Erase empties the board, the saved record and
+        # the last-backup date, and the board falls back to its first-run empty state.
+        pg = self.open()
+        self.add(pg, "Initech", "Analyst"); self.add(pg, "Globex", "Lead")
+        pg.click("[data-view=data]")
+        pg.click("[data-erase]")
+        pg.wait_for_selector("[data-erase-no]")
+        self.assertIn("2 jobs", pg.inner_text(".confirm"))
+        self.assertEqual(pg.evaluate("document.activeElement.getAttribute('data-erase-no')"), "")
+        pg.click("[data-erase-no]")
+        pg.wait_for_selector("[data-erase]")
+        self.assertEqual(pg.locator(".confirm").count(), 0)
+        self.assertEqual(len(self.saved_record(pg)["jobs"]), 2)  # cancel changed nothing
+        pg.click("[data-erase]")
+        with pg.expect_download():
+            pg.click("[data-backup]")  # download a backup first: the confirm stays open
+        pg.wait_for_selector("[data-erase-yes]")
+        self.assertIsNotNone(pg.evaluate("localStorage.getItem('jobledger.lastBackup')"))
+        pg.click("[data-erase-yes]")
+        pg.wait_for_selector("#toast >> text=Everything on this phone is erased.")
+        pg.wait_for_selector("[data-first-run]")
+        pg.wait_for_timeout(300)  # let the save finish
+        record = self.saved_record(pg)
+        for key in ("jobs", "events", "contacts", "prep", "interviews"):
+            self.assertEqual(record[key], [], key)
+        self.assertEqual(record["resume"], "")
+        self.assertIsNone(pg.evaluate("localStorage.getItem('jobledger.lastBackup')"))
+        self.assertIsNone(pg.evaluate("localStorage.getItem('jobledger.data')"))
+        pg.reload(); pg.wait_for_selector("[data-first-run]")  # and it stays erased after a relaunch
+        self.assertEqual((self.errors, self.api_calls), ([], []))
+
+    def test_unreadable_phone_record_is_kept_and_the_app_boots(self):
+        # Item #109: a partial record (an interrupted write) used to reach local.ts and blank the app,
+        # and the next save overwrote it. It is now refused at load, kept whole, and offered back.
+        pg = self.open()
+        self.add(pg, "Initech", "Analyst")
+        pg.wait_for_timeout(300)
+        bad = {"app": "jobledger", "version": 1}  # no jobs or events: what a half-finished write leaves
+        pg.evaluate("""(bad) => new Promise((resolve, reject) => {
+            const req = indexedDB.open('jobledger', 1);
+            req.onupgradeneeded = () => req.result.createObjectStore('state');
+            req.onsuccess = () => {
+                const db = req.result, tx = db.transaction('state', 'readwrite');
+                tx.objectStore('state').put(bad, 'data');
+                tx.oncomplete = () => { db.close(); resolve(true); };
+                tx.onerror = () => reject(tx.error);
+            };
+            req.onerror = () => reject(req.error);
+        })""", bad)
+        pg.reload()
+        pg.wait_for_selector("#corrupt-banner")  # one line, not a blank page
+        self.assertIn("could not be read", pg.inner_text("#corrupt-banner"))
+        pg.wait_for_selector("[data-first-run]")  # it starts empty rather than guessing
+        # the bad record is still where it was, untouched, and kept under its own key
+        self.assertEqual(pg.evaluate("""() => new Promise((resolve, reject) => {
+            const req = indexedDB.open('jobledger', 1);
+            req.onupgradeneeded = () => req.result.createObjectStore('state');
+            req.onsuccess = () => {
+                const get = req.result.transaction('state', 'readonly').objectStore('state').get('data');
+                get.onsuccess = () => resolve(get.result);
+                get.onerror = () => reject(get.error);
+            };
+            req.onerror = () => reject(req.error);
+        })"""), bad)
+        self.assertEqual(json.loads(pg.evaluate("localStorage.getItem('jobledger.data.corrupt')")), bad)
+        # the page offers the copy back as a download, unchanged
+        with pg.expect_download() as dl:
+            pg.click("[data-corrupt-download]")
+        self.assertEqual(dl.value.suggested_filename, "jobledger-unreadable-data.txt")
+        self.assertEqual(json.loads(Path(dl.value.path()).read_text()), bad)
+        # using the app again saves over the bad record; the kept copy survives that
+        self.add(pg, "Hooli", "PM")
+        pg.wait_for_timeout(300)
+        self.assertEqual(json.loads(pg.evaluate("localStorage.getItem('jobledger.data.corrupt')")), bad)
+        pg.reload(); pg.wait_for_selector(".card >> text=Hooli")
+        self.assertEqual(pg.locator("#corrupt-banner").count(), 0)  # a good record loads quietly
+        self.assertEqual((self.errors, self.api_calls), ([], []))
+
+    def test_a_good_local_storage_copy_is_used_when_the_phone_record_is_bad(self):
+        # load() tries the other store before giving up: a partial IndexedDB record must not hide a
+        # readable localStorage one, and the partial record is still kept and reported.
+        pg = self.open()
+        now = int(time.time())
+        good = {"app": "jobledger", "version": 1, "resume": "", "events": [], "contacts": [], "prep": [], "interviews": [],
+                "jobs": [{"id": 1, "company": "Fallback", "title": "Analyst", "location": "", "pay": "", "url": "",
+                          "posted_on": "", "description": "", "source": "", "stage": 1, "max_stage": 1,
+                          "closed_reason": None, "follow_up_on": None, "stage_changed_at": now,
+                          "created_at": now, "updated_at": now}]}
+        bad = {"app": "jobledger", "version": 1, "jobs": "not a list", "events": []}
+        pg.evaluate("""([good, bad]) => new Promise((resolve, reject) => {
+            localStorage.setItem('jobledger.data', JSON.stringify(good));
+            const req = indexedDB.open('jobledger', 1);
+            req.onupgradeneeded = () => req.result.createObjectStore('state');
+            req.onsuccess = () => {
+                const db = req.result, tx = db.transaction('state', 'readwrite');
+                tx.objectStore('state').put(bad, 'data');
+                tx.oncomplete = () => { db.close(); resolve(true); };
+                tx.onerror = () => reject(tx.error);
+            };
+            req.onerror = () => reject(req.error);
+        })""", [good, bad])
+        pg.reload()
+        pg.wait_for_selector(".card >> text=Fallback")
+        self.assertIn("could not be read", pg.inner_text("#corrupt-banner"))
+        self.assertEqual(json.loads(pg.evaluate("localStorage.getItem('jobledger.data.corrupt')")), bad)
+        self.assertEqual((self.errors, self.api_calls), ([], []))
+
+    def test_newer_fallback_survives_a_transient_idb_failure(self):
+        # Item #108: after an IndexedDB write failure the edits land only in localStorage, but load()
+        # used to return the older IndexedDB record whenever one existed, silently losing them.
+        pg = self.open()
+        self.add(pg, "Initech", "Analyst")
+        pg.wait_for_timeout(300)
+        self.assertEqual([j["company"] for j in self.saved_record(pg)["jobs"]], ["Initech"])
+        self.assertIsNone(pg.evaluate("localStorage.getItem('jobledger.data')"))  # a good save leaves no fallback
+        # the next writes fail at IndexedDB, the way a transient failure does
+        pg.evaluate("""() => {
+            IDBObjectStore.prototype.put = function () { throw new DOMException('transient failure', 'UnknownError'); };
+        }""")
+        self.add(pg, "Hooli", "PM")
+        pg.wait_for_timeout(300)
+        fallback = json.loads(pg.evaluate("localStorage.getItem('jobledger.data')"))
+        self.assertEqual([j["company"] for j in fallback["jobs"]], ["Initech", "Hooli"])
+        self.assertEqual([j["company"] for j in self.saved_record(pg)["jobs"]], ["Initech"])  # phone record is older
+        # a fresh launch loads the newer fallback, not the stale phone record
+        pg.reload(); pg.wait_for_selector(".card >> text=Hooli")
+        board = pg.inner_text(".board")
+        self.assertIn("Initech", board); self.assertIn("Hooli", board)
+        self.assertEqual(pg.locator(".board .card").count(), 2)
+        # and the next successful phone save retires the fallback
+        self.add(pg, "Globex", "QA")
+        pg.wait_for_timeout(300)
+        self.assertEqual([j["company"] for j in self.saved_record(pg)["jobs"]], ["Initech", "Hooli", "Globex"])
+        self.assertIsNone(pg.evaluate("localStorage.getItem('jobledger.data')"))
+        self.assertIsNone(pg.evaluate("localStorage.getItem('jobledger.data.at')"))
+        pg.reload(); pg.wait_for_selector(".card >> text=Globex")
+        board = pg.inner_text(".board")
+        self.assertIn("Initech", board); self.assertIn("Hooli", board)
+        self.assertEqual(pg.locator(".board .card").count(), 3)
+        self.assertEqual((self.errors, self.api_calls), ([], []))
+
+    def test_rejected_patch_changes_nothing_in_the_phone_engine(self):
+        # Item #37: the engine used to assign the fields onto the row before move() rejected the stage,
+        # so PATCH {company: 'Changed', stage: 9} answered 400 with company already changed.
+        pg = self.open()
+        self.add(pg, "Initech", "Analyst")
+        res = pg.evaluate("""async () => {
+            const get = async () => (await fetch('/api/jobs/1')).json();
+            const patch = async (body) => {
+                const r = await fetch('/api/jobs/1', {method: 'PATCH', body: JSON.stringify(body)});
+                return {status: r.status, body: await r.json()};
+            };
+            const before = await get();
+            const badStage = await patch({company: 'Changed', stage: 9});
+            const afterBadStage = await get();
+            const badField = await patch({title: 'Changed', follow_up_on: 'tomorrow'});
+            const afterBadField = await get();
+            const good = await patch({company: 'Changed', stage: 2});
+            return {before, badStage, afterBadStage, badField, afterBadField, good};
+        }""")
+        self.assertEqual(res["badStage"]["status"], 400)
+        self.assertIn("stage", res["badStage"]["body"]["error"])
+        after = res["afterBadStage"]
+        self.assertEqual((after["company"], after["title"], after["stage"]), ("Initech", "Analyst", res["before"]["stage"]))
+        self.assertEqual(after["updated_at"], res["before"]["updated_at"])  # not even a timestamp write
+        self.assertEqual(after["events"], res["before"]["events"])  # and no stage event
+        self.assertEqual(res["badField"]["status"], 400)
+        self.assertIn("follow_up_on", res["badField"]["body"]["error"])
+        last = res["afterBadField"]
+        self.assertEqual((last["title"], last["follow_up_on"]), ("Analyst", None))
+        # a patch that is entirely valid still applies, fields and stage together
+        self.assertEqual((res["good"]["status"], res["good"]["body"]["company"], res["good"]["body"]["stage"]), (200, "Changed", 2))
+        self.assertEqual((self.errors, self.api_calls), ([], []))
+
+    def test_csv_import_undoes_only_the_formula_guard(self):
+        # Issue #168: export prefixes a quote only when a cell starts with = + - or @ (the formula
+        # guard), but import took a leading quote off every cell. A company named 'Tis Hiring lost
+        # its apostrophe and a title starting with = or - its first character. Importing a file and
+        # then importing its export must give back exactly the text that was typed.
+        pg = self.open()
+        res = pg.evaluate("""async () => {
+            const send = async (body) => {
+                const r = await fetch('/api/import', {method: 'POST', body: JSON.stringify(body)});
+                return {status: r.status, body: await r.json()};
+            };
+            const first = await send({csv: "company,title\\n'Tis Hiring,=Lead Analyst\\nPlain,-Dash Role\\n"});
+            const jobs = await (await fetch('/api/jobs?closed=1')).json();
+            // the export's own file goes back in, the way a reader re-imports their own CSV
+            const csv = await (await fetch('/api/export.csv')).text();
+            const second = await send({csv});
+            const after = await (await fetch('/api/jobs?closed=1')).json();
+            return {first, jobs, csv, second, after};
+        }""")
+        self.assertEqual((res["first"]["status"], res["first"]["body"]), (201, {"imported": 2, "skipped": 0}))
+        self.assertEqual(sorted((j["company"], j["title"]) for j in res["jobs"]),
+                         [("'Tis Hiring", "=Lead Analyst"), ("Plain", "-Dash Role")])
+        self.assertIn("'Tis Hiring,'=Lead Analyst", res["csv"])  # not a formula: written as typed
+        self.assertIn("Plain,'-Dash Role", res["csv"])  # guarded on the way out
+        # Issue #170: rows already in the list are skipped, so the export's own rows are not added twice
+        self.assertEqual((res["second"]["status"], res["second"]["body"]), (201, {"imported": 0, "skipped": 2}))
+        self.assertEqual(sorted((j["company"], j["title"]) for j in res["after"]),
+                         [("'Tis Hiring", "=Lead Analyst"), ("Plain", "-Dash Role")])
         self.assertEqual((self.errors, self.api_calls), ([], []))
 
     def test_matcher_and_search_run_on_the_phone(self):
@@ -235,6 +572,8 @@ class Phone(unittest.TestCase):
         self.add(pg, "Initech", "Analyst")
         pg.evaluate("navigator.serviceWorker.ready")
         pg.goto(self.site.base + "demo/"); pg.wait_for_selector(".pv")
+        # Issue #140: the demo board also shows one stage at a time on the phone; Northwind is in Interview.
+        pg.click('[data-jump="3"]')
         self.assertIn("Northwind", pg.inner_text(".board"))  # sample data, not mine
         self.ctx.set_offline(True)
         pg.goto(self.site.base); pg.wait_for_selector(".card >> text=Initech")  # the offline copy is still the app
@@ -242,11 +581,64 @@ class Phone(unittest.TestCase):
         self.assertNotIn("Northwind", pg.inner_text(".board"))
         self.assertEqual(self.api_calls, [])
 
+    def test_demo_shows_no_backup_line_and_stores_nothing(self):
+        # Issue #212: the demo's sample data is not the user's and its backup button cannot download,
+        # so it never records a backup date and never nudges — even with a date left in storage.
+        if not (APP / "demo" / "index.html").exists():
+            self.skipTest("run python preview/build_preview.py")
+        pg = self.open()
+        pg.evaluate("localStorage.setItem('jobledger.lastBackup', '2020-01-01')")
+        pg.goto(self.site.base + "demo/"); pg.wait_for_selector(".pv")
+        pg.click("[data-view=data]"); pg.wait_for_selector("[data-backup]")
+        self.assertEqual(pg.locator(".backup-when").count(), 0)
+        self.assertEqual(pg.locator(".backup-remind").count(), 0)
+        pg.click("[data-backup]")
+        pg.wait_for_selector("#toast >> text=needs the full app")
+        self.assertEqual(pg.evaluate("localStorage.getItem('jobledger.lastBackup')"), "2020-01-01")  # untouched
+        self.assertEqual(self.api_calls, [])
+
     def test_install_files(self):
         pg = self.open()
         manifest = pg.evaluate("fetch('manifest.webmanifest').then(r => r.json())")
         self.assertEqual((manifest["start_url"], manifest["scope"], manifest["display"]), ("./", "./", "standalone"))
         self.assertTrue(all(not i["src"].startswith("/") for i in manifest["icons"]))  # works under any folder
+        # Issue #239: the manifest carries a stable id and language, and an Add job shortcut that
+        # opens ./?add=1 with the existing 192px icon.
+        self.assertEqual(manifest["id"], "./")
+        self.assertEqual(manifest["lang"], "en")
+        self.assertEqual(len(manifest["shortcuts"]), 1)
+        shortcut = manifest["shortcuts"][0]
+        self.assertEqual(shortcut["name"], "Add job")
+        self.assertEqual(shortcut["url"], "./?add=1")
+        self.assertEqual(shortcut["icons"][0]["src"], "icon-192.png")
+
+    def test_add_job_shortcut_opens_the_form_once(self):
+        # Issue #239: the manifest's Add job shortcut lands on ./?add=1. The form opens on load and
+        # the parameter is taken out of the address bar with history.replaceState, so a reload of
+        # the cleaned URL does not reopen it. The phone service worker still serves the app for
+        # that URL, offline included.
+        pg = self.ctx.new_page()
+        pg.on("pageerror", lambda e: self.errors.append(str(e)))
+        pg.goto(self.site.base + "?add=1")
+        pg.wait_for_selector("form[data-form=add]")
+        pg.wait_for_selector(".board")  # the app boots behind the open form
+        self.assertEqual(pg.evaluate("location.search"), "")  # the parameter is gone
+        self.assertEqual(pg.input_value("input[name=company]"), "")
+        # a reload of the cleaned address does not open the form again
+        pg.reload()
+        pg.wait_for_selector(".board")
+        self.assertEqual(pg.locator("form[data-form=add]").count(), 0)
+        # the service worker serves the app for the shortcut URL, even offline
+        pg.evaluate("navigator.serviceWorker.ready")
+        pg.wait_for_function("navigator.serviceWorker.controller !== null || (location.reload(), false)", timeout=10000)
+        pg.wait_for_timeout(300)
+        self.ctx.set_offline(True)
+        pg.goto(self.site.base + "?add=1")
+        pg.wait_for_selector(".board")
+        pg.wait_for_selector("form[data-form=add]")
+        self.ctx.set_offline(False)
+        self.assertEqual(self.api_calls, [])
+        self.assertEqual(self.errors, [])
 
     def test_paste_posting_button_fills_description(self):
         # clipboard needs explicit grants even in a trusted test context
@@ -274,6 +666,119 @@ class Phone(unittest.TestCase):
         ctx.close()
         self.assertEqual((self.errors, self.api_calls), ([], []))
 
+    def test_phone_board_shows_one_stage_at_a_time(self):
+        # Issue #140 (DESIGN W4): at 390px the board shows one stage at a time, switched from the
+        # stage strip, so there is never a sideways scroll on the board itself. A card still moves
+        # between stages in two taps via its Move menu, and desktop keeps all five columns.
+        pg = self.open()
+        # Two jobs, both Applied (stage 1). The add form only offers Saved/Applied as starting
+        # stages (STAGES.slice(0, 2)) — later stages come from a move, the same way a user gets there.
+        self.add(pg, "Initech", "Analyst")
+        self.add(pg, "Hooli", "PM")
+        # the phone board has no horizontal overflow anywhere on the page
+        self.assertEqual(pg.evaluate("document.documentElement.scrollWidth"), 390)
+        self.assertTrue(pg.eval_on_selector(".board", "el => el.scrollWidth <= el.clientWidth"))
+        # only one stage is on screen at a time, and it is the stage the last add landed in
+        self.assertEqual(pg.locator(".board .col:visible").count(), 1)
+        self.assertEqual(pg.locator(".board .col:visible").get_attribute("aria-label"), "Applied")
+        self.assertEqual(pg.get_attribute('[data-jump="1"]', "aria-pressed"), "true")
+        self.assertIn("Initech", pg.inner_text(".board"))
+        self.assertIn("Hooli", pg.inner_text(".board"))
+
+        # two taps: the card's Move button, then the stage it goes to (Screen = 2)
+        pg.click('.card:has-text("Hooli") [data-move]')
+        pg.click('[data-move-to="2"][data-open]')
+        pg.wait_for_selector("#toast >> text=Moved to Screen")
+        # the board does not jump stages underneath the moving card: still Applied, showing Initech
+        self.assertEqual(pg.locator(".board .col:visible").get_attribute("aria-label"), "Applied")
+        self.assertEqual(pg.get_attribute('[data-jump="1"]', "aria-pressed"), "true")
+        self.assertIn("Initech", pg.inner_text(".board"))
+        self.assertNotIn("Hooli", pg.inner_text(".board"))
+
+        # tapping a stage in the strip switches the visible stage, and only that stage's cards
+        pg.click('[data-jump="2"]')
+        self.assertEqual(pg.locator(".board .col:visible").count(), 1)
+        self.assertEqual(pg.locator(".board .col:visible").get_attribute("aria-label"), "Screen")
+        self.assertEqual(pg.get_attribute('[data-jump="2"]', "aria-pressed"), "true")
+        self.assertEqual(pg.get_attribute('[data-jump="1"]', "aria-pressed"), "false")
+        self.assertIn("Hooli", pg.inner_text(".board"))
+        self.assertNotIn("Initech", pg.inner_text(".board"))
+
+        # back to Applied, still only Initech there
+        pg.click('[data-jump="1"]')
+        self.assertIn("Initech", pg.inner_text(".board"))
+        self.assertNotIn("Hooli", pg.inner_text(".board"))
+
+        # an empty stage still shows as one column with its empty message, not a sideways scroll
+        pg.click('[data-jump="3"]')
+        self.assertEqual(pg.locator(".board .col:visible").get_attribute("aria-label"), "Interview")
+        self.assertTrue(pg.eval_on_selector(".board", "el => el.scrollWidth <= el.clientWidth"))
+        self.assertNotIn("Initech", pg.inner_text(".board"))
+        self.assertNotIn("Hooli", pg.inner_text(".board"))
+
+        # a search stacks every stage at once (a match can be in any column) and still never scrolls
+        pg.fill("[data-search]", "initech")
+        pg.wait_for_selector(".search-count >> text=1 job match")
+        self.assertIn("Initech", pg.inner_text(".board"))
+        self.assertTrue(pg.eval_on_selector(".board", "el => el.scrollWidth <= el.clientWidth"))
+        pg.click("[data-search-clear]")
+
+        # desktop layout is untouched: all five stages side by side again
+        pg.set_viewport_size({"width": 1200, "height": 900})
+        self.assertEqual(pg.locator(".board .col:visible").count(), 5)
+        self.assertEqual((self.errors, self.api_calls), ([], []))
+
+    def test_haptics_fire_only_on_confirms_and_steppers(self):
+        # RB-1 / item #115: one confirm haptic on save, delete and follow-up; a light tick on a
+        # stage move; nothing on passive surfaces (switching tabs). A stubbed navigator.vibrate
+        # records each pattern so the test sees exactly which sites fired.
+        stub = """
+            window.__vibes = [];
+            Object.defineProperty(navigator, 'vibrate', {
+                configurable: true,
+                value: function (pattern) { window.__vibes.push(pattern); return true; },
+            });
+        """
+        ctx = self.browser.new_context(viewport={"width": 390, "height": 844})
+        ctx.add_init_script(script=stub)
+        pg = ctx.new_page()
+        pg.on("pageerror", lambda e: self.errors.append(str(e)))
+        pg.goto(self.site.base); pg.wait_for_selector(".board")
+        pg.click("[data-view=data]"); pg.click("[data-view=board]")
+        self.assertEqual(pg.evaluate("window.__vibes.slice()"), [])  # H-4: tabs are a passive surface
+
+        pg.click("[data-add]")
+        pg.fill("input[name=company]", "Initech"); pg.fill("input[name=title]", "Analyst")
+        pg.click("form[data-form=add] button[type=submit]")
+        pg.wait_for_selector(".hero h2")
+        self.assertEqual(pg.evaluate("window.__vibes.slice()"), [20])  # H-2: save job
+
+        pg.click('[data-stage="2"]')
+        pg.wait_for_selector("#toast >> text=Moved to Screen")
+        self.assertEqual(pg.evaluate("window.__vibes.slice()"), [20, 10])  # H-3: stage move is a light tick
+
+        pg.fill("[data-fu]", "2031-05-06")
+        pg.wait_for_selector("#toast >> text=Follow-up date set")
+        self.assertEqual(pg.evaluate("window.__vibes.slice()"), [20, 10, 20])  # H-2: follow-up set
+
+        pg.click("[data-delete]")
+        self.assertEqual(pg.evaluate("window.__vibes.slice()"), [20, 10, 20])  # opening the confirm is not the confirm
+        pg.click("[data-delete-yes]")
+        pg.wait_for_selector(".board")
+        self.assertEqual(pg.evaluate("window.__vibes.slice()"), [20, 10, 20, 20])  # H-2: delete confirmed
+        ctx.close()
+
+        # reduced motion silences the whole thing; the toast/visual signal is unchanged
+        ctx = self.browser.new_context(viewport={"width": 390, "height": 844}, reduced_motion="reduce")
+        ctx.add_init_script(script=stub)
+        pg = ctx.new_page()
+        pg.on("pageerror", lambda e: self.errors.append(str(e)))
+        pg.goto(self.site.base); pg.wait_for_selector(".board")
+        self.add(pg, "Initech", "Analyst")
+        self.assertEqual(pg.evaluate("window.__vibes.slice()"), [])
+        ctx.close()
+        self.assertEqual(self.errors, [])
+
 
 @unittest.skipUnless(sync_playwright and (ROOT / "dist" / "preview.html").exists(), "needs playwright and the preview build")
 class Demo(unittest.TestCase):
@@ -288,6 +793,8 @@ class Demo(unittest.TestCase):
             pg.on("pageerror", lambda e: errors.append(str(e)))
             pg.goto(f.as_uri()); pg.wait_for_selector(".board .card")
             self.assertIn("Sample data", pg.inner_text(".pv"))
+            # Issue #140: the phone board shows one stage at a time; Northwind is in Interview.
+            pg.click('[data-jump="3"]')
             pg.click(".card >> text=Northwind"); pg.wait_for_selector(".req")  # the matcher runs in the page
             pg.click("[data-edit]")
             pg.fill("textarea[name=description]", "Requirements:\n- Strong SQL\n- Kubernetes")

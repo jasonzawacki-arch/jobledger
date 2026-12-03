@@ -1,11 +1,18 @@
+/* ---- Design tokens: flat colour surfaces, one set per theme ----
+   JobLedger follows the portfolio flat rule: solid colour surfaces, a single hairline border,
+   no glass, no gradient, no backdrop blur. Every colour the UI paints is named here — once for
+   light, once for dark (the dark values are written twice so the OS setting and the in-app
+   theme picker agree) — and no rule below invents a colour of its own.
+   Contrast holds in both themes (checked by tests/test_flat_surfaces.py): --ink and --mute clear
+   4.5:1 and --line clears 3:1 on --bg, --panel and --panel-2. */
 :root {
   --bg: #e9edf4;
-  --bg-2: #dfe5ef;
   --panel: #ffffff;
   --panel-2: #f4f6fb;
   --ink: #101828;
   --mute: #5a667a;
-  --line: #d8dfeb;
+  --line: #747e93;   /* outlines, control borders, progress tracks: >=3:1 on every surface */
+  --rule: #ccd4e2;   /* decorative separators inside a panel: timeline, table and requirement rows */
   --accent: #3b4fe0;
   --accent-ink: #ffffff;
   --accent-soft: #e6e9ff;
@@ -14,36 +21,34 @@
   --bad: #b0352d; --bad-soft: #fbe2df;
   --st0: #7a869c; --st1: #3b4fe0; --st2: #0f8aa6; --st3: #a55bd6; --st4: #1c9a5d;
   --shadow: 0 1px 2px rgba(16, 24, 40, 0.06), 0 6px 18px -8px rgba(16, 24, 40, 0.16);
-  --glass: rgba(255,255,255,0.55); --glass-2: rgba(255,255,255,0.72); --glass-edge: rgba(255,255,255,0.85); --glass-line: rgba(120,135,175,0.28); --hi: inset 0 1px 0 rgba(255,255,255,0.9), inset 0 -1px 0 rgba(120,135,175,0.12); --o1: #8c9bff; --o2: #7fe0f0; --o3: #ffb3d9; --bg-a: #e8ecfb; --bg-b: #f3eefb;
   --display: "Avenir Next", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
   --body: system-ui, "Segoe UI", Roboto, sans-serif;
   --mono: "JetBrains Mono", ui-monospace, Menlo, monospace;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --bg: #0c111b; --bg-2: #121a29; --panel: #162033; --panel-2: #1b2740; --ink: #eaf0fa; --mute: #9baac2; --line: #263552;
+    --bg: #0c111b; --panel: #162033; --panel-2: #1b2740; --ink: #eaf0fa; --mute: #9baac2; --line: #6c7ea3; --rule: #2b3a58;
     --accent: #8195ff; --accent-ink: #0c111b; --accent-soft: #25305a;
     --good: #5fd39a; --good-soft: #163527; --warn: #f0be5c; --warn-soft: #3a2f14; --bad: #ff8d84; --bad-soft: #3d1f1d;
     --st0: #93a0b8; --st1: #8195ff; --st2: #4cc3dd; --st3: #c48cf0; --st4: #5fd39a;
     --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 8px 22px -10px rgba(0, 0, 0, 0.6);
-    --glass: rgba(255,255,255,0.06); --glass-2: rgba(255,255,255,0.1); --glass-edge: rgba(255,255,255,0.18); --glass-line: rgba(255,255,255,0.12); --hi: inset 0 1px 0 rgba(255,255,255,0.16), inset 0 -1px 0 rgba(0,0,0,0.25); --o1: #4a5cf0; --o2: #0f8aa6; --o3: #a5489b; --bg-a: #0a0f1c; --bg-b: #0d1224;
     color-scheme: dark;
   }
 }
 :root[data-theme="dark"] {
-  --bg: #0c111b; --bg-2: #121a29; --panel: #162033; --panel-2: #1b2740; --ink: #eaf0fa; --mute: #9baac2; --line: #263552;
+  --bg: #0c111b; --panel: #162033; --panel-2: #1b2740; --ink: #eaf0fa; --mute: #9baac2; --line: #6c7ea3; --rule: #2b3a58;
   --accent: #8195ff; --accent-ink: #0c111b; --accent-soft: #25305a;
   --good: #5fd39a; --good-soft: #163527; --warn: #f0be5c; --warn-soft: #3a2f14; --bad: #ff8d84; --bad-soft: #3d1f1d;
   --st0: #93a0b8; --st1: #8195ff; --st2: #4cc3dd; --st3: #c48cf0; --st4: #5fd39a;
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 8px 22px -10px rgba(0, 0, 0, 0.6);
-  --glass: rgba(255,255,255,0.06); --glass-2: rgba(255,255,255,0.1); --glass-edge: rgba(255,255,255,0.18); --glass-line: rgba(255,255,255,0.12); --hi: inset 0 1px 0 rgba(255,255,255,0.16), inset 0 -1px 0 rgba(0,0,0,0.25); --o1: #4a5cf0; --o2: #0f8aa6; --o3: #a5489b; --bg-a: #0a0f1c; --bg-b: #0d1224;
   color-scheme: dark;
 }
 * { box-sizing: border-box; }
-body { background: linear-gradient(180deg, var(--bg-2), var(--bg) 320px) no-repeat, var(--bg); color: var(--ink); font-family: var(--body); font-size: 15px; line-height: 1.5; padding-inline: 16px; padding-block: 0 56px; }
+body { background: var(--bg); color: var(--ink); font-family: var(--body); font-size: 15px; line-height: 1.5; padding-inline: 16px; padding-block: 0 56px; }
 .wrap { max-width: 1200px; margin: 0 auto; }
 button { font: inherit; color: inherit; cursor: pointer; }
 button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#view:focus { outline: none; } /* focus lands here after a view change; the tab already names it for screen readers */
 h1, h2, h3 { font-family: var(--display); margin: 0; letter-spacing: -0.015em; text-wrap: balance; }
 .mono { font-family: var(--mono); font-size: 11.5px; letter-spacing: 0.04em; text-transform: uppercase; }
 .mute { color: var(--mute); }
@@ -55,9 +60,12 @@ h1, h2, h3 { font-family: var(--display); margin: 0; letter-spacing: -0.015em; t
 .tab { border: 0; background: transparent; padding: 7px 16px; border-radius: 9px; font-weight: 500; color: var(--mute); transition: background 0.15s, color 0.15s; }
 .tab:hover { color: var(--ink); }
 .tab[aria-selected="true"] { background: var(--ink); color: var(--bg); }
+/* Issue #144: the Pulse tab's due count. Same colours as the "Follow-up due" pill (an already
+   checked 4.5:1 pair), so the badge reads as the same warning it counts. Hidden at 0. */
+.tabcount { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; margin-left: 6px; padding: 0 5px; border-radius: 999px; background: var(--warn-soft); color: var(--warn); font-family: var(--body); font-size: 11.5px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
 
 .strip { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 3px; margin-bottom: 16px; }
-.strip div { padding: 8px 10px 9px; background: var(--panel); border-top: 3px solid var(--c); border-radius: 4px 4px 8px 8px; display: flex; justify-content: space-between; align-items: baseline; gap: 6px; box-shadow: var(--shadow); min-width: 0; }
+.strip div { padding: 8px 10px 9px; background: var(--panel); border: 1px solid var(--line); border-top: 3px solid var(--c); border-radius: 4px 4px 8px 8px; display: flex; justify-content: space-between; align-items: baseline; gap: 6px; box-shadow: var(--shadow); min-width: 0; }
 .strip b { font-family: var(--display); font-size: 20px; }
 .strip span { font-size: 12.5px; color: var(--mute); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
@@ -80,6 +88,10 @@ h1, h2, h3 { font-family: var(--display); margin: 0; letter-spacing: -0.015em; t
 .menui:hover { background: var(--panel-2); }
 .menui i { width: 10px; height: 10px; border-radius: 50%; background: var(--c); flex: none; }
 .menui.cur { font-weight: 700; }
+/* Issue #46 (A-6): the two most frequent board maintenance taps, as compact in-card buttons. */
+.cardacts { display: flex; flex-wrap: wrap; gap: 6px; padding-right: 44px; }
+.cardact { border: 1px solid var(--line); background: var(--panel-2); border-radius: 8px; padding: 3px 8px; font-size: 12.5px; line-height: 1.3; color: var(--mute); white-space: nowrap; }
+.cardact:hover { border-color: var(--accent); color: var(--accent); }
 .ch { display: flex; gap: 10px; align-items: center; min-width: 0; }
 .mono-tile { width: 34px; height: 34px; flex: none; border-radius: 10px; display: grid; place-items: center; font-family: var(--display); font-weight: 700; font-size: 15px; background: var(--tile-bg); color: var(--tile-fg); }
 .ch b { font-weight: 600; display: block; line-height: 1.25; }
@@ -101,7 +113,9 @@ h1, h2, h3 { font-family: var(--display); margin: 0; letter-spacing: -0.015em; t
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chip { font-size: 12.5px; color: var(--mute); background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 2px 9px; }
 .track { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; }
-.step { border: 0; background: transparent; padding: 0; text-align: left; display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--mute); }
+/* Issue #71: min-width:0 lets a step shrink below its label's min-content, and overflow-wrap wraps
+   a single word like "Interview" rather than letting it overflow when the five steps get narrow. */
+.step { border: 0; background: transparent; padding: 0; text-align: left; display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--mute); min-width: 0; overflow-wrap: anywhere; }
 .step i { display: block; height: 6px; border-radius: 99px; background: var(--line); }
 .step.done i { background: var(--c); }
 .step[aria-pressed="true"] { color: var(--ink); font-weight: 600; }
@@ -113,7 +127,7 @@ h1, h2, h3 { font-family: var(--display); margin: 0; letter-spacing: -0.015em; t
 .score { display: flex; align-items: center; gap: 16px; }
 .ring { width: 84px; height: 84px; flex: none; }
 .ring text { font-family: var(--display); font-weight: 800; font-size: 22px; fill: var(--ink); }
-.req { display: grid; grid-template-columns: 62px 1fr; gap: 3px 10px; padding-block: 10px; border-top: 1px solid var(--line); align-items: start; }
+.req { display: grid; grid-template-columns: 62px 1fr; gap: 3px 10px; padding-block: 10px; border-top: 1px solid var(--rule); align-items: start; }
 .req:first-of-type { border-top: 0; }
 .req .why { grid-column: 2; color: var(--mute); font-size: 13px; margin-top: -2px; }
 .req .pill { text-align: center; }
@@ -127,11 +141,11 @@ mark { background: var(--accent-soft); color: var(--ink); border-radius: 4px; pa
 .btn { border: 1px solid var(--line); background: var(--panel); border-radius: 9px; padding: 7px 13px; font-weight: 500; transition: border-color 0.15s; }
 .btn:hover { border-color: var(--accent); }
 .btn.pri { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
-.guard { display: flex; gap: 10px; background: var(--accent-soft); border-radius: 12px; padding: 11px 13px; font-size: 13px; }
+.guard { display: flex; gap: 10px; background: var(--accent-soft); border: 1px solid var(--line); border-radius: 12px; padding: 11px 13px; font-size: 13px; }
 .guard svg { flex: none; margin-top: 2px; }
 .tl { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; position: relative; }
 .tl li { display: grid; grid-template-columns: 62px 14px 1fr; gap: 10px; font-size: 14px; position: relative; }
-.tl li::after { content: ""; position: absolute; left: 71px; top: 16px; bottom: -14px; width: 2px; background: var(--line); }
+.tl li::after { content: ""; position: absolute; left: 71px; top: 16px; bottom: -14px; width: 2px; background: var(--rule); }
 .tl li:last-child::after { display: none; }
 .tl .pt { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); margin-top: 6px; margin-left: 2px; }
 
@@ -142,26 +156,41 @@ mark { background: var(--accent-soft); color: var(--ink); border-radius: 4px; pa
 .tile small { color: var(--mute); }
 .two { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }
 .bar { display: grid; grid-template-columns: 84px 1fr 26px; gap: 10px; align-items: center; padding-block: 5px; }
-.bar .trk { height: 16px; background: var(--panel-2); border-radius: 6px; overflow: hidden; }
-.bar .trk i { display: block; height: 100%; background: var(--c); border-radius: 6px; }
-.fu { display: flex; justify-content: space-between; gap: 10px; align-items: center; padding-block: 10px; border-top: 1px solid var(--line); }
+.bar .trk { height: 16px; background: var(--rule); border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.bar .trk i { display: block; height: 100%; background: var(--c); border-radius: 5px; }
+.fu { display: flex; justify-content: space-between; gap: 10px; align-items: center; padding-block: 10px; border-top: 1px solid var(--rule); }
 .fu:first-of-type { border-top: 0; }
 .toast { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom, 0px)); transform: translate(-50%, 20px); background: var(--ink); color: var(--bg); padding: 9px 16px; border-radius: 10px; font-size: 14px; opacity: 0; pointer-events: none; transition: opacity 0.2s, transform 0.2s; max-width: calc(100% - 32px); }
 .toast.on { opacity: 1; transform: translate(-50%, 0); }
 @media (max-width: 560px) { .strip div { flex-direction: column-reverse; align-items: flex-start; gap: 0; padding: 6px 7px 7px; } .hero h2 { font-size: 23px; }
-  /* Req. 12 (U-1): primary controls reach 44px touch height at phone widths only —
-     desktop/server UI above 560px is untouched */
-  .tab { min-height: 44px; display: inline-flex; align-items: center; }
-  .btn { min-height: 44px; display: inline-flex; align-items: center; justify-content: center; }
-  .step { min-height: 44px; padding-block: 8px; }
-  .back { min-height: 44px; display: inline-flex; align-items: center; }
-  input, select { min-height: 44px; }
-  /* Req. 12 (U-2): the board snaps one column at a time; the stage strip above doubles as the column jumper.
-     Note: plain 82vw tracks, not minmax(0, 82vw) — the Chromium build under test collapses
-     vw-inside-minmax() tracks to the fr share, while the definite length sizes correctly. */
-  .board { scroll-snap-type: x mandatory; grid-template-columns: repeat(5, 82vw); }
-  .col { scroll-snap-align: start; }
+  /* Req. 12 (U-1) + Issue #67: every primary control reaches the 48px phone floor for both
+     height AND width at phone widths only — desktop/server UI above 560px is untouched.
+     The text controls' 48px width floor is set further down, after the base input rule
+     (which declares min-width: 0) so it isn't overridden. */
+  .tab { min-height: 48px; min-width: 48px; display: inline-flex; align-items: center; justify-content: center; }
+  .btn { min-height: 48px; min-width: 48px; display: inline-flex; align-items: center; justify-content: center; }
+  .cardact { min-height: 48px; min-width: 48px; display: inline-flex; align-items: center; justify-content: center; }
+  .movebtn { min-height: 48px; min-width: 48px; }
+  .menui { min-height: 48px; min-width: 48px; }
+  .step { min-height: 48px; min-width: 48px; padding-block: 8px; }
+  .back { min-height: 48px; min-width: 48px; display: inline-flex; align-items: center; }
+  .update-dismiss { min-height: 48px; min-width: 48px; display: inline-flex; align-items: center; justify-content: center; }
+  .linkbtn { min-height: 48px; min-width: 48px; display: inline-flex; align-items: center; }
+  .strip div[data-jump] { min-height: 48px; min-width: 48px; }
+  #gsc { min-height: 48px; min-width: 48px; }
+  input, select, textarea { min-height: 48px; }
+  /* Issue #140 (DESIGN W4): the board is one stage at a time at phone widths — the stage strip
+     above is its switch, and the pressed entry is marked with aria-pressed — so the board never
+     scrolls sideways. A search shows every stage stacked instead: a match can sit in any column
+     and must not be hidden. Above 560px all five columns stay side by side, exactly as before. */
+  .board { grid-template-columns: minmax(0, 1fr); overflow: visible; }
+  .board .col { display: none; }
+  .board .col.sel, .board.all .col { display: flex; }
+  /* A card's hover lift (translateY) on a phone: a tap leaves the card hovered, and while the lift
+     animates the open Move menu's items miss the pointer hit test (Chromium), so a card does not lift here. */
+  .card:hover { transform: none; }
   .strip div[data-jump] { cursor: pointer; }
+  .strip div[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); border-top-color: var(--c); }
   .strip div[data-jump]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   /* Req. 12 (U-3): small-text floor — 12px labels, 13px hints — at phone widths */
   .strip span { font-size: 12px; }
@@ -172,44 +201,10 @@ mark { background: var(--accent-soft); color: var(--ink); border-radius: 4px; pa
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 
-/* Liquid glass: translucent layers over soft color fields, bright edge light on top, blur behind */
-body { background: linear-gradient(160deg, var(--bg-a), var(--bg-b)); }
-.orbs { position: fixed; inset: 0; z-index: -1; overflow: hidden; pointer-events: none; }
-.orbs i { position: absolute; border-radius: 50%; filter: blur(70px); opacity: 0.75; }
-.orbs i:nth-child(1) { width: 46vmax; height: 46vmax; background: var(--o1); left: -12vmax; top: -14vmax; }
-.orbs i:nth-child(2) { width: 38vmax; height: 38vmax; background: var(--o2); right: -10vmax; top: 18vh; opacity: 0.55; }
-.orbs i:nth-child(3) { width: 34vmax; height: 34vmax; background: var(--o3); left: 22vw; bottom: -16vmax; opacity: 0.5; }
-  -webkit-backdrop-filter: blur(22px) saturate(170%); backdrop-filter: blur(22px) saturate(170%);
-}
-.tabs, .strip div, .hero, .panel, .tile { background: var(--glass); border: 1px solid var(--glass-edge); box-shadow: var(--shadow), var(--hi); }
-.strip div { border-top: 3px solid var(--c); }
-.col { background: var(--glass); border: 1px solid var(--glass-edge); box-shadow: var(--hi); }
-.card { background: var(--glass-2); border: 1px solid var(--glass-edge); box-shadow: var(--shadow), var(--hi); }
-.card:hover { border-color: var(--accent); }
-.sug { background: var(--glass-2); border-color: var(--glass-line); box-shadow: var(--hi); }
-.sug.accepted { background: var(--good-soft); border-color: var(--good); }
-.btn { background: var(--glass-2); border-color: var(--glass-edge); box-shadow: var(--hi); }
-.btn.pri { background: var(--accent); border-color: transparent; box-shadow: inset 0 1px 0 rgba(255,255,255,0.35), 0 6px 14px -6px var(--accent); }
-.chip { background: var(--glass-2); border-color: var(--glass-edge); }
-.step i { backdrop-filter: none; -webkit-backdrop-filter: none; background: var(--glass-line); }
-.step.done i, .step[aria-pressed="true"] i { background: var(--c); }
-.guard { background: var(--accent-soft); border: 1px solid var(--glass-edge); box-shadow: var(--hi); }
-.bar .trk { background: var(--glass-line); }
-.empty { background: var(--glass); border-color: var(--glass-line); }
-.tab[aria-selected="true"] { box-shadow: 0 6px 14px -6px rgba(0,0,0,0.5), inset 0 1px 0 rgba(255,255,255,0.25); }
-.toast { background: var(--glass-2); color: var(--ink); border: 1px solid var(--glass-edge); box-shadow: var(--shadow), var(--hi); }
-.logo { box-shadow: var(--shadow), inset 0 1px 0 rgba(255,255,255,0.4); }
-@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  .tabs, .strip div, .hero, .panel, .tile, .col, .card, .sug, .btn, .chip, .toast, .mockbar { background: var(--panel); }
-}
-@media (prefers-reduced-transparency: reduce) {
-  .tabs, .strip div, .hero, .panel, .tile, .col, .card, .sug, .btn, .chip, .toast, .mockbar { background: var(--panel); backdrop-filter: none; -webkit-backdrop-filter: none; }
-}
-
 /* ---- JobLedger additions */
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 1px 1px); white-space: nowrap; }
 label.f { display: flex; flex-direction: column; gap: 5px; font-size: 13px; color: var(--mute); min-width: 0; }
-input, select, textarea { font: inherit; color: var(--ink); background: var(--glass-2); border: 1px solid var(--glass-line); border-radius: 10px; padding: 8px 11px; min-width: 0; width: 100%; box-shadow: var(--hi); }
+input, select, textarea { font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 8px 11px; min-width: 0; width: 100%; }
 input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 textarea { resize: vertical; min-height: 84px; }
 .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
@@ -222,6 +217,10 @@ textarea { resize: vertical; min-height: 84px; }
 .update-banner { background: var(--accent-soft); color: var(--ink); margin: 0 0 10px; justify-content: flex-start; }
 .update-banner .update-actions { display: flex; gap: 8px; align-items: center; margin-left: auto; flex-wrap: wrap; }
 .update-banner .update-dismiss { background: none; border: 0; color: inherit; font: inherit; font-size: 17px; line-height: 1; padding: 4px 6px; cursor: pointer; border-radius: 8px; }
+/* Issue #109: the saved data could not be read — one line, with the copy kept aside offered back. */
+.corrupt-banner { background: var(--warn-soft); color: var(--warn); margin: 0 0 10px; justify-content: flex-start; }
+.corrupt-banner .corrupt-actions { display: flex; gap: 8px; align-items: center; margin-left: auto; flex-wrap: wrap; }
+.corrupt-banner .corrupt-dismiss { background: none; border: 0; color: inherit; font: inherit; font-size: 17px; line-height: 1; padding: 4px 6px; cursor: pointer; border-radius: 8px; }
 .closed-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; margin-top: 10px; }
 .sect { margin-top: 18px; }
 .sect > .btn { margin-bottom: 4px; }
@@ -232,6 +231,7 @@ textarea { resize: vertical; min-height: 84px; }
 .card.sel { border-color: var(--accent); }
 .gate { max-width: 420px; margin: 12vh auto 0; }
 .toolbar { margin-bottom: 8px; flex-wrap: nowrap; }
+.toolbar .hint { margin: 0 0 0 8px; }
 .search { position: relative; flex: 1; max-width: 460px; display: block; }
 .search svg { position: absolute; left: 11px; top: 50%; width: 16px; height: 16px; transform: translateY(-50%); color: var(--mute); pointer-events: none; }
 .search input { padding-left: 34px; }
@@ -251,13 +251,93 @@ a.btn:not(.job-link) { color: var(--ink); } a.btn { display: inline-flex; align-
 .wk b { font-size: 12px; }
 .wk small { font-size: 10.5px; color: var(--mute); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 .srct { width: 100%; border-collapse: collapse; font-size: 13.5px; }
-.srct th { text-align: left; font-weight: 600; color: var(--mute); font-size: 12px; padding: 4px 6px; border-bottom: 1px solid var(--line); }
-.srct td { padding: 6px; border-bottom: 1px solid var(--line); }
+.srct th { text-align: left; font-weight: 600; color: var(--mute); font-size: 12px; padding: 4px 6px; border-bottom: 1px solid var(--rule); }
+.srct td { padding: 6px; border-bottom: 1px solid var(--rule); }
 .srct .num { text-align: right; font-variant-numeric: tabular-nums; }
 .pill.good { background: var(--good-soft, var(--accent-soft)); color: var(--good); }
 .fu .btns a.btn { white-space: nowrap; }
 
-/* Google Drive sync: shown when a tap is needed to sync again */
+/* Issue #76: at phone widths the toolbar stacks — the search takes its own row,
+   Add job is full-width on a 48px target, and the Play build's Free tier counter
+   sits on its own line. Desktop (>560px) keeps the single-row .toolbar untouched. */
+@media (max-width: 560px) {
+  .toolbar { flex-wrap: wrap; }
+  .toolbar .search { flex: 1 1 100%; max-width: none; }
+  .toolbar .btn.pri { flex: 1 1 100%; min-height: 48px; }
+  .toolbar .hint { flex: 1 1 100%; margin: 0; }
+}
+
+/* Google Drive sync: shown when a tap is needed to sync again. Issue #304: its colours come from
+   the token block like every other surface — no local fallback, no ink or shadow of its own, so
+   the light/dark pair and the contrast checks above cover this pill too. */
 #gsc { position: fixed; right: 14px; bottom: calc(env(safe-area-inset-bottom, 0px) + 16px); z-index: 50; font: 600 13px/1 system-ui, sans-serif;
-  padding: 9px 14px; border-radius: 999px; border: 0; background: var(--accent, #1d4ed8); color: #fff; box-shadow: 0 2px 8px rgba(0,0,0,.25); }
+  padding: 9px 14px; border-radius: 999px; border: 0; background: var(--accent); color: var(--accent-ink); box-shadow: var(--shadow); }
 #gsc[hidden] { display: none; }
+
+/* Issue #73: the first-run empty state, and the way into an empty column.
+   The first-run button keeps the toolbar's 48px phone target; desktop keeps the normal .btn size. */
+.firstrun { display: flex; flex-direction: column; align-items: center; gap: 10px; margin-bottom: 12px; }
+.firstrun p { margin: 0; }
+.col .empty .btn { margin-top: 4px; color: var(--ink); }
+@media (max-width: 560px) { .firstrun .btn.pri { min-height: 48px; padding-inline: 20px; } }
+
+/* Issue #212: the Data tab's last-backup line and its calm one-line reminder. The panel's own
+   gap spaces them, so neither carries the hint paragraph's bottom margin. */
+.panel .backup-when, .panel .backup-remind { margin: 0; }
+
+/* Issue #67: the prep checklist row is one 48px tap target at phone widths (the label wraps the
+   whole row, so a tap anywhere on it toggles the box) with a 24px box inside; above 560px the row
+   keeps the inline layout and the checkbox's native size. */
+.prep-row input[type="checkbox"] { width: auto; min-width: 0; min-height: 0; }
+@media (max-width: 560px) {
+  .prep-row { min-height: 48px; flex: 1; }
+  .prep-row input[type="checkbox"] { width: 24px; height: 24px; min-width: 24px; min-height: 24px; flex: none; }
+  /* The text controls' 48px width floor, declared after the base input rule above (which
+     says min-width: 0) so it is not undone by that rule's later position in the file. */
+  input, select, textarea { min-width: 48px; }
+}
+
+/* ---- Issue #75: keyboard focus ring, high contrast, and forced colors */
+/* One 2px accent ring (2px offset) for every control that isn't a bare <button>/<a>:
+   the card bodies, Move buttons, stage menu items, tabs, strip jumpers, stage steps,
+   inline text buttons and the update prompt's dismiss all ring the same way. */
+.cardbody:focus-visible, .card:focus-visible, .step:focus-visible, .menui:focus-visible,
+.movebtn:focus-visible, .tab:focus-visible, .strip div:focus-visible, .linkbtn:focus-visible,
+.update-dismiss:focus-visible, .corrupt-dismiss:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+@media (prefers-contrast: more) {
+  /* Every surface already carries a solid border; with "more contrast" asked for, it goes
+     to full ink at double width and the drop shadow is dropped. */
+  .tabs, .hero, .panel, .tile, .chip, .sug, .guard, .toast, .movebtn, .movemenu,
+  .card, .col { border: 2px solid var(--ink); box-shadow: none; }
+  .strip div { border: 2px solid var(--ink); border-top: 3px solid var(--c); box-shadow: none; }
+  .btn, input, select, textarea { border: 2px solid var(--ink); }
+  .btn.pri { border-color: var(--ink); }
+  .step, .pill, .tabcount { border: 1px solid currentColor; }
+  /* Same selectors as the base ring, so this replaces the accent outline rather than
+     losing to it on specificity; ink is the strongest non-color cue the palette has. */
+  .cardbody:focus-visible, .card:focus-visible, .step:focus-visible, .menui:focus-visible,
+  .movebtn:focus-visible, .tab:focus-visible, .strip div:focus-visible, .linkbtn:focus-visible,
+  .update-dismiss:focus-visible, .corrupt-dismiss:focus-visible,
+  button:focus-visible, a:focus-visible,
+  input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+}
+
+@media (forced-colors: active) {
+  /* Windows High Contrast replaces the palette wholesale: outline every surface in
+     CanvasText, ring focus in Highlight, and paint state (selection, stage fills) with
+     the Highlight pair so color-only cues survive the substitution. */
+  .tabs, .strip div, .hero, .panel, .tile, .col, .card, .sug, .btn, .chip, .toast, .guard,
+  .empty, .movebtn, .movemenu, .menui { border: 1px solid CanvasText; box-shadow: none; }
+  .step, .pill, .tabcount { border: 1px solid CanvasText; }
+  input, select, textarea { border: 1px solid CanvasText; background: Canvas; color: CanvasText; }
+  .btn.pri { background: Highlight; color: HighlightText; border-color: CanvasText; }
+  .tab[aria-selected="true"] { background: Highlight; color: HighlightText; }
+  .dot, .menui i, .step i, .wk span, .bar .trk i, .logo { background: Highlight; }
+  .card.sel, .col.over, .strip div[aria-pressed="true"] { border-color: Highlight; }
+  .cardbody:focus-visible, .card:focus-visible, .step:focus-visible, .menui:focus-visible,
+  .movebtn:focus-visible, .tab:focus-visible, .strip div:focus-visible, .linkbtn:focus-visible,
+  .update-dismiss:focus-visible, .corrupt-dismiss:focus-visible,
+  button:focus-visible, a:focus-visible,
+  input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+}

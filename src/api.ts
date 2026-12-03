@@ -57,12 +57,15 @@ export const api = {
   defaultPrep: (id: number) => json<Job>('POST', `/api/jobs/${id}/prep/defaults`),
   setPrep: (id: number, pid: number, done: boolean) => json<Job>('PATCH', `/api/jobs/${id}/prep/${pid}`, { done }),
   delPrep: (id: number, pid: number) => json<Job>('DELETE', `/api/jobs/${id}/prep/${pid}`),
-  importCsv: (csv: string) => json<{ imported: number }>('POST', '/api/import', { csv }),
+  // Issue #170: the phone engine's import reply also says how many rows it skipped as already in the
+  // list. A server build's reply carries only the count it added, so that count is optional here.
+  importCsv: (csv: string) => json<{ imported: number; skipped?: number }>('POST', '/api/import', { csv }),
   rewrite: (id: number, requirement: string) => json<Rewrite>('POST', `/api/jobs/${id}/rewrite`, { requirement }, { 'X-Anthropic-Key': getAiKey() }),
   pulse: () => json<Pulse>('GET', '/api/pulse'),
   posting: (url: string) => json<{ source: 'posting' | 'page'; fields: Record<string, string> }>('POST', '/api/posting', { url }),
   search: (q: string) => json<{ ids: number[] }>('GET', `/api/search?q=${encodeURIComponent(q)}`),
   restore: (data: unknown) => json<{ jobs: number }>('POST', '/api/restore', data),
+  erase: () => json<{ jobs: number }>('POST', '/api/erase', {}),
   async download(path: string, filename: string): Promise<void> {
     const blob = await (await raw('GET', path)).blob();
     const a = document.createElement('a');

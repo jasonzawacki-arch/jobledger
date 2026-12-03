@@ -32,6 +32,12 @@ FIELD_LIMITS = {"company": 120, "title": 160, "location": 120, "pay": 80, "url":
 EDITABLE = ("company", "title", "location", "pay", "url", "posted_on", "description", "source")
 SOURCES = ("LinkedIn", "Indeed", "Company site", "Referral", "Recruiter", "Job board", "Other")  # suggestions; any text is allowed
 STAGE_MOVE = re.compile(r"^Moved from (\w+) to (\w+)\.$")
+CONTACT_COLS = ("id", "name", "role", "email", "last_contacted_on")
+# Issue #139: the column names a reader sees in their spreadsheet, so a rejected import names
+# the one cell to fix. A blank stage cell means Saved; anything else is named, never guessed at.
+IMPORT_LABELS = {"company": "Company", "title": "Title", "location": "Location", "pay": "Pay", "url": "URL",
+                 "posted_on": "Posted on", "description": "Description", "source": "Source",
+                 "stage": "Stage", "status": "Status", "follow_up_on": "Follow up on"}
 
 
 class ValidationError(ValueError):
@@ -66,6 +72,13 @@ def _date(value: str, field: str) -> dt.date:
         raise ValidationError(f"{field} must be a date like 2026-10-24") from None
 
 
+def _column_message(field: str, error: Exception) -> str:
+    """A row's field error, worded with its column name: "Company is required", not "company is required"."""
+    text = str(error)
+    rest = text[len(field) + 1:] if text.startswith(field + " ") else text
+    return f"{IMPORT_LABELS.get(field, field)} {rest}"
+
+
 class Tracker:
     def __init__(self, db: Database, clock: Callable[[], float] = time.time, stale_days: int = STALE_DAYS,
                  tz: Optional[dt.tzinfo] = None):
@@ -84,6 +97,13 @@ class Tracker:
         if r is None:
             raise NotFound("No such job")
         return r
+
+    @staticmethod
+    def _check_stage(stage) -> int:
+        """The one rule for a stage value, so every caller rejects the same things with the same message."""
+        if not isinstance(stage, int) or isinstance(stage, bool) or not 0 <= stage <= 4:
+            raise ValidationError("stage must be a number from 0 to 4")
+        return stage
 
     def _view(self, r, last_at: Optional[float] = None) -> dict:
         now = self.clock()
@@ -273,12 +293,15 @@ class Tracker:
             return self.get_job(job_id)
 
     def upcoming_interviews(self, days: int = 14) -> list[dict]:
-        """Interviews for open jobs that have not ended yet and start within the next `days` days, soonest first."""
+        """Interviews for open jobs that have not ended yet and start within the next `days` days, soonest first.
+        Each carries its job's prep checklist count (prep_done of prep_total); the twin of upcoming() in src/engine/local.ts."""
         now = self._now_local()
         until = (now + dt.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M")
         with self.db.lock:
             rows = self.db.conn.execute(
-                "SELECT i.id, i.job_id, i.starts_at, i.minutes, i.label, i.place, j.company, j.title, j.url, j.stage"
+                "SELECT i.id, i.job_id, i.starts_at, i.minutes, i.label, i.place, j.company, j.title, j.url, j.stage,"
+                " (SELECT COUNT(*) FROM prep_items p WHERE p.job_id = i.job_id AND p.done) AS prep_done,"
+                " (SELECT COUNT(*) FROM prep_items p WHERE p.job_id = i.job_id) AS prep_total"
                 " FROM interviews i JOIN jobs j ON j.id = i.job_id WHERE j.closed_reason IS NULL AND i.starts_at <= ?"
                 " ORDER BY i.starts_at, i.id", (until,)).fetchall()
         out = []
@@ -298,7 +321,16 @@ class Tracker:
                 + ("" if include_closed else " WHERE closed_reason IS NULL")
                 + " ORDER BY stage, stage_changed_at DESC, id DESC"
             ).fetchall()
-            return [self._view(r, r["last_at"] or r["created_at"]) for r in rows]
+            jobs = [self._view(r, r["last_at"] or r["created_at"]) for r in rows]
+            # The board card offers the two most frequent maintenance taps (Issue #46), and the contact one
+            # is only there for a job that has someone on it — so listed jobs carry their people, oldest
+            # first, in the same shape get_job returns. One query for the whole board, not one per job.
+            people: dict[int, list[dict]] = {}
+            for c in self.db.conn.execute(f"SELECT {', '.join(CONTACT_COLS)}, job_id FROM contacts ORDER BY id"):
+                people.setdefault(c["job_id"], []).append({k: c[k] for k in CONTACT_COLS})
+            for jb in jobs:
+                jb["contacts"] = people.get(jb["id"], [])
+            return jobs
 
     def search(self, query) -> list[int]:
         """Ids of jobs (open or closed) where every word of the query appears somewhere: the job's own
@@ -319,31 +351,40 @@ class Tracker:
         return [r["id"] for r in rows if all(w in r["hay"].casefold() for w in words)]
 
     def update_job(self, job_id: int, patch: dict) -> dict:
+        if not isinstance(patch, dict):
+            raise ValidationError("Expected an object")
         with self.db.lock:
             self._row(job_id)
-            sets, args = [], []
-            for f in EDITABLE:
-                if f in patch:
-                    sets.append(f"{f} = ?")
-                    args.append(_clean(f, patch[f]))
-            if "follow_up_on" in patch:
-                new = self._follow(patch["follow_up_on"])
-                sets.append("follow_up_on = ?")
-                args.append(new)
-            if sets:
-                sets.append("updated_at = ?")
-                args += [self.clock(), job_id]
-                self.db.conn.execute(f"UPDATE jobs SET {', '.join(sets)} WHERE id = ?", args)
-                if "follow_up_on" in patch:
-                    new = self._follow(patch["follow_up_on"])
-                    self._event(job_id, "follow_up", f"Follow-up set for {new}." if new else "Follow-up date cleared.")
+            # Every value is checked before the first write, so a PATCH with a good company and a bad
+            # stage is refused whole: the job is left exactly as it was, never half-updated.
+            vals = {f: _clean(f, patch[f]) for f in EDITABLE if f in patch}
+            follow = self._follow(patch["follow_up_on"]) if "follow_up_on" in patch else None
             if "stage" in patch:
-                self.move(job_id, patch["stage"])
-            return self.get_job(job_id)
+                self._check_stage(patch["stage"])
+            c = self.db.conn
+            c.execute("BEGIN")
+            try:
+                sets, args = [f"{f} = ?" for f in vals], list(vals.values())
+                if "follow_up_on" in patch:
+                    sets.append("follow_up_on = ?")
+                    args.append(follow)
+                if sets:
+                    sets.append("updated_at = ?")
+                    args += [self.clock(), job_id]
+                    c.execute(f"UPDATE jobs SET {', '.join(sets)} WHERE id = ?", args)
+                    if "follow_up_on" in patch:
+                        self._event(job_id, "follow_up", f"Follow-up set for {follow}." if follow else "Follow-up date cleared.")
+                if "stage" in patch:
+                    self.move(job_id, patch["stage"])
+                out = self.get_job(job_id)
+                c.execute("COMMIT")
+            except Exception:
+                c.execute("ROLLBACK")
+                raise
+        return out
 
     def move(self, job_id: int, stage) -> dict:
-        if not isinstance(stage, int) or isinstance(stage, bool) or not 0 <= stage <= 4:
-            raise ValidationError("stage must be a number from 0 to 4")
+        self._check_stage(stage)
         with self.db.lock:
             r = self._row(job_id)
             if r["stage"] == stage and r["closed_reason"] is None:
@@ -401,7 +442,11 @@ class Tracker:
         reached = [sum(1 for j in jobs if j["max_stage"] >= i) for i in range(5)]
         applied = reached[1]
         closed = {r: sum(1 for j in jobs if j["closed_reason"] == r) for r in CLOSED_REASONS}
-        due = [j for j in active if j["follow_up_due"]]
+        # The follow-ups due, most overdue first (each job's own follow-up date, or the day its idle
+        # nudge fired); sorted() is stable, so jobs due the same day keep their order. The twin of
+        # dueSoonestFirst in src/engine/local.ts; change the two together.
+        due = sorted((j for j in active if j["follow_up_due"]),
+                     key=lambda j: j["follow_up_on"] or j["reminder_on"] or "")
         in_flight = [j for j in active if j["stage"] > 0]
         return {
             "active": len(active), "total": len(jobs), "reached": reached, "closed": closed,
@@ -581,21 +626,35 @@ class Tracker:
         if "company" not in norm.values() or "title" not in norm.values():
             raise ValidationError("The first row must include company and title columns")
         rows = []
+        stage_names = [s.lower() for s in STAGES]
         for n, raw in enumerate(reader, start=2):
             if n - 1 > IMPORT_MAX_ROWS:
                 raise ValidationError(f"Too many rows (limit {IMPORT_MAX_ROWS})")
-            r = {norm[k]: (v or "").strip().removeprefix("'") for k, v in raw.items() if k in norm}
+            r = {norm[k]: _csv_unsafe((v or "").strip()) for k, v in raw.items() if k in norm}
             if not any(r.values()):
                 continue
             try:
-                vals = {f: _clean(f, r.get(f, "")) for f in EDITABLE}
-                follow = self._follow(r.get("follow_up_on", "") or None)
+                # Issue #139: a rejected import names the 1-based row and the column to fix, so a
+                # reader with a 40-row export can find the one cell at fault instead of guessing.
+                vals = {}
+                for f in EDITABLE:
+                    try:
+                        vals[f] = _clean(f, r.get(f, ""))
+                    except ValidationError as e:
+                        raise ValidationError(_column_message(f, e)) from None
+                try:
+                    follow = self._follow(r.get("follow_up_on", "") or None)
+                except ValidationError as e:
+                    raise ValidationError(_column_message("follow_up_on", e)) from None
+                # A blank stage cell means Saved (an export of a Saved job writes one); anything
+                # else the app does not recognise is named, never silently filed as Saved.
                 label = (r.get("stage") or "").strip().lower()
-                stages = [s.lower() for s in STAGES]
-                stage = stages.index(label) if label in stages else 0
+                if label and label not in stage_names:
+                    raise ValidationError(f"Stage is not one of {', '.join(STAGES)}")
+                stage = stage_names.index(label) if label in stage_names else 0
                 status = (r.get("status") or "active").strip().lower()
                 if status not in ("active", *CLOSED_REASONS):
-                    raise ValidationError("status must be active, rejected, withdrawn or ghosted")
+                    raise ValidationError("Status must be active, rejected, withdrawn or ghosted")
             except ValidationError as e:
                 raise ValidationError(f"Row {n}: {e}") from None
             rows.append((vals, follow, stage, status))
@@ -737,6 +796,20 @@ class Tracker:
         return {"jobs": len(jobs), "events": len(events)}
 
 
+# A first character a spreadsheet would run as a formula (OWASP's CSV injection list: = + - @ and
+# the whitespace controls tab and carriage return, Issue #209)
+CSV_FORMULA = ("=", "+", "-", "@", "\t", "\r")
+
+
 def _csv_safe(v: str) -> str:
-    """Stops spreadsheet programs from running a cell that starts with = + - or @ as a formula."""
-    return "'" + v if v[:1] in ("=", "+", "-", "@") else v
+    """Stops spreadsheet programs from running a cell that starts with = + - @, a tab or a carriage
+    return as a formula."""
+    return "'" + v if v[:1] in CSV_FORMULA else v
+
+
+def _csv_unsafe(v: str) -> str:
+    """The formula guard undone (Issue #168): only the quote _csv_safe added comes off, so a company
+    whose name itself starts with an apostrophe ('Tis Hiring) keeps it. The twin of csvUnsafe in
+    src/engine/local.ts; change the two together. Issue #209: the guard covers a tab or carriage
+    return too, so a cell that starts with one loses only the guard's own quote."""
+    return v[1:] if len(v) > 1 and v[0] == "'" and v[1] in CSV_FORMULA else v

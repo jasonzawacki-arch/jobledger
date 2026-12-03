@@ -1,6 +1,12 @@
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
 import csv, datetime as dt, io, json, unittest, zoneinfo
 from jobledger.db import Database
 from jobledger.service import DAY, NotFound, Tracker, ValidationError
+from jobledger.reminders import details, interview_details, _posting_line
 
 T0 = 1_800_000_000.0  # fixed start
 
@@ -30,6 +36,8 @@ class Rules(unittest.TestCase):
         with self.assertRaises(ValidationError): t.add_job({"company": "", "title": "x"})
         with self.assertRaises(ValidationError): t.add_job({"company": "A", "title": "x", "url": "javascript:alert(1)"})
         with self.assertRaises(ValidationError): t.add_job({"company": "A", "title": "x", "posted_on": "tomorrow"})
+        # Issue #288: the url rule is case-insensitive, so a job may be saved with an uppercase scheme
+        self.assertEqual(t.add_job({"company": "A", "title": "x", "url": "HTTPS://example.com/job"})["url"], "HTTPS://example.com/job")
 
     def test_stage_moves_log_events_and_track_max(self):
         t, c = make()
@@ -41,6 +49,26 @@ class Rules(unittest.TestCase):
         self.assertEqual([e["kind"] for e in got["events"]], ["stage", "stage", "created"])
         with self.assertRaises(ValidationError): t.move(j["id"], 5)
         with self.assertRaises(ValidationError): t.move(j["id"], True)
+
+    def test_rejected_patch_changes_nothing(self):
+        # Reproduces item #37: PATCH {company: 'B', stage: 9} answered 400 but had already saved company.
+        t, c = make()
+        j = t.add_job({"company": "A", "title": "Analyst", "stage": 1})
+        before = t.get_job(j["id"])
+        for bad in ({"company": "B", "stage": 9}, {"company": "B", "stage": True}, {"company": "B", "stage": None},
+                    {"title": "Changed", "follow_up_on": "tomorrow"}, {"company": "B", "stage": 2, "url": "javascript:x"}):
+            with self.assertRaises(ValidationError, msg=bad): t.update_job(j["id"], bad)
+        after = t.get_job(j["id"])
+        self.assertEqual((after["company"], after["title"], after["stage"]), ("A", "Analyst", 1))
+        self.assertEqual(after["stage"], before["stage"])
+        self.assertEqual(after["updated_at"], before["updated_at"])  # not even a timestamp write
+        self.assertEqual([(e["id"], e["kind"], e["text"]) for e in after["events"]],
+                         [(e["id"], e["kind"], e["text"]) for e in before["events"]])  # no stage/follow-up event
+        # a patch that is entirely valid still applies, fields and stage together
+        c.advance(1)
+        got = t.update_job(j["id"], {"company": "B", "stage": 2})
+        self.assertEqual((got["company"], got["stage"]), ("B", 2))
+        self.assertEqual([e["text"] for e in got["events"]][:2], ["Moved from Applied to Screen.", "Applied."])
 
     def test_close_and_reopen(self):
         t, _ = make()
@@ -98,7 +126,7 @@ class Rules(unittest.TestCase):
         t.add_job({"company": "=HYPERLINK(\"http://x\")", "title": "+cmd", "stage": 1})
         rows = list(csv.reader(io.StringIO(t.export_csv())))
         self.assertTrue(rows[1][rows[0].index("company")].startswith("'="))
-        self.assertTrue(rows[1][rows[0].index("title")].startswith("'+"))
+        self.assertTrue(rows[1][rows[0].index("title")].startswith("'+ ".strip()))
 
     def test_backup_round_trip(self):
         t, c = make()
@@ -207,9 +235,37 @@ class Reminders(unittest.TestCase):
         unfolded = text.replace("\r\n ", "")
         self.assertIn("SUMMARY:Follow up: Analyst\\; Data \\\\ Ops at Acme\\, Inc.", unfolded)
         self.assertIn("Contact: Zoë Ångström-Nakamura\\, Recruiter\\, Talent\\, z@example.com.", unfolded)
+        self.assertIn("Posting: https://example.com/job", unfolded)  # the posting link is in the details
         self.assertEqual(t.calendar(a["id"]).count("BEGIN:VEVENT"), 1)
         with self.assertRaises(ValidationError): t.calendar(2)  # saved job with no date
         with self.assertRaises(NotFound): t.calendar(99)
+
+    def test_posting_link_survives_any_case_of_the_scheme(self):
+        # Issue #288: the url field accepts any case of the scheme (see _clean), so the calendar
+        # details builders have to as well. HTTPS://example.com/job keeps its Posting line in the
+        # follow-up ics, the interview ics and both Google Calendar links.
+        from urllib.parse import parse_qs, urlsplit
+        t, _ = make()
+        url = "HTTPS://example.com/job"
+        want = f"Posting: {url}"
+        # follow-up ics and its Google link
+        fu = t.add_job({"company": "Fu", "title": "Analyst", "stage": 1, "url": url, "follow_up_on": "2027-02-01"})
+        self.assertIn(want, t.calendar(fu["id"]).replace("\r\n ", ""))
+        self.assertIn(want, parse_qs(urlsplit(t.get_job(fu["id"])["calendar_link"]).query)["details"][0])
+        # interview ics and its Google link
+        iv = t.add_job({"company": "Iv", "title": "Analyst", "stage": 1, "url": url})
+        t.add_interview(iv["id"], {"starts_at": "2027-01-18T14:30"})
+        self.assertIn(want, t.calendar(iv["id"]).replace("\r\n ", ""))
+        self.assertIn(want, parse_qs(urlsplit(t.get_job(iv["id"])["interviews"][0]["calendar_link"]).query)["details"][0])
+
+    def test_a_url_that_is_not_http_or_https_is_still_left_out(self):
+        # Issue #288: only http(s) urls become a Posting line — the same rule the url field enforces
+        # (see _clean). A legacy value that is not http(s) (a restored backup written before the
+        # rule tightened, say) is dropped from both details builders, not shown as a broken link.
+        self.assertIsNone(_posting_line("javascript:alert(1)"))
+        self.assertIsNone(_posting_line(""))
+        self.assertNotIn("Posting:", details({"title": "x", "company": "A", "stage_name": "Applied", "url": "javascript:x"}))
+        self.assertNotIn("Posting:", interview_details({}, {"title": "x", "company": "A", "url": "javascript:x"}))
 
     def test_calendar_uses_the_viewers_zone(self):
         t, _ = make()
@@ -263,6 +319,21 @@ class Interviews(unittest.TestCase):
                     {"starts_at": "2027-01-18T14:30", "minutes": True}, {"starts_at": "2027-01-18T14:30", "label": "x" * 121}, None):
             with self.assertRaises(ValidationError, msg=bad): t.add_interview(j["id"], bad)
         with self.assertRaises(NotFound): t.add_interview(99, {"starts_at": "2027-01-18T14:30"})
+
+    def test_upcoming_carries_the_prep_checklist_count(self):
+        t, _ = make()
+        j = t.add_job({"company": "Acme", "title": "Analyst", "stage": 1})
+        t.add_interview(j["id"], {"starts_at": "2027-01-18T14:30"})
+        def row(): return (t.upcoming_interviews()[0]["prep_done"], t.upcoming_interviews()[0]["prep_total"])
+        self.assertEqual(row(), (0, 0))  # no checklist: the row shows nothing
+        g = t.add_prep(j["id"], "Research the team")
+        t.add_prep(j["id"], "Practise STAR stories")
+        t.add_prep(j["id"], "Prepare questions")
+        self.assertEqual(row(), (0, 3))  # none done
+        t.set_prep_done(j["id"], g["prep"][0]["id"], True)
+        self.assertEqual(row(), (1, 3))  # partial
+        for item in t.get_job(j["id"])["prep"]: t.set_prep_done(j["id"], item["id"], True)
+        self.assertEqual(row(), (3, 3))  # all done
 
     def test_upcoming_interview_pauses_the_nudge(self):
         t, c = make()
@@ -427,6 +498,71 @@ class Extras(unittest.TestCase):
         before = len(t2.list_jobs(include_closed=True))
         with self.assertRaises(ValidationError): t2.import_csv("company,title\nGood,Row\n,Bad\n")
         self.assertEqual(len(t2.list_jobs(include_closed=True)), before)  # all or nothing
+
+    def test_import_undoes_only_the_formula_guard(self):
+        # Issue #168: export prefixes a quote only when a cell starts with = + - or @ (the formula
+        # guard), so import must take off only that quote. A company named 'Tis Hiring used to lose
+        # its apostrophe, and a title starting with = or - its first character, on every round trip.
+        from jobledger.service import _csv_safe, _csv_unsafe
+        for original in ("'Tis Hiring", "=Lead", "-Dash", "+Plus", "@At", "Tis Hiring", ""):
+            self.assertEqual(_csv_unsafe(_csv_safe(original)), original, original)
+        self.assertEqual(_csv_unsafe("'"), "'")  # a lone quote is a value of its own
+        self.assertEqual(_csv_unsafe("' Tis"), "' Tis")  # only the guard's own quote comes off
+        t, _ = make()
+        t.add_job({"company": "'Tis Hiring", "title": "=Lead Analyst", "stage": 1})
+        t.add_job({"company": "Plain", "title": "-Dash Role"})
+        text = t.export_csv()
+        self.assertIn("'Tis Hiring,'=Lead Analyst", text)  # not a formula: written as typed
+        self.assertIn("Plain,'-Dash Role", text)
+        t2, _ = make()
+        self.assertEqual(t2.import_csv(text)["imported"], 2)
+        self.assertEqual(sorted((j["company"], j["title"]) for j in t2.list_jobs(include_closed=True)),
+                         [("'Tis Hiring", "=Lead Analyst"), ("Plain", "-Dash Role")])
+
+    def test_formula_guard_covers_tab_and_carriage_return(self):
+        # Issue #209: a cell that starts with a tab or a carriage return also runs as a formula in a
+        # spreadsheet (OWASP's CSV injection list), the same as = + - @. Export prefixes one quote;
+        # import takes off only that quote, so a real apostrophe ('Tis Hiring) stays.
+        from jobledger.service import _csv_safe, _csv_unsafe
+        for original in ("\tTabbed", "\rReturned", "\t", "\r", "\t=cmd", "\r=cmd"):
+            self.assertEqual(_csv_safe(original), "'" + original, repr(original))
+            self.assertEqual(_csv_unsafe(_csv_safe(original)), original, repr(original))
+        self.assertEqual(_csv_unsafe("'Tis Hiring"), "'Tis Hiring")
+        self.assertEqual(_csv_unsafe("' Tis"), "' Tis")
+        t, _ = make()
+        j = t.add_job({"company": "Acme", "title": "Analyst", "stage": 1})
+        # The field rules trim a pasted value, so the export only meets one that starts with a
+        # control when an older build wrote it; the guard still has to cover both ways round.
+        t.db.conn.execute("UPDATE jobs SET company = ?, source = ? WHERE id = ?", ("\tGlobex", "\rReferral", j["id"]))
+        text = t.export_csv()
+        row = next(csv.DictReader(io.StringIO(text)))
+        self.assertEqual(row["company"], "'\tGlobex")
+        self.assertEqual(row["source"], "'\rReferral")  # a CR makes the writer quote the cell, as it must
+        t2, _ = make()
+        self.assertEqual(t2.import_csv(text)["imported"], 1)
+        got = t2.list_jobs()[0]
+        # import removes the guard's quote; the field's own trim then drops the leading control
+        self.assertEqual((got["company"], got["source"]), ("Globex", "Referral"))
+        t3, _ = make()
+        t3.import_csv("company,title\r\n'\tTabbed Co,Analyst\r\n")
+        self.assertEqual(t3.list_jobs()[0]["company"], "Tabbed Co")  # the quote goes, nothing else
+
+    def test_import_errors_name_the_row_and_column(self):
+        # Issue #139: a rejected import says which 1-based row and which column to fix, so a reader
+        # with a 40-row export finds the cell instead of guessing. Nothing is imported either way.
+        t, _ = make()
+        t.add_job({"company": "Keep", "title": "Me", "stage": 1})
+        before = t.backup()["jobs"]
+        for text, want in (
+            ("company,title,stage\nAcme,Analyst,Interviewed\n",
+             "Row 2: Stage is not one of Saved, Applied, Screen, Interview, Offer"),
+            ("company,title\nAcme,Analyst\n,Bad\n", "Row 3: Company is required"),
+            ("company,title\nAcme,Analyst\n" + "x" * 121 + ",Bad\n", "Row 3: Company is too long (limit 120 characters)"),
+        ):
+            with self.assertRaises(ValidationError) as cm:
+                t.import_csv(text)
+            self.assertEqual(str(cm.exception), want)
+            self.assertEqual(t.backup()["jobs"], before)  # all or nothing, after every rejected file
 
     def test_backup_includes_contacts_and_prep(self):
         t, _ = make()

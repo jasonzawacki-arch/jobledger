@@ -1,6 +1,10 @@
 """Browser tests: drive the real UI against a real server. Skipped when Playwright or the built UI is missing."""
-import os, tempfile, unittest
+import json, os, sys, tempfile, unittest
 from pathlib import Path
+
+# `python3 tests/test_ui.py` puts tests/ (not the repo root) on sys.path; add the root so
+# `from tests.test_api import Server` resolves the same way it does under unittest discover.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 DIST = Path(__file__).resolve().parent.parent / "dist" / "index.html"
 SHOTS = os.environ.get("JL_SHOTS")
@@ -10,6 +14,35 @@ except ImportError:  # pragma: no cover
     sync_playwright = None
 
 from tests.test_api import Server
+
+
+# Issue #75: the controls the shared :focus-visible rule must cover, as the selectors the
+# stylesheet declares them with, so the assertion can name the element it landed on.
+FOCUS_SELECTORS = [".cardbody", ".card", ".step", ".menui", ".movebtn", ".tab", ".strip div", ".linkbtn", ".update-dismiss"]
+FOCUS_RING = """(sels) => {
+  const el = document.activeElement;
+  if (!el || el === document.body) return null;
+  const cs = getComputedStyle(el);
+  return {
+    matches: sels.filter((s) => el.matches(s)),
+    width: parseFloat(cs.outlineWidth) || 0,
+    style: cs.outlineStyle,
+    offset: parseFloat(cs.outlineOffset) || 0,
+  };
+}"""
+BORDER = """(sel) => {
+  const el = document.querySelector(sel);
+  if (!el) return null;
+  const cs = getComputedStyle(el);
+  return [cs.borderTopStyle, parseFloat(cs.borderTopWidth) || 0];
+}"""
+# Issue #67: the box a control actually paints, as [width, height], for the 48px touch floor.
+SIZE = """(sel) => {
+  const el = document.querySelector(sel);
+  if (!el) return null;
+  const r = el.getBoundingClientRect();
+  return [r.width, r.height];
+}"""
 
 
 def utc_stamp(pg, y, mo, d, h, mi):
@@ -37,13 +70,18 @@ class UI(unittest.TestCase):
     def tearDown(self):
         self.s.stop()
 
-    def page(self, w=1280, h=900, scheme="light"):
-        ctx = self.browser.new_context(viewport={"width": w, "height": h}, color_scheme=scheme, accept_downloads=True)
+    def page(self, w=1280, h=900, scheme="light", **media):
+        ctx = self.browser.new_context(viewport={"width": w, "height": h}, color_scheme=scheme, accept_downloads=True, **media)
         pg = ctx.new_page()
         pg.on("pageerror", lambda e: self.errors.append(str(e)))
         pg.goto(self.s.base + "/")
         pg.wait_for_selector(".board")
         return pg
+
+    def listed(self, company):
+        """The job as the board's own list endpoint returns it."""
+        _, raw = self.s.call("GET", "/api/jobs")
+        return next(x for x in json.loads(raw) if x["company"] == company)
 
     def add(self, pg, company, title, stage="Applied"):
         pg.click("[data-add]")
@@ -52,6 +90,44 @@ class UI(unittest.TestCase):
         pg.click("form[data-form=add] button[type=submit]")
         pg.wait_for_selector(".hero h2")
         pg.click("[data-go=board]")
+
+    def add_with_follow_up(self, pg, company, title, when):
+        """A board job whose follow-up date is set from the job view, back on the board."""
+        self.add(pg, company, title)
+        pg.click(".card >> text=%s" % company)
+        pg.wait_for_selector("[data-fu]")
+        pg.fill("[data-fu]", when)
+        pg.dispatch_event("[data-fu]", "change")
+        pg.wait_for_selector("#toast >> text=Follow-up date set.")
+        pg.click("[data-go=board]")
+
+    def ring(self, pg):
+        """The focus ring the focused element actually paints, or None if nothing is focused."""
+        return pg.evaluate(FOCUS_RING, FOCUS_SELECTORS)
+
+    def assert_ring(self, ring, selector):
+        self.assertIsNotNone(ring, selector)
+        self.assertIn(selector, ring["matches"])
+        self.assertEqual(ring["style"], "solid", selector)
+        self.assertGreaterEqual(ring["width"], 2, selector)
+        self.assertGreaterEqual(ring["offset"], 2, selector)
+
+    def assert_border(self, pg, floors, media):
+        for sel, floor in floors.items():
+            got = pg.evaluate(BORDER, sel)
+            self.assertIsNotNone(got, sel)
+            style, width = got
+            self.assertEqual(style, "solid", "%s under %s" % (sel, media))
+            self.assertGreaterEqual(width, floor, "%s under %s" % (sel, media))
+
+    def assert_touch_targets(self, pg, selectors, where):
+        """Issue #67: every named control paints at least 48x48 at a phone width."""
+        for sel in selectors:
+            box = pg.evaluate(SIZE, sel)
+            self.assertIsNotNone(box, "%s missing on %s" % (sel, where))
+            w, h = box
+            self.assertGreaterEqual(h, 48, "%s height on %s" % (sel, where))
+            self.assertGreaterEqual(w, 48, "%s width on %s" % (sel, where))
 
     def test_add_move_note_close_delete(self):
         pg = self.page()
@@ -242,7 +318,8 @@ class UI(unittest.TestCase):
         self.assertEqual(pg.input_value("input[name=pay]"), "$85k-100k/yr")
         self.assertEqual(pg.input_value("input[name=posted_on]"), "2026-10-01")
         self.assertIn("Tableau", pg.input_value("textarea[name=description]"))
-        self.assertIn("kept what you typed for title", pg.inner_text("#toast"))
+        # Issue #112: the toast text lands on the next frame, so wait for it rather than reading it blind
+        pg.wait_for_function("document.getElementById('toast').textContent.includes('kept what you typed for title')")
         pg.fill("input[name=source]", "Referral")
         pg.click("form[data-form=add] button[type=submit]")
         pg.wait_for_selector(".hero >> text=via Referral")
@@ -276,6 +353,149 @@ class UI(unittest.TestCase):
         pg.wait_for_selector("text=No interviews scheduled yet.")
         self.assertEqual(self.errors, [])
 
+    def test_pulse_weekly_comparison_line(self):
+        import datetime as dt
+        pg = self.page()
+        now = dt.date.today()
+        monday = now - dt.timedelta(days=now.weekday())
+        previous_monday = monday - dt.timedelta(days=7)
+        # Create the jobs with controlled creation timestamps, which seed their Applied events.
+        jobs, events = [], []
+        for i, (company, date) in enumerate((("This Week Co", monday), ("Last Week Co", previous_monday)), 1):
+            stamp = int(dt.datetime.combine(date, dt.time(12), dt.timezone.utc).timestamp())
+            jobs.append({"id": i, "company": company, "title": "Analyst", "location": "", "pay": "", "url": "",
+                         "posted_on": "", "description": "", "stage": 1, "max_stage": 1, "closed_reason": None,
+                         "follow_up_on": None, "stage_changed_at": stamp, "created_at": stamp, "updated_at": stamp, "source": ""})
+            events.append({"id": i, "job_id": i, "at": stamp, "kind": "created", "text": "Applied."})
+        self.s.call("POST", "/api/restore", {"app": "jobledger", "version": 1, "jobs": jobs, "events": events})
+        pg.click("[data-view=pulse]")
+        pg.wait_for_selector(".weeks")
+        self.assertIn("1 application this week, 1 last week.", pg.inner_text("section:has(h3:text('Applications per week'))"))
+        self.assertEqual(pg.get_attribute(".weeks", "aria-label"), "Applications per week, last 8 weeks: 0, 0, 0, 0, 0, 0, 1, 1")
+        # Keep the time phrase fixed when its count is zero or plural.
+        jobs[1]["created_at"] = int(dt.datetime.combine(previous_monday - dt.timedelta(days=7), dt.time(12), dt.timezone.utc).timestamp())
+        jobs[1]["stage_changed_at"] = jobs[1]["created_at"]
+        events[1]["at"] = jobs[1]["created_at"]
+        jobs.append({**jobs[1], "id": 3, "company": "Last Week Co 2"})
+        events.append({**events[1], "id": 3, "job_id": 3})
+        self.s.call("POST", "/api/restore", {"app": "jobledger", "version": 1, "jobs": jobs, "events": events})
+        pg.reload()
+        pg.click("[data-view=pulse]")
+        panel = pg.inner_text("section:has(h3:text('Applications per week'))")
+        self.assertIn("1 application this week, 0 last week.", panel)
+
+        for index, job in enumerate(jobs[1:], 2):
+            job["created_at"] = int(dt.datetime.combine(previous_monday, dt.time(12), dt.timezone.utc).timestamp())
+            job["stage_changed_at"] = job["created_at"]
+            events[index - 1]["at"] = job["created_at"]
+        self.s.call("POST", "/api/restore", {"app": "jobledger", "version": 1, "jobs": jobs, "events": events})
+        pg.reload()
+        pg.click("[data-view=pulse]")
+        self.assertIn("1 application this week, 2 last week.", pg.inner_text("section:has(h3:text('Applications per week'))"))
+        self.assertEqual(self.errors, [])
+
+    def test_past_interview_one_tap_follow_up(self):
+        import datetime as dt
+        pg = self.page(w=390, h=844)
+        self.add(pg, "Follow-up Co", "Analyst")
+        pg.click(".card >> text=Follow-up Co")
+        pg.fill("[data-interview-form] input[name=starts_at]", "2020-01-02T10:00")
+        pg.click("[data-interview-form] button[type=submit]")
+        button = pg.locator("[data-follow-up-tomorrow]")
+        button.wait_for()
+        box = button.bounding_box()
+        self.assertGreaterEqual(box["width"], 48)
+        self.assertGreaterEqual(box["height"], 48)
+        tomorrow = (dt.date.today() + dt.timedelta(days=1)).isoformat()
+        button.click()
+        pg.wait_for_selector("#toast >> text=Follow-up date set.")
+        pg.wait_for_selector("[data-follow-up-tomorrow]", state="detached")
+        self.assertEqual(self.listed("Follow-up Co")["follow_up_on"], tomorrow)
+
+        pg.click("[data-go=board]")
+        self.add(pg, "Future follow-up Co", "Analyst")
+        pg.click(".card >> text=Future follow-up Co")
+        pg.fill("[data-interview-form] input[name=starts_at]", "2020-01-02T10:00")
+        pg.click("[data-interview-form] button[type=submit]")
+        pg.fill("[data-fu]", tomorrow)
+        pg.dispatch_event("[data-fu]", "change")
+        pg.wait_for_selector("[data-follow-up-tomorrow]", state="detached")
+
+        pg.click("[data-go=board]")
+        self.add(pg, "Closed interview Co", "Analyst")
+        pg.click(".card >> text=Closed interview Co")
+        pg.fill("[data-interview-form] input[name=starts_at]", "2020-01-02T10:00")
+        pg.click("[data-interview-form] button[type=submit]")
+        pg.click("[data-close=ghosted]")
+        pg.wait_for_selector(".banner")
+        self.assertEqual(pg.locator("[data-follow-up-tomorrow]").count(), 0)
+        self.assertEqual(self.errors, [])
+
+    def test_pulse_tab_counts_due_follow_ups(self):
+        # Issue #144: the Pulse tab carries the engine's own due count as a badge, so a due
+        # follow-up is visible without opening the tab. The count is pulse.follow_ups_due's
+        # length (due today or overdue); a future date never counts, 0 hides the badge, and the
+        # tab's name spells the number out ('Pulse, 2 follow-ups due').
+        pg = self.page()
+        tab = "[data-view=pulse]"
+        def badge():
+            return pg.locator(tab + " .tabcount")
+        # nothing due: no badge, and the tab keeps its plain name
+        self.assertEqual(badge().count(), 0)
+        self.assertIsNone(pg.get_attribute(tab, "aria-label"))
+        today = pg.evaluate("(() => { const t = new Date();"
+                            " return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; })()")
+        future = pg.evaluate("(() => { const t = new Date(); t.setDate(t.getDate() + 30);"
+                             " return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; })()")
+        # a future follow-up is not due: still hidden
+        self.add_with_follow_up(pg, "Future Co", "Analyst", future)
+        self.assertEqual(badge().count(), 0)
+        self.assertIsNone(pg.get_attribute(tab, "aria-label"))
+        # due today: one, spelled out in the label
+        self.add_with_follow_up(pg, "Today Co", "Analyst", today)
+        self.assertEqual(badge().inner_text(), "1")
+        self.assertEqual(pg.get_attribute(tab, "aria-label"), "Pulse, 1 follow-up due")
+        # overdue: two, and the label counts both (the plural form)
+        self.add_with_follow_up(pg, "Overdue Co", "Analyst", "2020-01-01")
+        self.assertEqual(badge().inner_text(), "2")
+        self.assertEqual(pg.get_attribute(tab, "aria-label"), "Pulse, 2 follow-ups due")
+        # the badge is the engine's due list, not a second calculation: /api/pulse and the Pulse
+        # view's Follow-ups due panel both say the same number
+        self.assertEqual(len(json.loads(self.s.call("GET", "/api/pulse")[1])["follow_ups_due"]), 2)
+        pg.click(tab)
+        pg.wait_for_selector("text=Applications per week")
+        self.assertEqual(pg.locator("section:has(h3:text('Follow-ups due')) .fu").count(), 2)
+        # clearing the overdue date drops it from the tab too
+        pg.click("[data-view=board]")
+        pg.click(".card >> text=Overdue Co")
+        pg.wait_for_selector("[data-fu-clear]")
+        pg.click("[data-fu-clear]")
+        pg.wait_for_function("document.querySelector('[data-view=pulse]').getAttribute('aria-label') === 'Pulse, 1 follow-up due'")
+        self.assertEqual(badge().inner_text(), "1")
+        # and clearing the last one hides the badge again
+        pg.click("[data-view=board]")
+        pg.click(".card >> text=Today Co")
+        pg.wait_for_selector("[data-fu-clear]")
+        pg.click("[data-fu-clear]")
+        pg.wait_for_function("!document.querySelector('[data-view=pulse]').hasAttribute('aria-label')")
+        self.assertEqual(badge().count(), 0)
+        self.assertEqual(self.errors, [])
+
+    def test_board_columns_lead_with_overdue_follow_ups(self):
+        # Issue #238: the board is ordered by stage_changed_at, so a follow-up three weeks overdue
+        # could sit below fresh cards. Each column now leads with the follow-ups due, most overdue
+        # first, then the rest in the board's own order. Adding three jobs in the wrong date order and
+        # one with no follow-up proves the leading order comes from the due dates, not from the order
+        # the cards happened to be added in.
+        pg = self.page()
+        self.add_with_follow_up(pg, "Newest Due Co", "Analyst", "2020-09-01")
+        self.add_with_follow_up(pg, "Oldest Due Co", "Analyst", "2020-01-01")
+        self.add_with_follow_up(pg, "Middle Due Co", "Analyst", "2020-06-01")
+        self.add(pg, "Fresh Co", "Analyst")  # no follow-up: not due, so it comes after them
+        order = pg.eval_on_selector_all("[data-col='1'] .card b", "els => els.map((e) => e.textContent)")
+        self.assertEqual(order, ["Oldest Due Co", "Middle Due Co", "Newest Due Co", "Fresh Co"])
+        self.assertEqual(self.errors, [])
+
     def test_drag_and_drop(self):
         pg = self.page()
         self.add(pg, "Dragco", "Analyst")
@@ -298,6 +518,20 @@ class UI(unittest.TestCase):
         self.add(pg, "<img src=x onerror=window.__pwned=1>", "<b>t</b>")
         self.assertIsNone(pg.evaluate("window.__pwned"))
         self.assertIn("<img", pg.inner_text(".card"))
+
+    def test_job_view_escapes_source(self):
+        # Issue #103: the job view's "via" chip must escape the stored source like every other field.
+        pg = self.page()
+        pg.click("[data-add]")
+        pg.fill("input[name=company]", "Src Co"); pg.fill("input[name=title]", "Analyst")
+        pg.fill("input[name=source]", "<img src=x onerror=window.__pwned=1>")
+        pg.click("form[data-form=add] button[type=submit]")
+        pg.wait_for_selector(".hero h2")
+        self.assertIsNone(pg.evaluate("window.__pwned"))
+        self.assertEqual(pg.locator(".hero img").count(), 0)
+        self.assertIn("<img", pg.inner_text(".hero .chips"))
+        self.assertEqual(self.errors, [])
+        pg.context.close()
 
     def test_pulse_and_backup_restore(self):
         pg = self.page()
@@ -324,6 +558,77 @@ class UI(unittest.TestCase):
             pg.click("[data-export-csv]")
         self.assertTrue(Path(dl.value.path()).read_text().startswith("company"))
 
+    def test_last_backup_line_and_reminder(self):
+        # Issue #212: the Data tab tells the user when they last backed up, and nudges
+        # calmly when the only copy on earth is missing or stale. Nothing shows with
+        # no jobs (there is nothing to protect).
+        pg = self.page()
+        pg.click("[data-view=data]")
+        pg.wait_for_selector("[data-backup]")
+        self.assertEqual(pg.locator(".backup-when").count(), 0)
+        self.assertEqual(pg.locator(".backup-remind").count(), 0)
+        # a job on the board makes the reminder appear
+        pg.click("[data-view=board]")  # [data-add] lives on the board, not the Data tab
+        self.add(pg, "Backup Co", "Analyst")
+        pg.click("[data-view=data]")
+        pg.wait_for_selector(".backup-remind")
+        self.assertIn("keep your job search safe", pg.inner_text(".backup-remind"))
+        # the nudge is a plain hint: no warn/danger colour class that implies an alarm
+        self.assertEqual(pg.get_attribute(".backup-remind", "class"), "hint backup-remind")
+        self.assertEqual(pg.locator(".backup-when").count(), 0)  # no date yet
+        # a successful download records today and shows the date above the button
+        with pg.expect_download() as dl:
+            pg.click("[data-backup]")
+        pg.wait_for_selector(".backup-when")
+        today = pg.evaluate("(() => { const t = new Date();"
+                            " return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; })()")
+        self.assertEqual(pg.evaluate("localStorage.getItem('jobledger.lastBackup')"), today)
+        self.assertIn("Last backup:", pg.inner_text(".backup-when"))
+        self.assertEqual(pg.locator(".backup-remind").count(), 0)  # fresh backup, no nudge
+        # thirteen days: still fresh enough; no nudge, date still shown
+        fresh = pg.evaluate("(() => { const t = new Date(); t.setDate(t.getDate() - 13);"
+                            " return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; })()")
+        pg.evaluate("(v) => localStorage.setItem('jobledger.lastBackup', v)", fresh)
+        pg.click("[data-view=board]"); pg.click("[data-view=data]")
+        pg.wait_for_selector(".backup-when")
+        self.assertEqual(pg.locator(".backup-remind").count(), 0)
+        # fourteen days: stale, so the reminder is back
+        stale = pg.evaluate("(() => { const t = new Date(); t.setDate(t.getDate() - 14);"
+                             " return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; })()")
+        pg.evaluate("(v) => localStorage.setItem('jobledger.lastBackup', v)", stale)
+        pg.click("[data-view=board]"); pg.click("[data-view=data]")
+        pg.wait_for_selector(".backup-remind")
+        self.assertIn("Last backup:", pg.inner_text(".backup-when"))
+        # a value that is not a date we wrote is treated as "never backed up"
+        pg.evaluate("localStorage.setItem('jobledger.lastBackup', 'not a date')")
+        pg.click("[data-view=board]"); pg.click("[data-view=data]")
+        pg.wait_for_selector(".backup-remind")
+        self.assertEqual(pg.locator(".backup-when").count(), 0)
+        self.assertEqual(self.errors, [])
+
+    def test_downloads_toast_their_result(self):
+        # Issue #111: on a phone the tap alone gives no feedback, so both download handlers
+        # have to confirm. A failed export must still show the server's error, not a success.
+        pg = self.page()
+        self.add(pg, "Toast Co", "Analyst")
+        pg.click(".card >> text=Toast Co")
+        pg.wait_for_selector("[data-ics]")
+        with pg.expect_download() as dl:
+            pg.click("[data-ics]")
+        self.assertIn("BEGIN:VEVENT", Path(dl.value.path()).read_text())
+        pg.wait_for_selector("#toast >> text=Calendar file downloaded.")
+        pg.click("[data-view=data]")
+        with pg.expect_download() as dl:
+            pg.click("[data-export-csv]")
+        pg.wait_for_selector("#toast >> text=Spreadsheet downloaded.")
+        # the error path still wins: a failing export toasts the failure and never the success
+        pg.route("**/api/export.csv", lambda route: route.fulfill(
+            status=500, content_type="application/json", body='{"error":"Export failed."}'))
+        pg.click("[data-export-csv]")
+        pg.wait_for_selector("#toast >> text=Export failed.")
+        self.assertNotIn("Spreadsheet downloaded.", pg.inner_text("#toast"))
+        self.assertEqual(self.errors, [])
+
     def test_bad_backup_file_rejected(self):
         pg = self.page()
         pg.click("[data-view=data]")
@@ -331,6 +636,34 @@ class UI(unittest.TestCase):
         pg.set_input_files("[data-restore-file]", str(bad))
         pg.wait_for_selector(".err")
         self.assertEqual(pg.locator("[data-restore-yes]").count(), 0)
+
+    def test_rejected_restore_keeps_confirm_and_resets_input(self):
+        # Issue #110: a restore the server rejects (here: a backup with no events array) used
+        # to disappear the confirm step with only a toast. The confirm must stay up with the
+        # error shown in place. Separately, the file input has to reset after reading so
+        # picking the very same file again fires change and re-opens the confirm.
+        pg = self.page()
+        bad = Path(tempfile.mkdtemp()) / "bad.json"
+        bad.write_text('{"app": "jobledger", "jobs": [{"company": "X", "title": "Y"}]}')
+        pg.click("[data-view=data]")
+        pg.set_input_files("[data-restore-file]", str(bad))
+        pg.wait_for_selector("[data-restore-yes]")
+        # the value is cleared as soon as the file has been read
+        self.assertEqual(pg.evaluate("document.querySelector('[data-restore-file]').value"), "")
+        # re-picking the same file works, not just picking a different one
+        pg.set_input_files("[data-restore-file]", str(bad))
+        pg.wait_for_selector("[data-restore-yes]")
+        self.assertEqual(pg.evaluate("document.querySelector('[data-restore-file]').value"), "")
+        # Replace my data: the server rejects it, but the confirm panel must stay up with the
+        # error shown in place so the user can just try again (or pick a different file)
+        pg.click("[data-restore-yes]")
+        pg.wait_for_selector(".err")
+        self.assertTrue(pg.locator("[data-restore-yes]").is_visible(), "confirm panel must stay on failure")
+        self.assertIn("backup", pg.inner_text(".err"))
+        # cancelling afterwards still clears the panel (regression: the failure does not pin it)
+        pg.click("[data-restore-no]")
+        pg.wait_for_selector("[data-restore-yes]", state="detached")
+        self.assertEqual(self.errors, [])
 
     def test_phone_width_has_no_sideways_page_scroll(self):
         pg = self.page(w=390, h=800)
@@ -367,6 +700,7 @@ class UI(unittest.TestCase):
         pg.click("[data-move-to='2']")
         pg.wait_for_selector("[data-col='2'] .card >> text=Acme Corp")
         self.assertEqual(pg.locator("[data-col='1'] .card").count(), 0)
+        pg.wait_for_function("document.querySelector('.toast').textContent.includes('Moved to Screen')")
         self.assertIn("Moved to Screen", pg.inner_text(".toast"))
         # toggle open, then Escape dismisses with the job unmoved
         pg.click("[data-move]")
@@ -375,6 +709,93 @@ class UI(unittest.TestCase):
         pg.wait_for_selector(".movemenu", state="detached")
         self.assertEqual(pg.locator("[data-col='2'] .card").count(), 1)
         self.assertEqual(self.errors, [])
+
+    def test_board_card_shortcuts(self):
+        # Issue #46 (A-6): the two most frequent maintenance taps sit on the board card itself,
+        # so neither costs opening the job. Contacted is hidden until the job has a person on it.
+        pg = self.page()
+        self.add(pg, "Shortcut Co", "Analyst")
+        card = pg.locator(".card:has-text('Shortcut Co')")
+        self.assertEqual(card.locator("[data-card-contacted]").count(), 0)
+        self.assertEqual(card.locator("[data-card-fu]").count(), 1)
+        self.assertIn("Shortcut Co", card.locator("[data-card-fu]").get_attribute("aria-label"))
+        want = pg.evaluate("(() => { const t = new Date(); t.setDate(t.getDate() + 7);"
+                           " return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; })()")
+        # keyboard reachable, and the tap does not open the job
+        pg.focus(".card:has-text('Shortcut Co') [data-card-fu]")
+        pg.keyboard.press("Enter")
+        pg.wait_for_function("(w) => fetch('/api/jobs').then((r) => r.json())"
+                             ".then((js) => js.some((x) => x.company === 'Shortcut Co' && x.follow_up_on === w))", arg=want)
+        self.assertEqual(pg.locator(".board").count(), 1)  # still on the board
+        pg.wait_for_function("document.querySelector('.toast').textContent.includes('Follow-up set for')")
+        self.assertIn("Follow-up set for", pg.inner_text(".toast"))
+        # a job with a person gets the Contacted action; the stamp goes to that first contact
+        pg.click(".card >> text=Shortcut Co")
+        pg.wait_for_selector("[data-contact-form]")
+        pg.fill("[data-contact-form] input[name=name]", "Dana Lee")
+        pg.click("[data-contact-form] button")
+        pg.wait_for_selector("text=Dana Lee")
+        pg.click("[data-go=board]")
+        card = pg.locator(".card:has-text('Shortcut Co')")
+        self.assertEqual(card.locator("[data-card-contacted]").count(), 1)
+        self.assertIn("Dana Lee", card.locator("[data-card-contacted]").get_attribute("aria-label"))
+        today = pg.evaluate("(() => { const t = new Date();"
+                            " return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; })()")
+        pg.click(".card:has-text('Shortcut Co') [data-card-contacted]")
+        pg.wait_for_function("(t) => fetch('/api/jobs').then((r) => r.json())"
+                             ".then((js) => (js.find((x) => x.company === 'Shortcut Co').contacts[0] || {}).last_contacted_on === t)", arg=today)
+        self.assertEqual(pg.locator(".board").count(), 1)
+        pg.wait_for_function("document.querySelector('.toast').textContent.includes('Marked Dana Lee contacted today')")
+        self.assertIn("Marked Dana Lee contacted today", pg.inner_text(".toast"))
+        job = self.listed("Shortcut Co")
+        self.assertEqual(job["follow_up_on"], want)
+        self.assertEqual(job["contacts"][0]["last_contacted_on"], today)
+        # the card's other affordances still work: the Move menu opens on the same card
+        self.assertEqual(pg.locator("[data-move]").count(), 1)
+        self.assertEqual(self.errors, [])
+
+    def test_job_view_advance_button_and_stage_labels(self):
+        # Issue #71: the job view offers the next stage in one tap, keeps the stage
+        # buttons' aria-pressed, and never clips a stage name at phone width.
+        pg = self.page(w=390, h=800)
+        self.add(pg, "Advance Co", "Analyst")  # Applied = stage 1
+        pg.click(".card >> text=Advance Co")
+        pg.wait_for_selector(".hero")
+        # the primary button names the stage one step ahead
+        self.assertEqual(pg.locator("[data-advance]").count(), 1)
+        self.assertIn("Move to Screen", pg.inner_text("[data-advance]"))
+        # the stage track keeps aria-pressed on its buttons
+        for i in range(5):
+            self.assertEqual(pg.get_attribute(f"[data-stage='{i}']", "aria-pressed"),
+                             "true" if i == 1 else "false")
+        # at 390px no stage name clips: each step's content fits its box
+        steps = pg.locator(".step")
+        self.assertEqual(steps.count(), 5)
+        for i in range(steps.count()):
+            step = steps.nth(i)
+            name = step.inner_text()
+            self.assertLessEqual(step.evaluate("e => e.scrollWidth"), step.evaluate("e => e.clientWidth"), name)
+        # one tap advances a stage and toasts
+        pg.click("[data-advance]")
+        pg.wait_for_selector("[data-stage='2'][aria-pressed='true']")
+        pg.wait_for_function("document.querySelector('.toast').textContent.includes('Moved to Screen')")
+        self.assertIn("Moved to Screen", pg.inner_text(".toast"))
+        self.assertIn("Move to Interview", pg.inner_text("[data-advance]"))
+        # a closed job hides the button entirely, at any stage
+        pg.click("[data-close=ghosted]")
+        pg.wait_for_selector(".banner")
+        self.assertEqual(pg.locator("[data-advance]").count(), 0)
+        pg.click("[data-reopen]")
+        pg.wait_for_selector(".banner", state="detached")
+        self.assertEqual(pg.locator("[data-advance]").count(), 1)
+        # walking to Offer ends the offer to advance (there is no stage beyond it)
+        pg.click("[data-advance]")
+        pg.wait_for_selector("[data-stage='3'][aria-pressed='true']")
+        pg.click("[data-advance]")
+        pg.wait_for_selector("[data-stage='4'][aria-pressed='true']")
+        self.assertEqual(pg.locator("[data-advance]").count(), 0)
+        self.assertEqual(self.errors, [])
+        pg.context.close()
 
     def test_board_move_menu_keyboard_focus(self):
         # Issue #19: render() replaces the board DOM; opening/closing the Move
@@ -408,6 +829,79 @@ class UI(unittest.TestCase):
         self.assertEqual(pg.evaluate("document.activeElement.getAttribute('data-move')"), move_id)
         self.assertEqual(self.errors, [])
 
+    def test_view_focus_and_tablist_keys(self):
+        # Focus follows view changes into #view (once per change), the tablist works from the keyboard,
+        # and closing the add/edit form returns focus to the control that opened it.
+        pg = self.page()
+        self.add(pg, "Acme Corp", "Data Analyst")
+        pg.focus("[data-col='1'] .cardbody")
+        pg.keyboard.press("Enter")  # open the job with the keyboard
+        pg.wait_for_selector(".hero h2")
+        self.assertTrue(pg.evaluate("document.getElementById('view').contains(document.activeElement)"))
+        self.assertEqual(pg.get_attribute("#view", "role"), "tabpanel")
+        self.assertEqual(pg.get_attribute("#view", "aria-labelledby"), "tab-job")
+        self.assertEqual(pg.get_attribute("#tab-board", "aria-controls"), "view")
+        self.assertEqual(pg.get_attribute("[data-view=job]", "tabindex"), "0")
+        self.assertEqual(pg.get_attribute("[data-view=board]", "tabindex"), "-1")
+        # Edit form: cancelling returns focus to Edit details.
+        pg.focus("[data-edit]")
+        pg.keyboard.press("Enter")
+        pg.wait_for_selector("form[data-form=edit]")
+        pg.focus("form[data-form=edit] [data-cancel-form]")
+        pg.keyboard.press("Enter")
+        pg.wait_for_selector("form[data-form=edit]", state="detached")
+        self.assertTrue(pg.evaluate("document.activeElement.matches('[data-edit]')"))
+        # Arrow keys, Home and End move focus between tabs; they wrap at both ends.
+        pg.focus("[data-view=job]")
+        pg.keyboard.press("ArrowRight")
+        self.assertEqual(pg.evaluate("document.activeElement.dataset.view"), "pulse")
+        pg.keyboard.press("End")
+        self.assertEqual(pg.evaluate("document.activeElement.dataset.view"), "data")
+        pg.keyboard.press("ArrowRight")
+        self.assertEqual(pg.evaluate("document.activeElement.dataset.view"), "board")
+        pg.keyboard.press("ArrowLeft")
+        self.assertEqual(pg.evaluate("document.activeElement.dataset.view"), "data")
+        pg.keyboard.press("Home")
+        self.assertEqual(pg.evaluate("document.activeElement.dataset.view"), "board")
+        # Activating a tab switches the view and moves focus into #view.
+        pg.keyboard.press("Enter")
+        pg.wait_for_selector(".board")
+        self.assertTrue(pg.evaluate("document.getElementById('view').contains(document.activeElement)"))
+        # Cancelling the add form returns focus to Add job.
+        pg.click("[data-add]")
+        pg.wait_for_selector("form[data-form=add]")
+        pg.focus("form[data-form=add] [data-cancel-form]")
+        pg.keyboard.press("Enter")
+        pg.wait_for_selector("form[data-form=add]", state="detached")
+        self.assertTrue(pg.evaluate("document.activeElement.matches('[data-add]')"))
+        self.assertEqual(self.errors, [])
+
+    def test_focus_on_job_add_and_restore_confirm(self):
+        # Opening these views replaces #view's contents; focus must remain in the
+        # view or move to a meaningful control instead of falling back to <body>.
+        pg = self.page()
+        self.add(pg, "Focus Co", "Analyst")
+        pg.click("[data-col='1'] .cardbody")
+        pg.wait_for_selector(".hero h2")
+        self.assertFalse(pg.evaluate("document.activeElement === document.body"))
+        self.assertTrue(pg.evaluate("document.getElementById('view').contains(document.activeElement)"))
+
+        pg.click("[data-go=board]")
+        pg.click("[data-add]")
+        pg.wait_for_selector("form[data-form=add]")
+        self.assertFalse(pg.evaluate("document.activeElement === document.body"))
+        self.assertTrue(pg.evaluate("document.getElementById('view').contains(document.activeElement)"))
+
+        pg.click("[data-cancel-form]")
+        pg.click("[data-view=data]")
+        backup = Path(tempfile.mkdtemp()) / "backup.json"
+        backup.write_text(json.dumps({"app": "jobledger", "jobs": [], "events": []}))
+        pg.set_input_files("[data-restore-file]", str(backup))
+        pg.wait_for_selector("[data-restore-yes]")
+        self.assertFalse(pg.evaluate("document.activeElement === document.body"))
+        self.assertTrue(pg.evaluate("document.getElementById('view').contains(document.activeElement)"))
+        self.assertEqual(self.errors, [])
+
     def test_touch_board_hint(self):
         # Req. 9: on touch devices the board hint must not describe drag-and-drop
         ctx = self.browser.new_context(viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
@@ -423,8 +917,8 @@ class UI(unittest.TestCase):
 
     def test_req12_phone_touch_sizing_and_board(self):
         # Req. 12 (U-1): primary controls reach >=44px touch height at phone widths only;
-        # (U-2): the board snap-scrolls one column at a time and the stage strip jumps to columns;
-        # (U-3): the small-text floor (12px labels / 13px hints) applies at phone widths.
+        # (U-2, as superseded by DESIGN W4 / #140): at phone widths the board shows one stage at a time,
+        # switched from the stage strip (no sideways scroll); (U-3): the small-text floor (12px labels / 13px hints).
         pg = self.page(w=390, h=800)
         tab_h = pg.evaluate("document.querySelector('.tab').getBoundingClientRect().height")
         self.assertGreaterEqual(tab_h, 44, "tab")
@@ -434,18 +928,15 @@ class UI(unittest.TestCase):
         self.assertGreaterEqual(strip_fs, 12, "strip label")
         hint_fs = float(pg.evaluate("getComputedStyle(document.querySelector('p.hint')).fontSize").replace("px", ""))
         self.assertGreaterEqual(hint_fs, 13, "hint")
-        snap = pg.evaluate("getComputedStyle(document.querySelector('.board')).scrollSnapType")
-        self.assertEqual(snap, "x mandatory")
-        align = pg.evaluate("getComputedStyle(document.querySelector('.col')).scrollSnapAlign")
-        self.assertEqual(align, "start")
-        # strip as column jumper: tapping a stage scrolls its column into view
+        self.assertEqual(pg.locator(".board .col:visible").count(), 1)
+        # strip as stage switch: tapping a stage shows its column and only that one
         pg.click("#strip div[data-jump='2']")
-        pg.wait_for_function("document.querySelector('.board').scrollLeft > 50")
-        # keyboard path on the same jumper
-        pg.evaluate("document.querySelector('.board').scrollLeft = 0")
+        self.assertEqual(pg.locator(".board .col:visible").get_attribute("aria-label"), "Screen")
+        self.assertEqual(pg.evaluate("document.querySelector('.board').scrollLeft"), 0)
+        # keyboard path on the same switch
         pg.focus("#strip div[data-jump='4']")
         pg.keyboard.press("Enter")
-        pg.wait_for_function("document.querySelector('.board').scrollLeft > 100")
+        self.assertEqual(pg.locator(".board .col:visible").get_attribute("aria-label"), "Offer")
         # job view: stage steps reach the touch target too
         self.add(pg, "Phone Co", "Role")
         pg.click(".cardbody")
@@ -460,6 +951,378 @@ class UI(unittest.TestCase):
         self.assertLess(btn_h2, 44, "desktop button stays small")
         snap2 = pg2.evaluate("getComputedStyle(document.querySelector('.board')).scrollSnapType")
         self.assertEqual(snap2, "none")
+        self.assertEqual(self.errors, [])
+
+    def test_issue67_phone_touch_targets_are_48px(self):
+        # Issue #67: every control the item names paints at least 48x48 at a phone width, on a
+        # populated board, a job view and the Data tab; the prep row is one 48px target with a
+        # >=24px box inside it; and none of it leaks into the desktop layout.
+        pg = self.page(w=390, h=800)
+        self.add(pg, "Target Co", "Analyst")
+        # a populated search adds the Clear search .linkbtn; the Move menu adds .menui
+        pg.fill("[data-search]", "Target")
+        pg.wait_for_selector(".search-count")
+        pg.click("[data-move]")
+        pg.wait_for_selector(".movemenu")
+        # the update prompt and the Drive sync pill only render on their own triggers (an
+        # update check, a lapsed sync grant); inject one of each so the CSS that ships is what
+        # this test measures — the same way the 360px toolbar test injects .pro-hint.
+        pg.evaluate("""() => {
+          const b = document.createElement('div');
+          b.className = 'banner update-banner';
+          b.innerHTML = '<button class="update-dismiss" type="button">\u00d7</button>';
+          document.body.prepend(b);
+          const g = document.createElement('button');
+          g.id = 'gsc'; g.textContent = 'Sync now';
+          document.body.appendChild(g);
+        }""")
+        self.assert_touch_targets(pg, [".tab", ".toolbar .btn", ".movebtn", ".menui", ".linkbtn",
+                                       ".strip div[data-jump]", ".update-dismiss", "#gsc",
+                                       "[data-search]"], "board")
+        # job view: the back button and the stage steps
+        pg.keyboard.press("Escape")
+        pg.wait_for_selector(".movemenu", state="detached")
+        pg.click(".cardbody")
+        pg.wait_for_selector(".hero")
+        pg.click("[data-prep-defaults]")
+        pg.wait_for_selector("[data-prep]")
+        self.assert_touch_targets(pg, [".back", ".step", ".hero .btn", "select[name=minutes]"], "job")
+        row = pg.evaluate(SIZE, ".prep-row")
+        self.assertGreaterEqual(row[1], 48, "prep row height")
+        box = pg.evaluate(SIZE, ".prep-row input[type=checkbox]")
+        self.assertGreaterEqual(box[0], 24, "prep checkbox width")
+        self.assertGreaterEqual(box[1], 24, "prep checkbox height")
+        # the label wraps the whole row, so a tap on the text toggles the box
+        pg.click(".prep-row span")
+        pg.wait_for_selector("[data-prep]:checked")
+        # Data tab: its buttons, the theme select and the resume textarea
+        pg.click("[data-view=data]")
+        pg.wait_for_selector("[data-resume-form]")
+        self.assert_touch_targets(pg, ["[data-backup]", "select[data-theme]",
+                                       "[data-resume-form] textarea"], "data")
+        # desktop (>560px) is unchanged: the same controls keep their compact size
+        pg2 = self.page(w=1280, h=900)
+        self.add(pg2, "Desktop Co", "Analyst")
+        for sel in (".tab", ".toolbar .btn", ".movebtn"):
+            self.assertLess(pg2.evaluate(SIZE, sel)[1], 48, "desktop %s height" % sel)
+        pg2.click(".cardbody")
+        pg2.wait_for_selector(".hero")
+        pg2.click("[data-prep-defaults]")
+        pg2.wait_for_selector("[data-prep]")
+        self.assertLess(pg2.evaluate(SIZE, ".prep-row")[1], 48, "desktop prep row stays inline")
+        self.assertLess(pg2.evaluate(SIZE, ".prep-row input[type=checkbox]")[0], 48, "desktop checkbox keeps its native size")
+        self.assertEqual(self.errors, [])
+
+    def test_tab_through_board_shows_focus_ring(self):
+        # Issue #75: tabbing through the board must paint a real ring on every listed control
+        # it lands on — card body and Move button included, not just bare <button>/<a> — and
+        # the ring has to be the 2px accent ring at a 2px offset, not the UA default.
+        pg = self.page()
+        self.add(pg, "Acme Corp", "Data Analyst")
+        pg.evaluate("document.activeElement.blur()")
+        seen = {}
+        for _ in range(30):
+            pg.keyboard.press("Tab")
+            ring = self.ring(pg)
+            if not ring:
+                continue
+            self.assertGreater(ring["width"], 0, "focused element paints no ring")
+            for sel in ring["matches"]:
+                seen[sel] = ring
+        for sel in (".tab", ".cardbody", ".movebtn"):
+            self.assertIn(sel, seen, "tabbing never reached " + sel)
+            self.assert_ring(seen[sel], sel)
+        # the Move menu opened from the keyboard rings its items too
+        pg.focus("[data-move]")
+        pg.keyboard.press("Enter")
+        pg.wait_for_selector(".movemenu")
+        pg.keyboard.press("Tab")
+        self.assert_ring(self.ring(pg), ".menui")
+        pg.keyboard.press("Escape")
+        pg.wait_for_selector(".movemenu", state="detached")
+        # job view: the stage track's steps. A programmatic focus() after a mouse click keeps
+        # Chromium in pointer modality, so :focus-visible never matches there — Tab is the
+        # only honest way to land on the step with the keyboard ring the stylesheet promises.
+        pg.click(".cardbody")
+        pg.wait_for_selector(".hero")
+        step_ring = None
+        for _ in range(40):
+            pg.keyboard.press("Tab")
+            ring = self.ring(pg)
+            if ring and ".step" in ring["matches"]:
+                step_ring = ring
+                break
+        self.assertIsNotNone(step_ring, "tabbing never reached .step")
+        self.assert_ring(step_ring, ".step")
+        self.assertEqual(self.errors, [])
+
+    def test_forced_colors_and_prefers_contrast_borders(self):
+        # Issue #75: the glass edges are translucent and vanish when the OS forces colors or
+        # the user asks for more contrast, so every surface needs a solid, measurable border.
+        cases = (
+            ({"forced_colors": "active"}, {".card": 1, ".col": 1, ".btn": 1, "input": 1, ".panel": 1, ".step": 1, ".pill": 1}),
+            ({"contrast": "more"}, {".card": 2, ".col": 2, ".btn": 2, "input": 2, ".panel": 2, ".step": 1, ".pill": 1}),
+        )
+        for media, floors in cases:
+            try:
+                pg = self.page(**media)
+            except TypeError:  # this Playwright predates emulation for this media feature
+                self.skipTest("playwright cannot emulate %s" % ", ".join(media))
+            pg.click("[data-add]")
+            pg.fill("input[name=company]", "Contrast Co"); pg.fill("input[name=title]", "Analyst")
+            pg.fill("textarea[name=description]", "- Experience with SQL")
+            pg.click("form[data-form=add] button[type=submit]")
+            pg.wait_for_selector(".hero h2")
+            # a resume match gives the job view real .pill elements to measure
+            pg.click("[data-view=data]")
+            pg.fill("[data-resume-form] textarea", "- Built SQL reports")
+            pg.click("[data-resume-form] button")
+            pg.wait_for_selector(".toast.on")
+            pg.click("[data-view=board]")
+            self.assert_border(pg, {s: f for s, f in floors.items() if s in (".card", ".col", ".btn", "input")}, media)
+            pg.click(".cardbody")
+            pg.wait_for_selector(".req")
+            self.assert_border(pg, {s: f for s, f in floors.items() if s in (".panel", ".step", ".pill")}, media)
+            pg.context.close()
+        self.assertEqual(self.errors, [])
+
+    def test_phone_toolbar_at_360px(self):
+        # Issue #76: at 360px the search takes its own row, Add job is full-width with a
+        # 48px target, and a Play-build-style Free tier counter sits on its own line.
+        # The Play build is the only place .pro-hint renders; inject one so the layout
+        # we ship is what this test measures regardless of build variant.
+        pg = self.page(w=360, h=740)
+        self.add(pg, "Toolbar Co", "Role")
+        pg.evaluate(
+            "() => { const s = document.createElement('span'); s.className = 'hint mono pro-hint';"
+            " s.setAttribute('role', 'status'); s.textContent = 'Free tier: 1/20 applications';"
+            " document.querySelector('.toolbar').appendChild(s); }"
+        )
+        toolbar_overflow = pg.evaluate(
+            "document.querySelector('.toolbar').scrollWidth - document.querySelector('.toolbar').clientWidth"
+        )
+        self.assertLessEqual(toolbar_overflow, 0, "toolbar has no horizontal overflow at 360px")
+        # scoped to the toolbar: an empty Saved column renders a second data-add button (Issue #73)
+        for sel in ("[data-search]", ".toolbar [data-add]", ".pro-hint"):
+            self.assertTrue(pg.locator(sel).is_visible(), sel)
+        # search on its own row: its bottom is at or above the Add button's top
+        search_rect = pg.evaluate("JSON.parse(JSON.stringify(document.querySelector('.search').getBoundingClientRect()))")
+        add_rect = pg.evaluate("JSON.parse(JSON.stringify(document.querySelector('[data-add]').getBoundingClientRect()))")
+        hint_rect = pg.evaluate("JSON.parse(JSON.stringify(document.querySelector('.pro-hint').getBoundingClientRect()))")
+        self.assertGreaterEqual(add_rect["top"], search_rect["bottom"] - 0.5, "Add button wraps below search")
+        self.assertGreaterEqual(hint_rect["top"], add_rect["bottom"] - 0.5, "Free tier counter wraps below Add")
+        # Add job is full-width (spans the toolbar) with a >=48px target
+        tb_rect = pg.evaluate("JSON.parse(JSON.stringify(document.querySelector('.toolbar').getBoundingClientRect()))")
+        self.assertAlmostEqual(add_rect["left"], tb_rect["left"], delta=2)
+        self.assertAlmostEqual(add_rect["right"], tb_rect["right"], delta=2)
+        self.assertGreaterEqual(add_rect["height"], 48, "Add job is a 48px target")
+        self.assertEqual(self.errors, [])
+        pg.context.close()
+
+    def test_phone_toolbar_at_390px(self):
+        # Issue #76: same stacking rules hold at 390px, without injecting the Play-build-only counter.
+        pg = self.page(w=390, h=800)
+        self.add(pg, "Toolbar Co", "Role")
+        toolbar_overflow = pg.evaluate(
+            "document.querySelector('.toolbar').scrollWidth - document.querySelector('.toolbar').clientWidth"
+        )
+        self.assertLessEqual(toolbar_overflow, 0, "toolbar has no horizontal overflow at 390px")
+        self.assertTrue(pg.locator("[data-search]").is_visible())
+        self.assertTrue(pg.locator(".toolbar [data-add]").is_visible())
+        search_rect = pg.evaluate("JSON.parse(JSON.stringify(document.querySelector('.search').getBoundingClientRect()))")
+        add_rect = pg.evaluate("JSON.parse(JSON.stringify(document.querySelector('[data-add]').getBoundingClientRect()))")
+        self.assertGreaterEqual(add_rect["top"], search_rect["bottom"] - 0.5, "Add button wraps below search")
+        self.assertGreaterEqual(add_rect["height"], 48, "Add job is a 48px target")
+        self.assertEqual(self.errors, [])
+        pg.context.close()
+
+    def test_board_hint_collapses_after_first_open(self):
+        # Issue #76: the how-to hint shows until the first card is opened or moved, then
+        # collapses; the collapsed state survives a reload via localStorage.
+        pg = self.page(w=390, h=800)
+        self.assertEqual(pg.locator("p.hint.board-hint").count(), 1)
+        self.add(pg, "Acme Corp", "Analyst")
+        # adding a job (even through its auto-open) does NOT itself collapse the hint
+        self.assertEqual(pg.locator("p.hint.board-hint").count(), 1)
+        pg.click(".card >> text=Acme Corp")   # explicit card open
+        pg.click("[data-go=board]")
+        self.assertEqual(pg.locator("p.hint.board-hint").count(), 0)
+        pg.reload(); pg.wait_for_selector(".board")
+        self.assertEqual(pg.locator("p.hint.board-hint").count(), 0)
+        self.assertEqual(self.errors, [])
+        pg.context.close()
+
+    def test_board_hint_collapses_after_first_move(self):
+        # Issue #76: a move from the board (Move menu) also retires the hint.
+        pg = self.page(w=390, h=800)
+        self.assertEqual(pg.locator("p.hint.board-hint").count(), 1)
+        self.add(pg, "Moveco", "Analyst")
+        self.assertEqual(pg.locator("p.hint.board-hint").count(), 1)
+        pg.click("[data-move]")          # opens the move menu, no hint change
+        pg.wait_for_selector(".movemenu")
+        pg.click("[data-move-to='2']")   # moveTo() → hint collapses
+        # at phone width only the selected stage shows (DESIGN W4, #140): the moved card is attached, not visible
+        pg.wait_for_selector("[data-col='2'] .card >> text=Moveco", state="attached")
+        self.assertEqual(pg.locator("p.hint.board-hint").count(), 0)
+        self.assertEqual(self.errors, [])
+        pg.context.close()
+
+    def test_empty_board_states(self):
+        # Issue #73: the first-run board offers the Add job form and says where the data lives;
+        # a board holding only Saved jobs still tells every other column how a job gets in.
+        pg = self.page()
+        first = pg.locator("[data-first-run]")
+        self.assertEqual(first.count(), 1)
+        self.assertIn("Add your first job", first.locator("button[data-add]").inner_text())
+        self.assertNotRegex(first.inner_text(), r"(?i)\bAI\b")  # DESIGN.md section 2: no product jargon
+        self.assertIn("Add job", pg.inner_text("[data-col='0'] .empty"))
+        for i in (1, 2, 3, 4):
+            self.assertIn("Drop a job here", pg.inner_text(f"[data-col='{i}'] .empty"))
+        # the empty state's button opens the very same Add job form as the toolbar's
+        first.locator("button[data-add]").click()
+        pg.wait_for_selector("form[data-form=add]")
+        pg.fill("input[name=company]", "Saved Co")
+        pg.fill("input[name=title]", "Analyst")
+        pg.select_option("select[name=stage]", label="Saved")
+        pg.click("form[data-form=add] button[type=submit]")
+        pg.wait_for_selector(".hero h2")
+        pg.click("[data-go=board]")
+        # first run is over: the block is gone, the one card sits in Saved, the rest still explain themselves
+        self.assertEqual(pg.locator("[data-first-run]").count(), 0)
+        self.assertEqual(pg.locator(".board .card").count(), 1)
+        self.assertEqual(pg.locator("[data-col='0'] .card").count(), 1)
+        self.assertEqual(pg.locator("[data-col='0'] .empty").count(), 0)
+        for i in (1, 2, 3, 4):
+            self.assertIn("Drop a job here", pg.inner_text(f"[data-col='{i}'] .empty"))
+        # touch: there is no drag, so the columns name the Move button on the card instead
+        ctx = self.browser.new_context(viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
+        tp = ctx.new_page()
+        tp.on("pageerror", lambda e: self.errors.append(str(e)))
+        tp.goto(self.s.base + "/")
+        tp.wait_for_selector(".board")
+        for i in (1, 2, 3, 4):
+            self.assertIn("Move a job here from its Move button", tp.inner_text(f"[data-col='{i}'] .empty"))
+        self.assertEqual(self.errors, [])
+        ctx.close()
+
+    def test_add_form_remembers_starting_stage_and_source(self):
+        pg = self.page()
+        pg.click("[data-add]")
+        pg.fill("input[name=company]", "First Co")
+        pg.fill("input[name=title]", "Analyst")
+        pg.fill("input[name=source]", "Referral")
+        pg.select_option("select[name=stage]", label="Saved")
+        pg.click("form[data-form=add] button[type=submit]")
+        pg.wait_for_selector(".hero h2")
+        pg.click("[data-go=board]")
+        pg.click("[data-add]")
+        self.assertEqual(pg.input_value("input[name=company]"), "")
+        self.assertEqual(pg.input_value("input[name=title]"), "")
+        self.assertEqual(pg.input_value("input[name=url]"), "")
+        self.assertEqual(pg.input_value("input[name=source]"), "Referral")
+        self.assertEqual(pg.input_value("select[name=stage]"), "0")
+        pg.context.close()
+
+    def test_add_form_remembers_applied_stage(self):
+        # Review of #280: a stage-1 ('Applied') add must be remembered, not fall back to Saved.
+        pg = self.page()
+        pg.click("[data-add]")
+        pg.fill("input[name=company]", "Applied Co")
+        pg.fill("input[name=title]", "Analyst")
+        pg.select_option("select[name=stage]", label="Applied")
+        pg.click("form[data-form=add] button[type=submit]")
+        pg.wait_for_selector(".hero h2")
+        pg.click("[data-go=board]")
+        pg.click("[data-add]")
+        self.assertEqual(pg.input_value("select[name=stage]"), "1")
+        pg.context.close()
+
+    def test_add_form_storage_failure_does_not_block_add(self):
+        pg = self.page()
+        pg.evaluate("Object.defineProperty(Storage.prototype, 'setItem', { configurable: true, value() { throw new Error('storage denied'); } })")
+        pg.click("[data-add]")
+        pg.fill("input[name=company]", "Storage Co")
+        pg.fill("input[name=title]", "Analyst")
+        pg.fill("input[name=source]", "Referral")
+        pg.select_option("select[name=stage]", label="Saved")
+        pg.click("form[data-form=add] button[type=submit]")
+        pg.wait_for_selector(".hero h2")
+        self.assertEqual(self.listed("Storage Co")["stage"], 0)
+        pg.context.close()
+
+    def toast_text(self, pg, want):
+        """Wait for the toast region to carry exactly want (Issue #112 sets it a frame after the call)."""
+        pg.wait_for_function("(w) => document.getElementById('toast').textContent === w", arg=want)
+
+    def test_repeated_toast_is_announced_again(self):
+        # Issue #112: a role=status live region is announced only when its content changes, so
+        # two identical messages in a row ('Resume saved.' twice) were silent the second time.
+        # toast() clears the region and refills it on the next frame, making every call a change.
+        pg = self.page()
+        pg.click("[data-view=data]")
+        pg.fill("[data-resume-form] textarea", "- Built Python APIs")
+        pg.click("[data-resume-form] button")
+        self.toast_text(pg, "Resume saved.")
+        pg.evaluate("""() => {
+          window.__toastSeen = [];
+          const el = document.getElementById('toast');
+          new MutationObserver(() => window.__toastSeen.push(el.textContent))
+            .observe(el, {childList: true, characterData: true, subtree: true});
+        }""")
+        pg.fill("[data-resume-form] textarea", "- Built Python APIs")
+        pg.click("[data-resume-form] button")
+        pg.wait_for_function("() => (window.__toastSeen || []).includes('Resume saved.')")
+        seen = pg.evaluate("() => window.__toastSeen")
+        self.assertIn("", seen, "the live region was never cleared between two identical messages")
+        self.assertEqual([t for t in seen if t][-1], "Resume saved.")  # and refilled after the clear
+        self.assertLess(seen.index(""), seen.index("Resume saved."), "cleared before the text went back in")
+        self.assertEqual(self.errors, [])
+
+    def test_an_empty_toast_is_never_shown(self):
+        # Review of #133: toast() added .on before the frame that set the text, so the padded box
+        # showed empty for a frame (and a '.toast.on' wait returned before the text arrived, which
+        # failed test_play in CI). The observer runs before the next frame, so any .on with no text
+        # seen here is that empty state.
+        pg = self.page()
+        pg.click("[data-view=data]")
+        pg.evaluate("""() => {
+          window.__emptyShown = 0;
+          const el = document.getElementById('toast');
+          new MutationObserver(() => {
+            if (el.classList.contains('on') && !el.textContent) window.__emptyShown++;
+          }).observe(el, {attributes: true, childList: true, characterData: true, subtree: true});
+        }""")
+        pg.fill("[data-resume-form] textarea", "- Built Python APIs")
+        pg.click("[data-resume-form] button")
+        self.toast_text(pg, "Resume saved.")
+        self.assertEqual(pg.evaluate("window.__emptyShown"), 0, "the toast was shown with no text in it")
+        self.assertEqual(self.errors, [])
+
+    def test_toast_timer_is_not_shortened_by_an_earlier_message(self):
+        # Issue #112: each call arms its own dismiss timer, and an earlier one must not cut the
+        # newer message short. The first message's deadline is 2200ms after it is shown. The second
+        # arrives after 1000ms of that, so the check at 2300ms after the first is past the first
+        # deadline and before the second's, and it waits on the page clock rather than a fixed sleep.
+        pg = self.page()
+        pg.click("[data-view=data]")
+        pg.evaluate("""() => {
+          window.__shown = 0;
+          const el = document.getElementById('toast');
+          new MutationObserver(() => { if (el.textContent) window.__shown++; })
+            .observe(el, {childList: true, characterData: true, subtree: true});
+        }""")
+        pg.fill("[data-resume-form] textarea", "- Built Python APIs")
+        pg.click("[data-resume-form] button")
+        pg.wait_for_function("() => window.__shown >= 1")
+        first = pg.evaluate("performance.now()")  # at or after the first message was shown
+        pg.wait_for_function("(t) => performance.now() >= t", arg=first + 1000)
+        pg.fill("[data-resume-form] textarea", "- Built Python APIs with tests")
+        pg.click("[data-resume-form] button")
+        pg.wait_for_function("() => window.__shown >= 2")
+        pg.wait_for_function("(t) => performance.now() >= t", arg=first + 2300)
+        self.assertTrue(pg.evaluate("document.getElementById('toast').classList.contains('on')"),
+                        "an earlier message's timer cut the newer one short")
+        self.assertEqual(pg.inner_text("#toast"), "Resume saved.")
         self.assertEqual(self.errors, [])
 
     @unittest.skipUnless(SHOTS, "set JL_SHOTS=dir to save screenshots")
