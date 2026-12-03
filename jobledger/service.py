@@ -32,6 +32,10 @@ FIELD_LIMITS = {"company": 120, "title": 160, "location": 120, "pay": 80, "url":
 EDITABLE = ("company", "title", "location", "pay", "url", "posted_on", "description", "source")
 SOURCES = ("LinkedIn", "Indeed", "Company site", "Referral", "Recruiter", "Job board", "Other")  # suggestions; any text is allowed
 STAGE_MOVE = re.compile(r"^Moved from (\w+) to (\w+)\.$")
+# The words a close writes into the job's history. Never the stored key: the timeline is read by the
+# person, and the key itself is only written to a CSV status cell. The twin of CLOSED_TEXT /
+# closeEventText in src/engine/local.ts (Issue #294); change the two together.
+CLOSED_EVENT_TEXT = {"rejected": "Rejected.", "withdrawn": "Withdrew the application.", "ghosted": "No response."}
 CONTACT_COLS = ("id", "name", "role", "email", "last_contacted_on")
 # Issue #139: the column names a reader sees in their spreadsheet, so a rejected import names
 # the one cell to fix. A blank stage cell means Saved; anything else is named, never guessed at.
@@ -408,7 +412,7 @@ class Tracker:
             if r["closed_reason"] == reason:
                 return self.get_job(job_id)
             self.db.conn.execute("UPDATE jobs SET closed_reason = ?, updated_at = ? WHERE id = ?", (reason, self.clock(), job_id))
-            self._event(job_id, "closed", {"rejected": "Rejected.", "withdrawn": "Withdrew the application.", "ghosted": "No response. Marked as ghosted."}[reason])
+            self._event(job_id, "closed", CLOSED_EVENT_TEXT[reason])
             return self.get_job(job_id)
 
     def reopen(self, job_id: int) -> dict:

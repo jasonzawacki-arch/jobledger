@@ -8,6 +8,8 @@
 * A url field accepts any case of the scheme (clean / _clean), so the calendar details builders
   must too (postingLine / _posting_line): a lowercase-only check silently drops "Posting:" from
   every ics and Google Calendar link made from an HTTPS:// job.
+* Closing a job writes the same words into its history in both engines, and those words are what the
+  person reads ("No response.") — never the stored key the CSV status cell keeps (Issue #294).
 
 The TypeScript half is skipped when Node is not installed."""
 import json, shutil, subprocess, sys, unittest
@@ -17,7 +19,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))  # the repo root, so `python3 tests/test_engine_parity.py` runs like `unittest discover`
 from jobledger.db import Database  # noqa: E402
 from jobledger.reminders import _posting_line  # noqa: E402
-from jobledger.service import Tracker, ValidationError  # noqa: E402
+from jobledger.service import CLOSED_EVENT_TEXT, Tracker, ValidationError  # noqa: E402
 
 NODE = shutil.which("node")
 MESSAGE = "stage must be a number from 0 to 4"
@@ -238,6 +240,45 @@ class PostingLineParity(unittest.TestCase):
         self.assertIsNone(ts[POSTING_CASES.index("javascript:alert(1)")])
         self.assertIsNone(ts[POSTING_CASES.index("ftp://example.com/job")])
         self.assertIsNone(ts[POSTING_CASES.index("")])
+
+
+@unittest.skipUnless(NODE, "needs node")
+class CloseEventTextParity(unittest.TestCase):
+    """Issue #294: closing a job writes the same words into its history in both engines, and those
+    words are the ones the person reads — never the stored key the CSV status cell keeps."""
+
+    REASONS = ["rejected", "withdrawn", "ghosted"]
+
+    def setUp(self):
+        db = Database()
+        self.addCleanup(db.close)
+        self.t = Tracker(db, lambda: CLOCK)
+
+    def _engine_texts(self):
+        out = subprocess.run([NODE, str(ROOT / "tools/ts_eval.mjs"), str(ROOT / "src/engine/local.ts"), "closeEventText"],
+                             input=json.dumps([[r] for r in self.REASONS]), capture_output=True, text=True, timeout=120, cwd=ROOT)
+        if out.returncode:
+            raise AssertionError(out.stderr)
+        return json.loads(out.stdout)
+
+    def test_both_engines_close_a_job_with_the_same_words(self):
+        engine = self._engine_texts()
+        for reason, text in zip(self.REASONS, engine):
+            with self.subTest(reason):
+                jid = self.t.add_job({"company": "Acme", "title": "Analyst", "stage": 1})["id"]
+                self.t.close(jid, reason)
+                stored = [e["text"] for e in self.t.get_job(jid)["events"] if e["kind"] == "closed"]
+                self.assertEqual(stored, [text])  # the service wrote exactly what the engine writes
+                self.assertEqual(text, CLOSED_EVENT_TEXT[reason])
+
+    def test_the_words_never_carry_the_stored_key(self):
+        engine = self._engine_texts()
+        for text in engine:
+            self.assertNotIn("ghost", text.lower())
+        for text in CLOSED_EVENT_TEXT.values():
+            self.assertNotIn("ghost", text.lower())
+        # the button, pill and banner read 'No response'; the timeline entry says the same
+        self.assertEqual(engine[self.REASONS.index("ghosted")], "No response.")
 
 
 if __name__ == "__main__":
