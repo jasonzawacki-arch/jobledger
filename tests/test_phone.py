@@ -658,15 +658,31 @@ class Phone(unittest.TestCase):
         manifest = pg.evaluate("fetch('manifest.webmanifest').then(r => r.json())")
         self.assertEqual((manifest["start_url"], manifest["scope"], manifest["display"]), ("./", "./", "standalone"))
         self.assertTrue(all(not i["src"].startswith("/") for i in manifest["icons"]))  # works under any folder
-        # Issue #239: the manifest carries a stable id and language, and an Add job shortcut that
-        # opens ./?add=1 with the existing 192px icon.
+        # Issue #239 and #342: manifest shortcuts use the existing 192px icon.
         self.assertEqual(manifest["id"], "./")
         self.assertEqual(manifest["lang"], "en")
-        self.assertEqual(len(manifest["shortcuts"]), 1)
-        shortcut = manifest["shortcuts"][0]
-        self.assertEqual(shortcut["name"], "Add job")
-        self.assertEqual(shortcut["url"], "./?add=1")
-        self.assertEqual(shortcut["icons"][0]["src"], "icon-192.png")
+        self.assertEqual(len(manifest["shortcuts"]), 2)
+        add_shortcut, pulse_shortcut = manifest["shortcuts"]
+        self.assertEqual((add_shortcut["name"], add_shortcut["url"]), ("Add job", "./?add=1"))
+        self.assertEqual((pulse_shortcut["name"], pulse_shortcut["url"]), ("Pulse", "./?tab=pulse"))
+        self.assertEqual(add_shortcut["icons"][0]["src"], "icon-192.png")
+        self.assertEqual(pulse_shortcut["icons"][0]["src"], "icon-192.png")
+
+    def test_due_today_shortcut_opens_pulse_and_cleans_url(self):
+        pg = self.ctx.new_page()
+        pg.on("pageerror", lambda e: self.errors.append(str(e)))
+        pg.goto(self.site.base + "?tab=pulse")
+        pg.wait_for_selector("[data-view=pulse][aria-selected=true]")
+        self.assertEqual(pg.evaluate("location.search"), "")
+        self.assertEqual(self.errors, [])
+
+    def test_unknown_tab_shortcut_opens_board(self):
+        pg = self.ctx.new_page()
+        pg.on("pageerror", lambda e: self.errors.append(str(e)))
+        pg.goto(self.site.base + "?tab=nonsense")
+        pg.wait_for_selector("[data-view=board][aria-selected=true]")
+        self.assertEqual(pg.evaluate("location.search"), "?tab=nonsense")
+        self.assertEqual(self.errors, [])
 
     def test_add_job_shortcut_opens_the_form_once(self):
         # Issue #239: the manifest's Add job shortcut lands on ./?add=1. The form opens on load and

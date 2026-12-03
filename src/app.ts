@@ -1042,6 +1042,18 @@ function takeAddShortcut(): boolean {
   return true;
 }
 
+/* The Due today manifest shortcut selects Pulse once, then removes its parameter from the address.
+   Unknown tab values are ignored so future or malformed links open the normal Board. */
+function takeTabShortcut(): View | null {
+  let url: URL;
+  try { url = new URL(location.href); } catch { return null; }
+  const tab = url.searchParams.get('tab');
+  if (tab !== 'pulse') return null;
+  url.searchParams.delete('tab');
+  history.replaceState(history.state, '', url.pathname + url.search + url.hash);
+  return 'pulse';
+}
+
 /* ---------- start */
 // The Play build registers no service worker (Req. 1); Capacitor serves the bundle itself.
 if (MODE !== 'demo' && MODE !== 'play' && 'serviceWorker' in navigator && (location.protocol === 'https:' || ['localhost', '127.0.0.1'].includes(location.hostname))) {
@@ -1049,6 +1061,8 @@ if (MODE !== 'demo' && MODE !== 'play' && 'serviceWorker' in navigator && (locat
 }
 (async () => {
   try { applyTheme(localStorage.getItem('jobledger.theme') || 'system'); } catch { /* ignore */ }
+  const shortcutView = takeTabShortcut();
+  if (shortcutView) S.view = shortcutView;
   if (takeAddShortcut()) S.form = 'add';
   render();
   void checkUpdateAtBoot(); // Issue #26: at most daily, fail-silent; never blocks first paint
