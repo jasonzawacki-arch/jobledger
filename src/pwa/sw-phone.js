@@ -18,5 +18,7 @@ self.addEventListener('fetch', (e) => {
       .catch(() => caches.match('./index.html').then((r) => r || caches.match('./'))));
     return;
   }
-  e.respondWith(caches.match(e.request).then((r) => r || fetch(e.request)));
+  // Assets come from the install list or the network. A miss while offline fails cleanly as a network error
+  // instead of rejecting out of respondWith, and live responses are never added, so the cache stays bounded.
+  e.respondWith(caches.match(e.request).then((r) => r || fetch(e.request)).catch(() => Response.error()));
 });
