@@ -2,9 +2,27 @@ const ENT: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"
 export const esc = (s: unknown): string => String(s ?? '').replace(/[&<>"']/g, (c) => ENT[c]);
 export const shortDate = (epochSeconds: number): string =>
   new Date(epochSeconds * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+/** The local Date the split wall-clock parts name, or null when they do not name a real day.
+ *  new Date() rolls bad parts over (2026-13-45 would come out as 2027-02-14), so the day it built is
+ *  compared with the day asked for; the clock time is only range-checked, because a wall time skipped
+ *  by a daylight-saving change is still the time the record holds. */
+const localDate = (y: number, m: number, d: number, hh = 0, mm = 0): Date | null => {
+  if (![y, m, d, hh, mm].every(Number.isInteger)) return null;
+  if (m < 1 || m > 12 || d < 1 || d > 31 || hh < 0 || hh > 23 || mm < 0 || mm > 59) return null;
+  const date = new Date(y, m - 1, d, hh, mm);
+  return date.getFullYear() === y && date.getMonth() === m - 1 && date.getDate() === d ? date : null;
+};
+/** "2026-10-24" -> "Oct 24, 2026"; empty for text that is not a real date (a hand-edited backup, a half-typed date). */
 export const isoDay = (iso: string): string => {
-  const [y, m, d] = iso.split('-').map(Number);
-  return new Date(y, m - 1, d).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+  const [y, m, d] = String(iso ?? '').split('-').map(Number);
+  const date = localDate(y, m, d);
+  return date ? date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : '';
+};
+/** "2026-10-24" -> "10/24"; empty for text that is not a real date. */
+export const shortDay = (iso: string): string => {
+  const [y, m, d] = String(iso ?? '').split('-').map(Number);
+  const date = localDate(y, m, d);
+  return date ? date.toLocaleDateString(undefined, { month: 'numeric', day: 'numeric' }) : '';
 };
 export const safeUrl = (u: string): string => (/^https?:\/\//i.test(u) ? u : '');
 const HUES = [222, 168, 28, 285, 340];
@@ -13,12 +31,14 @@ export const tile = (company: string, id: number): string => {
   return `<span class="mono-tile" style="--tile-bg:hsl(${h} 70% 92%);--tile-fg:hsl(${h} 55% 30%)" aria-hidden="true">${esc(company.trim()[0]?.toUpperCase() ?? '?')}</span>`;
 };
 export const plural = (n: number, one: string, many = one + 's'): string => `${n} ${n === 1 ? one : many}`;
-/** "2026-10-24T14:30" (local wall-clock time) -> "Sat, Oct 24, 2:30 PM" */
+/** "2026-10-24T14:30" (local wall-clock time) -> "Sat, Oct 24, 2:30 PM"; empty when the text is not
+ *  a real date and time (a hand-edited backup, a half-typed date input, a synced record). */
 export const whenLocal = (iso: string, withWeekday = true): string => {
-  const [d, t] = iso.split('T');
+  const [d, t] = String(iso ?? '').split('T');
   const [y, m, day] = d.split('-').map(Number);
   const [hh, mm] = (t || '00:00').split(':').map(Number);
-  return new Date(y, m - 1, day, hh, mm).toLocaleString(undefined, { ...(withWeekday ? { weekday: 'short' } : {}), month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  const date = localDate(y, m, day, hh, mm);
+  return date ? date.toLocaleString(undefined, { ...(withWeekday ? { weekday: 'short' } : {}), month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
 };
 /** The viewer's own time zone, e.g. "America/New_York"; empty if the browser does not say. */
 export const userTimeZone = (): string => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch { return ''; } };

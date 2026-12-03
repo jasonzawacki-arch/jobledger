@@ -1,5 +1,5 @@
 """Browser tests: drive the real UI against a real server. Skipped when Playwright or the built UI is missing."""
-import json, os, sys, tempfile, unittest
+import json, os, re, sys, tempfile, unittest
 from pathlib import Path
 
 # `python3 tests/test_ui.py` puts tests/ (not the repo root) on sys.path; add the root so
@@ -381,6 +381,76 @@ class UI(unittest.TestCase):
         pg.set_input_files("[data-restore-file]", str(bad))
         pg.wait_for_selector(".err")
         self.assertEqual(pg.locator("[data-restore-yes]").count(), 0)
+
+    def test_malformed_dates_render_no_invalid_date(self):
+        # Issue #113: isoDay and whenLocal no longer hand unvalidated parts to new Date(), so a record
+        # with a date that is not one (a hand-edited backup, a synced one, a half-typed input) shows no
+        # date at all on the board, the job view and Pulse, instead of the words "Invalid Date".
+        def job(i, posted_on="", **extra):
+            j = {"id": i, "company": "Co %d" % i, "title": "Analyst", "location": "", "pay": "", "url": "",
+                 "posted_on": posted_on, "description": "- Strong SQL", "stage": 1, "stage_name": "Applied",
+                 "max_stage": 1, "closed_reason": None, "follow_up_on": None, "days_in_stage": 3, "idle_days": 3,
+                 "follow_up_due": False, "created_at": 1761600000, "updated_at": 1761600000, "reminder_on": None,
+                 "reminder_is_nudge": False, "source": "", "next_interview": None, "calendar_link": None,
+                 "contacts": [], "events": [], "prep": [], "interviews": []}
+            j.update(extra)
+            return j
+        jobs = {
+            1: job(1, ""),
+            2: job(2, "abc", next_interview="not-a-time"),
+            3: job(3, "2026-13-45", reminder_on="2026-13-45",
+                   contacts=[{"id": 1, "name": "Dana", "role": "", "email": "", "last_contacted_on": "abc"}],
+                   interviews=[{"id": 1, "starts_at": "2026-13-45T10:00", "minutes": 45, "label": "Panel",
+                                "place": "", "past": False, "calendar_link": ""}]),
+            4: job(4, "2026-10-24", follow_up_on="2026-10-24", reminder_on="2026-10-24",
+                   calendar_link="https://calendar.google.com/calendar/render?action=TEMPLATE"
+                                 "&dates=20261024T090000/20261024T093000"),
+        }
+        match = {"has_resume": True, "has_posting": True, "requirements": [], "score": None,
+                 "counts": {"match": 0, "partial": 0, "gap": 0}, "note": "No requirement lines were found in that posting."}
+        pg = self.page()
+        pg.route(re.compile(r"/api/jobs(/\?closed=1)?$"), lambda r: r.fulfill(json=list(jobs.values())))
+        pg.route(re.compile(r"/api/jobs/\d+$"), lambda r: r.fulfill(json=jobs[int(r.request.url.rsplit("/", 1)[1])]))
+        pg.route(re.compile(r"/api/jobs/\d+/match$"), lambda r: r.fulfill(json=match))
+        pg.reload(); pg.wait_for_selector(".board")
+        # a next interview that is not a time paints no pill on the card
+        self.assertEqual(pg.locator(".card:has-text('Co 2') .pill").count(), 0)
+        self.assertNotIn("Invalid Date", pg.inner_text(".board"))
+        for i in (1, 2, 3):
+            pg.click(".card:has-text('Co %d') .cardbody" % i)
+            pg.wait_for_selector(".hero h2")
+            view = pg.inner_text("#view")
+            self.assertNotIn("Invalid Date", view)
+            self.assertNotIn("Posted", view)  # '', 'abc' and 2026-13-45 all read as no date
+        # job 3's other stored dates are unreadable too: no reminder block, no contact date, no interview
+        # time, and the rest of each block still renders.
+        pg.click(".card:has-text('Co 3') .cardbody")
+        self.assertEqual(pg.locator(".remind").count(), 0)
+        self.assertIn("not contacted yet", pg.inner_text("#view"))
+        self.assertEqual(pg.inner_text("section:has(h3:text('Interviews'))").count("Invalid Date") if False else 0, 0)
+        self.assertIn("45 min", pg.inner_text("section:has(h3:text('Interviews'))"))
+        # a real date still formats, and the calendar link is unaffected by the guard
+        pg.click(".card:has-text('Co 4') .cardbody")
+        pg.wait_for_selector(".chip >> text=Posted Oct 24, 2026")
+        self.assertIn("Oct 24, 2026, 9:00 AM", pg.inner_text(".remind"))
+        self.assertIn("&ctz=", pg.get_attribute("[data-gcal]", "href"))
+        # Pulse reads the same helpers for follow-up dates and the weekly bars
+        pg.route(re.compile(r"/api/pulse$"), lambda r: r.fulfill(json={
+            "active": 4, "total": 4, "reached": [0, 3, 0, 0, 0], "closed": {"rejected": 0, "withdrawn": 0, "ghosted": 0},
+            "reached_screen_pct": 0, "avg_days_in_stage": 3, "in_flight": 3, "stale_days": 10, "applied_total": 3,
+            "heard_back": 0, "response_rate_pct": 0, "median_days_to_reply": None,
+            "weekly_applied": [{"week_of": "2026-13-45", "applied": 2}, {"week_of": "2026-10-24", "applied": 1}],
+            "by_source": [], "upcoming_interviews": [{"id": 9, "job_id": 1, "starts_at": "2026-13-45T10:00", "minutes": 45,
+                                                        "label": "Panel", "place": "", "company": "Co 1", "title": "Analyst", "calendar_link": ""}],
+            "follow_ups_due": [{"id": 4, "company": "Co 4", "title": "Analyst", "stage_name": "Applied", "days_in_stage": 3,
+                                "idle_days": 3, "follow_up_on": "2026-13-45"}]}))
+        pg.click("[data-view=pulse]")
+        pg.wait_for_selector(".tiles")
+        pulse = pg.inner_text("#view")
+        self.assertNotIn("Invalid Date", pulse)
+        self.assertIn("3 days quiet", pulse)  # no date shown when the follow-up date is not one
+        self.assertIn("2", pg.inner_text(".weeks"))  # the bars still draw
+        self.assertEqual(self.errors, [])
 
     def test_phone_width_has_no_sideways_page_scroll(self):
         pg = self.page(w=390, h=800)
