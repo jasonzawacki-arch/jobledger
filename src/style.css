@@ -334,5 +334,8 @@ a.btn:not(.job-link) { color: var(--ink); } a.btn { display: inline-flex; align-
   .mono { font-size: 12px; }
   .tl .kind { font-size: 12px; }
   .wk small { font-size: 12px; }
+  /* #154: at 390px the 8 week columns are ~33px; a 12px "10/12" needs 35px in DejaVu Sans (the CI
+     fallback), so the gap drops to 0 here: each column gets 38px, and bars (34px max) keep their spacing. */
+  .weeks { gap: 0; }
   .hint { font-size: 13px; }
 }
