@@ -4,7 +4,8 @@
    light, once for dark (the dark values are written twice so the OS setting and the in-app
    theme picker agree) — and no rule below invents a colour of its own.
    Contrast holds in both themes (checked by tests/test_flat_surfaces.py): --ink and --mute clear
-   4.5:1 and --line clears 3:1 on --bg, --panel and --panel-2. */
+   4.5:1 and --line clears 3:1 on --bg, --panel and --panel-2. That same test guards the 12px
+   label floor: no font-size in this file is smaller. */
 :root {
   --bg: #e9edf4;
   --panel: #ffffff;
@@ -50,7 +51,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 #view:focus { outline: none; } /* focus lands here after a view change; the tab already names it for screen readers */
 h1, h2, h3 { font-family: var(--display); margin: 0; letter-spacing: -0.015em; text-wrap: balance; }
-.mono { font-family: var(--mono); font-size: 11.5px; letter-spacing: 0.04em; text-transform: uppercase; }
+.mono { font-family: var(--mono); font-size: 12px; letter-spacing: 0.04em; text-transform: uppercase; }
 .mute { color: var(--mute); }
 
 .top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px; padding-block: 20px 14px; }
@@ -173,12 +174,10 @@ mark { background: var(--accent-soft); color: var(--ink); border-radius: 4px; pa
   .col { scroll-snap-align: start; }
   .strip div[data-jump] { cursor: pointer; }
   .strip div[data-jump]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  /* Req. 12 (U-3): small-text floor — 12px labels, 13px hints — at phone widths */
+  /* Req. 12 (U-3) / issue #74: the 12px label floor holds at every width now; at phone
+     widths the strip and step labels sit exactly on it. */
   .strip span { font-size: 12px; }
   .step { font-size: 12px; }
-  .mono { font-size: 12px; }
-  .tl .kind { font-size: 12px; }
-  .wk small { font-size: 12px; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 
@@ -201,7 +200,7 @@ textarea { resize: vertical; min-height: 84px; }
 .closed-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; margin-top: 10px; }
 .sect { margin-top: 18px; }
 .sect > .btn { margin-bottom: 4px; }
-.tl .kind { font-size: 11.5px; }
+.tl .kind { font-size: 12px; }
 .confirm { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; background: var(--bad-soft); border-radius: 12px; padding: 10px 13px; }
 .job-link { color: var(--accent); font-weight: 500; overflow-wrap: anywhere; }
 .desc { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; max-height: 260px; overflow: auto; }
@@ -226,7 +225,7 @@ a.btn:not(.job-link) { color: var(--ink); } a.btn { display: inline-flex; align-
 .wk { display: flex; flex-direction: column; justify-content: flex-end; align-items: center; height: 100%; gap: 4px; min-width: 0; }
 .wk span { width: 100%; max-width: 34px; min-height: 2px; background: var(--accent); border-radius: 6px 6px 2px 2px; opacity: 0.85; }
 .wk b { font-size: 12px; }
-.wk small { font-size: 10.5px; color: var(--mute); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.wk small { font-size: 12px; color: var(--mute); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 .srct { width: 100%; border-collapse: collapse; font-size: 13.5px; }
 .srct th { text-align: left; font-weight: 600; color: var(--mute); font-size: 12px; padding: 4px 6px; border-bottom: 1px solid var(--rule); }
 .srct td { padding: 6px; border-bottom: 1px solid var(--rule); }

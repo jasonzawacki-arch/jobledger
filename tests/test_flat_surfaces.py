@@ -32,14 +32,10 @@ UI_PAIRS = [
 ]
 
 DECL = re.compile(r"(--[\w-]+)\s*:\s*([^;]+);")
-
-
-def block(css, selector_re):
-    """The declarations of the first block matching selector_re (group 1 is the block body)."""
-    m = re.search(selector_re, css)
-    if not m:
-        raise AssertionError("src/style.css has no block matching %s" % selector_re)
-    return dict((k, v.strip()) for k, v in DECL.findall(m.group(1)))
+# Literal px sizes only: the sheet declares no em/rem text, so this scan is complete.
+FONT_SIZE = re.compile(r"font-size\s*:\s*([\d.]+)px")
+# DESIGN.md's label floor: no text in the UI may render smaller than 12px at any width.
+MIN_LABEL_PX = 12.0
 
 
 def luminance(hexcolor):
@@ -103,6 +99,12 @@ class FlatSurfaces(unittest.TestCase):
         for theme, tokens in self.themes():
             for fg, bg in UI_PAIRS:
                 self.assertGreaterEqual(self.contrast(tokens, fg, bg), 3.0, "%s on %s (%s theme)" % (fg, bg, theme))
+
+    def test_no_label_is_below_the_12px_floor(self):
+        # Issue #74 / DESIGN.md: labels have a 12px floor, and a phone-width override does not
+        # relax it, so the scan covers every block in the sheet, media queries included.
+        small = [m.group(0) for m in FONT_SIZE.finditer(self.css()) if float(m.group(1)) < MIN_LABEL_PX]
+        self.assertEqual(small, [], "text below the 12px label floor: %s" % ", ".join(small))
 
 
 if __name__ == "__main__":
