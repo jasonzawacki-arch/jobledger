@@ -1,4 +1,4 @@
-import type { Job, Match, Pulse, Rewrite } from './types';
+import type { DeletedJob, Job, Match, Pulse, Rewrite } from './types';
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) { super(message); }
@@ -40,7 +40,9 @@ export const api = {
   job: (id: number) => json<Job>('GET', `/api/jobs/${id}`),
   add: (d: Record<string, unknown>) => json<Job>('POST', '/api/jobs', d),
   update: (id: number, d: Record<string, unknown>) => json<Job>('PATCH', `/api/jobs/${id}`, d),
-  remove: (id: number) => json<void>('DELETE', `/api/jobs/${id}`),
+  // Issue #186: the delete answers with the rows it removed, so the app can offer Undo for them.
+  remove: (id: number) => json<DeletedJob>('DELETE', `/api/jobs/${id}`),
+  restoreJob: (d: DeletedJob) => json<Job>('POST', '/api/jobs/restore', d),
   note: (id: number, text: string) => json<Job>('POST', `/api/jobs/${id}/notes`, { text }),
   move: (id: number, stage: number) => json<Job>('POST', `/api/jobs/${id}/move`, { stage }),
   close: (id: number, reason: string) => json<Job>('POST', `/api/jobs/${id}/close`, { reason }),

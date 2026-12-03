@@ -23,6 +23,12 @@ export interface Pulse {
 export const SOURCES = ['LinkedIn', 'Indeed', 'Company site', 'Referral', 'Recruiter', 'Job board', 'Other'];
 export const STAGES = ['Saved', 'Applied', 'Screen', 'Interview', 'Offer'];
 export const CLOSED_LABEL: Record<string, string> = { rejected: 'Rejected', withdrawn: 'Withdrawn', ghosted: 'No response' };
+/** What a delete hands back so it can be undone (Issue #186): the job's own rows, exactly as they
+ *  were stored. The app only holds it while the Undo offer stands, then passes it straight back. */
+export interface DeletedJob {
+  job: { id: number } & Record<string, unknown>;
+  events: Record<string, unknown>[]; contacts: Record<string, unknown>[]; prep: Record<string, unknown>[]; interviews: Record<string, unknown>[];
+}
 export interface MatchItem {
   requirement: string; status: 'match' | 'partial' | 'gap'; score: number; missing: string[];
   evidence?: { line: string; parts: [string, boolean][] };

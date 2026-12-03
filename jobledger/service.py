@@ -426,10 +426,105 @@ class Tracker:
             self._touch(job_id)
             return self.get_job(job_id)
 
-    def delete_job(self, job_id: int) -> None:
+    def delete_job(self, job_id: int) -> dict:
+        """Issue #186: removes the job and hands back the rows it removed — the job itself, its
+        events, contacts, prep items and interviews — so the app can offer Undo for them.
+        The caller decides whether to keep them; when the offer times out the rows are dropped."""
         with self.db.lock:
-            self._row(job_id)
+            r = self._row(job_id)
+            job = dict(r)
+            events = [dict(x) for x in self.db.conn.execute(
+                "SELECT id, job_id, at, kind, text FROM events WHERE job_id = ? ORDER BY id", (job_id,))]
+            contacts = [dict(x) for x in self.db.conn.execute(
+                "SELECT id, job_id, name, role, email, last_contacted_on FROM contacts WHERE job_id = ? ORDER BY id", (job_id,))]
+            prep = [dict(x) for x in self.db.conn.execute(
+                "SELECT id, job_id, text, done, position FROM prep_items WHERE job_id = ? ORDER BY position, id", (job_id,))]
+            interviews = [dict(x) for x in self.db.conn.execute(
+                "SELECT id, job_id, starts_at, minutes, label, place FROM interviews WHERE job_id = ? ORDER BY id", (job_id,))]
             self.db.conn.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
+        return {"job": job, "events": events, "contacts": contacts, "prep": prep, "interviews": interviews}
+
+    def restore_job(self, data) -> dict:
+        """Issue #186: puts a deleted job back exactly as it was — under its own id, with its
+        events, contacts, prep items and interviews — from the rows delete_job handed out. Refused
+        whole for anything malformed, and for an id already on the list (never an overwrite)."""
+        bad = "That is not a deleted job"
+        if not isinstance(data, dict) or not isinstance(data.get("job"), dict):
+            raise ValidationError(bad)
+        row = data["job"]
+        jid = row.get("id")
+        if not isinstance(jid, int) or isinstance(jid, bool) or jid < 1:
+            raise ValidationError(bad)
+        cols = ["id", "company", "title", "location", "pay", "url", "posted_on", "description", "source",
+                "stage", "max_stage", "closed_reason", "follow_up_on", "stage_changed_at", "created_at", "updated_at"]
+        if any(c not in row for c in cols):
+            raise ValidationError(bad)
+        if row["closed_reason"] is not None and row["closed_reason"] not in CLOSED_REASONS:
+            raise ValidationError(bad)
+        for f in EDITABLE:
+            _clean(f, row[f])
+        try:
+            self._check_stage(row["stage"])
+            self._check_stage(row["max_stage"])
+            self._follow(row["follow_up_on"])
+        except ValidationError:
+            raise ValidationError(bad) from None
+        if row["max_stage"] < row["stage"]:
+            raise ValidationError(bad)
+        for f in ("stage_changed_at", "created_at", "updated_at"):
+            if not isinstance(row[f], (int, float)) or isinstance(row[f], bool):
+                raise ValidationError(bad)
+
+        def listed(key: str) -> list[dict]:
+            v = data.get(key)
+            if not isinstance(v, list):
+                raise ValidationError(bad)
+            out = []
+            for x in v:
+                if not isinstance(x, dict) or x.get("job_id") != jid:
+                    raise ValidationError(bad)
+                out.append(x)
+            return out
+
+        events = listed("events")
+        contacts = listed("contacts")
+        prep = listed("prep")
+        interviews = listed("interviews")
+        kinds = ("created", "stage", "note", "closed", "reopened", "follow_up", "interview")
+        for e in events:
+            if e.get("kind") not in kinds or not isinstance(e.get("text"), str) or not isinstance(e.get("at"), (int, float)):
+                raise ValidationError(bad)
+        for c in contacts:
+            self._contact_fields({k: c.get(k, "") for k in ("name", "role", "email", "last_contacted_on")})
+        for iv in interviews:
+            self._interview_fields({k: iv.get(k) for k in ("starts_at", "minutes", "label", "place") if k in iv})
+        for it in prep:
+            if not isinstance(it.get("text"), str) or len(it["text"]) > 200 or it.get("done") not in (0, 1, True, False):
+                raise ValidationError(bad)
+
+        with self.db.lock:
+            if self.db.conn.execute("SELECT 1 FROM jobs WHERE id = ?", (jid,)).fetchone():
+                raise ValidationError("That job is already on your list")
+            c = self.db.conn
+            c.execute("BEGIN")
+            try:
+                c.execute(f"INSERT INTO jobs ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})", [row[k] for k in cols])
+                for e in events:
+                    c.execute("INSERT INTO events (job_id, at, kind, text) VALUES (?, ?, ?, ?)", (jid, e["at"], e["kind"], e["text"][:2000]))
+                for ct in contacts:
+                    c.execute("INSERT INTO contacts (job_id, name, role, email, last_contacted_on) VALUES (?, ?, ?, ?, ?)",
+                              (jid, ct["name"].strip(), ct.get("role", ""), ct.get("email", ""), ct.get("last_contacted_on", "")))
+                for iv in interviews:
+                    c.execute("INSERT INTO interviews (job_id, starts_at, minutes, label, place) VALUES (?, ?, ?, ?, ?)",
+                              (jid, iv["starts_at"], iv.get("minutes", 60), iv.get("label", ""), iv.get("place", "")))
+                for n, it in enumerate(prep):
+                    c.execute("INSERT INTO prep_items (job_id, text, done, position) VALUES (?, ?, ?, ?)",
+                              (jid, it["text"][:200], int(bool(it["done"])), it.get("position", n)))
+                c.execute("COMMIT")
+            except Exception:
+                c.execute("ROLLBACK")
+                raise
+            return self.get_job(jid)
 
     # ---- summaries
     def pulse(self) -> dict:

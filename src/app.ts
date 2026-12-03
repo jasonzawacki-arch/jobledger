@@ -1,6 +1,6 @@
 import { api, ApiError, getAiKey, getToken, setAiKey, setToken } from './api';
 import { FREE_JOB_CAP, isPro, restoreGateMessage } from './pro';
-import { CLOSED_LABEL, Job, Match, Pulse, Rewrite, SOURCES, STAGES } from './types';
+import { CLOSED_LABEL, DeletedJob, Job, Match, Pulse, Rewrite, SOURCES, STAGES } from './types';
 import { checkForUpdate, snoozeVersion, ReleaseInfo } from './update';
 import { calLink, esc, haptic, userTimeZone, isoDay, plural, safeUrl, shortDate, tile, whenLocal } from './util';
 
@@ -69,6 +69,13 @@ const toastEl = document.getElementById('toast') as HTMLElement;
 const stColor = (i: number) => `var(--st${i})`;
 let toastTimer: number | undefined;
 let toastFrame: number | undefined;
+/** How long a delete's Undo stays offered (Issue #186). The item's floor is 6 seconds; the extra
+ *  half-second is margin for the frame that paints the button. */
+const UNDO_MS = 6500;
+/** The action the toast's Undo button runs, held only while the offer stands (Issue #186). It is
+ *  never put in S.jobs and never reaches the saved data until the button is pressed, so when the
+ *  toast times out this goes null and there is nothing left to restore. */
+let onUndo: (() => void) | null = null;
 /* Issue #112: a role=status live region is announced only when its content changes, so the
    second of two identical messages ('Saved.', 'Saved.') went unspoken, and a message that
    replaced one still on screen could be swallowed with it. Clear the region now and set the
@@ -76,18 +83,35 @@ let toastFrame: number | undefined;
    The pending frame is cancelled per call (a burst shows its last message) and the dismiss
    timer is cleared before the new one is armed, so no earlier call can cut a message short.
    The region is hidden while it is empty and shown in the same frame that sets its text, so
-   a box with no words in it is never painted. */
-function toast(msg: string): void {
+   a box with no words in it is never painted.
+   Issue #186: a call with an undo action paints a real Undo button beside the message, inside
+   the same live region, so it is announced with the message and is in the tab order. The offer
+   lasts UNDO_MS and then the region is emptied and the action dropped. */
+function toast(msg: string, undo?: () => void): void {
   clearTimeout(toastTimer);
   if (toastFrame !== undefined) window.cancelAnimationFrame(toastFrame);
   toastEl.classList.remove('on');
   toastEl.textContent = '';
+  onUndo = undo ?? null;
   toastFrame = window.requestAnimationFrame(() => {
     toastFrame = undefined;
-    toastEl.textContent = msg;
+    if (onUndo) toastEl.innerHTML = `<span>${esc(msg)}</span> <button class="toast-undo" type="button" data-undo-delete aria-label="Undo this delete">Undo</button>`;
+    else toastEl.textContent = msg;
     toastEl.classList.add('on');
-    toastTimer = window.setTimeout(() => toastEl.classList.remove('on'), Math.max(2200, msg.length * 45));
+    toastTimer = window.setTimeout(() => {
+      toastEl.classList.remove('on');
+      toastEl.textContent = '';
+      onUndo = null; // Issue #186: once the offer has gone, nothing is restorable
+    }, Math.max(onUndo ? UNDO_MS : 2200, msg.length * 45));
   });
+}
+/** Runs the toast's Undo action once and clears it, so a second press (or the timer) can't repeat it. */
+function runUndo(): void {
+  const fn = onUndo;
+  if (!fn) return;
+  onUndo = null;
+  clearTimeout(toastTimer);
+  fn();
 }
 const active = () => S.jobs.filter((j) => !j.closed_reason);
 const closed = () => S.jobs.filter((j) => j.closed_reason);
@@ -327,8 +351,10 @@ function jobView(): string {
   const reopenBar = j.closed_reason
     ? `<div class="banner"><span>${CLOSED_LABEL[j.closed_reason]}. This job is off your board.</span><button class="btn" data-reopen>Reopen</button></div>` : '';
   const closeBtns = j.closed_reason ? '' : `<div class="btns"><span class="mute" style="font-size:13px">Close as:</span>${['rejected', 'withdrawn', 'ghosted'].map((r) => `<button class="btn" data-close="${r}">${CLOSED_LABEL[r]}</button>`).join('')}</div>`;
+  // Issue #186: the delete is undoable for a few seconds, so the confirm says so instead of
+  // claiming the job is gone for good.
   const del = S.confirmDelete
-    ? `<div class="confirm" role="alert"><span>Delete this job and its whole history? This cannot be undone.</span><button class="btn danger" data-delete-yes>Delete</button><button class="btn" data-delete-no>Keep it</button></div>`
+    ? `<div class="confirm" role="alert"><span>Delete this job and its whole history? You will have a few seconds to undo.</span><button class="btn danger" data-delete-yes>Delete</button><button class="btn" data-delete-no>Keep it</button></div>`
     : `<button class="btn danger" data-delete>Delete job</button>`;
   const events = (j.events ?? []).map((e) => `<li><span class="mono mute">${shortDate(e.at)}</span><span class="pt"></span><span>${esc(e.text)}${e.kind === 'note' ? ' <span class="mono mute kind">note</span>' : ''}</span></li>`).join('');
   // Issue #71: one tap advances the job a stage from the job view too (SPEC W1/Req. 9).
@@ -547,6 +573,13 @@ async function moveTo(id: number, stage: number): Promise<void> {
   if (j) { setDetail(j); toast(`Moved to ${STAGES[stage]}.`); haptic('tick'); } // H-3: a stage move is a light tick
   await reload();
 }
+/* Issue #186: the toast's Undo puts the deleted job back — with its events, contacts, prep items and
+   interviews, under the same id — from the snapshot the delete handed back. */
+async function undoDelete(del: DeletedJob): Promise<void> {
+  const j = await guard(() => api.restoreJob(del));
+  if (j) toast(`Restored ${j.company}.`);
+  await reload();
+}
 /* Issue #19: render() replaces the board DOM, so a focused Move button or menu
    item is detached and focus would fall to <body>. Restore it explicitly:
    opening a menu (role="menu") moves focus to its first item — the ARIA menu
@@ -565,7 +598,7 @@ function formData(f: HTMLFormElement): Record<string, unknown> {
 }
 
 document.addEventListener('click', async (ev) => {
-  const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-view],[data-open],[data-go],[data-add],[data-cancel-form],[data-toggle-closed],[data-stage],[data-advance],[data-close],[data-reopen],[data-edit],[data-delete],[data-delete-yes],[data-delete-no],[data-fu-clear],[data-export-csv],[data-backup],[data-restore-yes],[data-restore-no],[data-signout],[data-contacted],[data-del-contact],[data-del-prep],[data-prep-defaults],[data-draft],[data-draft-close],[data-copy-draft],[data-suggest],[data-copy-suggestion],[data-key-remove],[data-search-clear],[data-ics],[data-ics-all],[data-fill-link],[data-paste-posting],[data-del-interview],[data-use-phone],[data-gs-on],[data-gs-now],[data-gs-off],[data-gs-ch],[data-move],[data-move-to],[data-jump],[data-update-dismiss],[data-card-fu],[data-card-contacted]');
+  const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-view],[data-open],[data-go],[data-add],[data-cancel-form],[data-toggle-closed],[data-stage],[data-advance],[data-close],[data-reopen],[data-edit],[data-delete],[data-delete-yes],[data-delete-no],[data-undo-delete],[data-fu-clear],[data-export-csv],[data-backup],[data-restore-yes],[data-restore-no],[data-signout],[data-contacted],[data-del-contact],[data-del-prep],[data-prep-defaults],[data-draft],[data-draft-close],[data-copy-draft],[data-suggest],[data-copy-suggestion],[data-key-remove],[data-search-clear],[data-ics],[data-ics-all],[data-fill-link],[data-paste-posting],[data-del-interview],[data-use-phone],[data-gs-on],[data-gs-now],[data-gs-off],[data-gs-ch],[data-move],[data-move-to],[data-jump],[data-update-dismiss],[data-card-fu],[data-card-contacted]');
   if (!t) return;
   const d = t.dataset;
   if (d.updateDismiss !== undefined) { // Issue #26: snooze this version; a newer one re-prompts
@@ -631,10 +664,15 @@ document.addEventListener('click', async (ev) => {
   else if (d.delete !== undefined) S.confirmDelete = true;
   else if (d.deleteNo !== undefined) S.confirmDelete = false;
   else if (d.deleteYes !== undefined && S.sel !== null) {
-    await guard(() => api.remove(S.sel!));
-    S.sel = null; S.detail = null; S.confirmDelete = false; S.view = 'board'; toast('Job deleted.'); haptic('confirm'); // H-2: the delete confirm
+    // Issue #186: the delete hands the job's rows back, so the toast can offer Undo for them.
+    const del = await guard(() => api.remove(S.sel!));
+    if (!del) return; // guard showed why; the job is still in your list
+    S.sel = null; S.detail = null; S.confirmDelete = false; S.view = 'board';
+    haptic('confirm'); // H-2: the delete confirm
+    toast('Job deleted.', () => { void undoDelete(del); });
     await reload(); return;
-  } else if (d.fuClear !== undefined && S.sel !== null) { const j = await guard(() => api.update(S.sel!, { follow_up_on: null })); if (j) setDetail(j); await reload(); return; }
+  } else if (d.undoDelete !== undefined) { runUndo(); return; }
+  else if (d.fuClear !== undefined && S.sel !== null) { const j = await guard(() => api.update(S.sel!, { follow_up_on: null })); if (j) setDetail(j); await reload(); return; }
   else if (d.contacted && S.sel !== null) {
     const j = await guard(() => api.updateContact(S.sel!, Number(d.contacted), { last_contacted_on: todayIso() })); if (j) setDetail(j); await reload(); return;
   }

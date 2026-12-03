@@ -1,5 +1,5 @@
 """Browser tests for the phone app (dist/app, served as plain static files with no JobLedger server) and the
-demo preview. Skipped when Playwright or the built files are missing."""
+ demo preview. Skipped when Playwright or the built files are missing."""
 import functools, http.server, json, os, sys, tempfile, threading, time, unittest
 from pathlib import Path
 
@@ -50,8 +50,8 @@ class ServiceWorkerSource(unittest.TestCase):
     def test_install_list_is_unchanged(self):
         src = SW.read_text()
         self.assertIn("const FILES = ['./', './index.html', './manifest.webmanifest', './icon-192.png', "
-                      "'./icon-512.png', './icon-maskable-512.png'];",
-                      src)
+                      "'./icon-512.png', './icon-maskable-512.png'];"
+                      , src)
 
 
 @unittest.skipUnless(sync_playwright and (APP / "index.html").exists(), "needs playwright and `npm run build`")
@@ -122,6 +122,34 @@ class Phone(unittest.TestCase):
         self.assertIn("Panel", pg.inner_text("section:has(h3:text('Interviews'))"))
         pg.click("[data-view=data]")
         self.assertIn("saved on this device", pg.inner_text("section:has(h3:text('Your data'))"))
+        self.assertEqual((self.errors, self.api_calls), ([], []))
+
+    def test_delete_offers_undo_and_restores_the_whole_job(self):
+        # Issue #186: the phone engine's DELETE returns the rows it removed and the /api/jobs/restore
+        # route puts them back under the same id, with contacts, prep, interviews and events, without
+        # re-applying addJob (so the free-tier cap counts the restored job once).
+        pg = self.open()
+        self.add(pg, "Initech", "Analyst")
+        pg.click(".card >> text=Initech")
+        pg.wait_for_selector("[data-contact-form]")
+        pg.fill("[data-contact-form] input[name=name]", "Dana")
+        pg.click("[data-contact-form] button")
+        pg.wait_for_selector("text=Dana")
+        pg.click("[data-prep-defaults]")
+        pg.wait_for_selector("[data-prep]")
+        pg.fill("textarea[name=text]", "Called Dana")
+        pg.click("[data-note-form] button")
+        pg.wait_for_selector(".tl >> text=Called Dana")
+        pg.click("[data-delete]"); pg.click("[data-delete-yes]")
+        pg.wait_for_selector(".board")
+        btn = pg.locator("#toast [data-undo-delete]")
+        btn.click()
+        pg.wait_for_selector(".card >> text=Initech")
+        pg.wait_for_timeout(300)
+        # after the restore, the phone's saved record holds the job and its people once, not twice
+        saved = self.saved_record(pg)
+        self.assertEqual([j["company"] for j in saved["jobs"]], ["Initech"])
+        self.assertEqual([c["name"] for c in saved["contacts"]], ["Dana"])
         self.assertEqual((self.errors, self.api_calls), ([], []))
 
     def test_unreadable_phone_record_is_kept_and_the_app_boots(self):

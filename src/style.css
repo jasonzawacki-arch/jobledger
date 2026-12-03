@@ -162,6 +162,13 @@ mark { background: var(--accent-soft); color: var(--ink); border-radius: 4px; pa
 .fu:first-of-type { border-top: 0; }
 .toast { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom, 0px)); transform: translate(-50%, 20px); background: var(--ink); color: var(--bg); padding: 9px 16px; border-radius: 10px; font-size: 14px; opacity: 0; pointer-events: none; transition: opacity 0.2s, transform 0.2s; max-width: calc(100% - 32px); }
 .toast.on { opacity: 1; transform: translate(-50%, 0); }
+/* Issue #186: the delete toast's Undo button, inside the toast's live region so it is spoken
+   with the message. The toast as a whole still takes no pointer events (it must not block what
+   is under it), but its Undo button has to be tappable and focusable, and it walks the same
+   tab order a normal <button> would, so a keyboard user can reach it and press Enter. */
+.toast-undo { pointer-events: auto; margin-left: 6px; padding: 3px 10px; border-radius: 8px; border: 1px solid currentColor; background: transparent; color: inherit; font: inherit; font-weight: 600; cursor: pointer; }
+.toast-undo:hover { background: var(--bg); color: var(--ink); }
+@media (max-width: 560px) { .toast-undo { min-height: 48px; min-width: 48px; display: inline-flex; align-items: center; justify-content: center; padding-inline: 12px; } }
 @media (max-width: 560px) { .strip div { flex-direction: column-reverse; align-items: flex-start; gap: 0; padding: 6px 7px 7px; } .hero h2 { font-size: 23px; }
   /* Req. 12 (U-1) + Issue #67: every primary control reaches the 48px phone floor for both
      height AND width at phone widths only — desktop/server UI above 560px is untouched.
@@ -335,3 +342,4 @@ a.btn:not(.job-link) { color: var(--ink); } a.btn { display: inline-flex; align-
   button:focus-visible, a:focus-visible,
   input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
 }
+

@@ -20,6 +20,11 @@ export interface Data {
 }
 export const emptyData = (): Data => ({ app: 'jobledger', version: 1, jobs: [], events: [], contacts: [], prep: [], interviews: [], resume: '' });
 
+/** What a delete hands back so it can be undone (Issue #186): the removed rows, exactly as they were
+ *  stored. The app types the same shape as DeletedJob in ../types; here it is worded with the engine's
+ *  own row interfaces so no cast is needed. */
+export interface DeletedRows { job: JobRow; events: EventRow[]; contacts: ContactRow[]; prep: PrepRow[]; interviews: InterviewRow[] }
+
 export interface Reply { status: number; json?: unknown; text?: string; type?: string; filename?: string }
 export interface Options {
   /** Demo: sample data in a sandboxed page, so downloads, imports and outside requests are explained instead. */
@@ -363,13 +368,107 @@ export class Engine {
     if (r.closed_reason !== reason) { r.closed_reason = reason; this.touch(r); this.event(id, 'closed', CLOSED_TEXT[reason]); }
     return this.getJob(id);
   }
-  deleteJob(id: number): void {
-    this.row(id);
+  /** Issue #186: removes the job and hands back the rows it removed — the job itself, its events,
+   *  contacts, prep items and interviews — so the app can offer Undo for them. The caller decides
+   *  whether to keep them: when the offer times out the rows are dropped and nothing is saved. */
+  deleteJob(id: number): DeletedRows {
+    const job = this.row(id);
+    const mine = <T extends { job_id: number }>(list: T[]): T[] => list.filter((x) => x.job_id === id).map((x) => ({ ...x }));
+    const out: DeletedRows = { job: { ...job }, events: mine(this.d.events), contacts: mine(this.d.contacts), prep: mine(this.d.prep), interviews: mine(this.d.interviews) };
     this.d.jobs = this.d.jobs.filter((j) => j.id !== id);
     this.d.events = this.d.events.filter((x) => x.job_id !== id);
     this.d.contacts = this.d.contacts.filter((x) => x.job_id !== id);
     this.d.prep = this.d.prep.filter((x) => x.job_id !== id);
     this.d.interviews = this.d.interviews.filter((x) => x.job_id !== id);
+    return out;
+  }
+  /** Issue #186: puts a deleted job back exactly as it was — under its own id, with its events,
+   *  contacts, prep items and interviews — from the rows deleteJob handed out. Refused whole for
+   *  anything malformed, and for an id already on the list (never an overwrite). It is deliberately
+   *  not gated by the free tier: the job was on the list before the delete, so putting it back counts
+   *  it once, where addJob would count a second one. A child row keeps its own id when that is still
+   *  free, else takes the next id nothing holds, so nothing is ever overwritten. */
+  restoreJob(data: unknown): ReturnType<Engine['getJob']> {
+    const illegal = (): never => { throw new Bad('That is not a deleted job'); };
+    const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : illegal());
+    const str = (v: unknown): string => (typeof v === 'string' ? v : illegal());
+    if (!data || typeof data !== 'object') throw new Bad('That is not a deleted job');
+    const o = data as Record<string, unknown>;
+    if (!o.job || typeof o.job !== 'object') illegal();
+    const row = o.job as Record<string, unknown>;
+    const id = num(row.id);
+    if (!Number.isInteger(id) || id < 1) illegal();
+    const cols: (keyof JobRow)[] = ['company', 'title', 'location', 'pay', 'url', 'posted_on', 'description', 'source',
+      'stage', 'max_stage', 'closed_reason', 'follow_up_on', 'stage_changed_at', 'created_at', 'updated_at'];
+    if (cols.some((k) => !(k in row))) illegal();
+    if (this.d.jobs.some((j) => j.id === id)) throw new Bad('That job is already on your list');
+    const closed = row.closed_reason;
+    if (closed !== null && (typeof closed !== 'string' || !CLOSED.includes(closed))) illegal();
+    const job: JobRow = {
+      id,
+      company: this.clean('company', row.company),
+      title: this.clean('title', row.title),
+      location: this.clean('location', row.location),
+      pay: this.clean('pay', row.pay),
+      url: this.clean('url', row.url),
+      posted_on: this.clean('posted_on', row.posted_on),
+      description: this.clean('description', row.description),
+      source: this.clean('source', row.source),
+      stage: Engine.stage(row.stage),
+      max_stage: Engine.stage(row.max_stage),
+      closed_reason: closed as string | null,
+      follow_up_on: this.follow(row.follow_up_on),
+      stage_changed_at: num(row.stage_changed_at),
+      created_at: num(row.created_at),
+      updated_at: num(row.updated_at),
+    };
+    if (job.max_stage < job.stage) illegal();
+    const listed = (k: string): Record<string, unknown>[] => {
+      const v = o[k];
+      if (!Array.isArray(v)) illegal();
+      return v as Record<string, unknown>[];
+    };
+    const claim = (used: { id: number }[], batch: { id: number }[], want: unknown): number => {
+      const w = typeof want === 'number' && Number.isInteger(want) && want > 0 ? want : 0;
+      if (w && !used.some((y) => y.id === w) && !batch.some((y) => y.id === w)) return w;
+      return Math.max(0, ...used.map((y) => y.id), ...batch.map((y) => y.id)) + 1;
+    };
+    const kinds = ['created', 'stage', 'note', 'closed', 'reopened', 'follow_up', 'interview'];
+    const events: EventRow[] = [];
+    for (const x of listed('events')) {
+      if (x.job_id !== id) illegal();
+      const kind = str(x.kind);
+      if (!kinds.includes(kind)) illegal();
+      events.push({ id: claim(this.d.events, events, x.id), job_id: id, at: num(x.at), kind, text: str(x.text) });
+    }
+    const contacts: ContactRow[] = [];
+    for (const x of listed('contacts')) {
+      if (x.job_id !== id) illegal();
+      const f = this.contactFields({ name: x.name ?? '', role: x.role ?? '', email: x.email ?? '', last_contacted_on: x.last_contacted_on ?? '' }, false);
+      contacts.push({ id: claim(this.d.contacts, contacts, x.id), job_id: id, name: f.name!, role: f.role ?? '', email: f.email ?? '', last_contacted_on: f.last_contacted_on ?? '' });
+    }
+    const prep: PrepRow[] = [];
+    for (const x of listed('prep')) {
+      if (x.job_id !== id) illegal();
+      const text = str(x.text);
+      if (text.length > 200) illegal();
+      const done = typeof x.done === 'boolean' ? x.done : (x.done === 0 || x.done === 1 ? !!x.done : illegal());
+      prep.push({ id: claim(this.d.prep, prep, x.id), job_id: id, text, done, position: num(x.position ?? 0) });
+    }
+    const interviews: InterviewRow[] = [];
+    for (const x of listed('interviews')) {
+      if (x.job_id !== id) illegal();
+      const pick: Record<string, unknown> = {};
+      for (const k of ['starts_at', 'minutes', 'label', 'place']) if (k in x) pick[k] = x[k];
+      const f = this.interviewFields(pick, false);
+      interviews.push({ id: claim(this.d.interviews, interviews, x.id), job_id: id, starts_at: f.starts_at!, minutes: f.minutes ?? 60, label: f.label ?? '', place: f.place ?? '' });
+    }
+    this.d.jobs.push(job);
+    this.d.events.push(...events);
+    this.d.contacts.push(...contacts);
+    this.d.prep.push(...prep);
+    this.d.interviews.push(...interviews);
+    return this.getJob(id);
   }
   addNote(id: number, text: unknown) {
     if (typeof text !== 'string' || !text.trim()) throw new Bad('A note cannot be empty');
@@ -755,6 +854,8 @@ export class Engine {
     const sandbox = (what: string): never => { throw new Bad(`${what} needs the full app. In the preview, try the Google Calendar buttons instead.`); };
     if (path === '/api/health') return { status: 200, json: { ok: true, auth: false, mode: this.demo ? 'demo' : 'phone' } };
     if (path === '/api/jobs') return method === 'POST' ? this.changed(this.addJob(body), 201) : { status: 200, json: this.listJobs(q.get('closed') === '1') };
+    // Issue #186: Undo for a delete — the rows DELETE handed back go straight back in.
+    if (path === '/api/jobs/restore' && method === 'POST') return this.changed(this.restoreJob(body), 201);
     if (path === '/api/pulse') return { status: 200, json: this.pulse() };
     if (path === '/api/search') return { status: 200, json: { ids: this.search(q.get('q') ?? '') } };
     if (path === '/api/resume') {
@@ -778,7 +879,8 @@ export class Engine {
     const id = Number(m[1]), rest = m[2] ?? '';
     let s: RegExpExecArray | null;
     if (!rest) {
-      if (method === 'DELETE') { this.deleteJob(id); this.save(this.d); return { status: 204 }; }
+      // Issue #186: a delete answers with the rows it removed, so the app can offer Undo for them.
+      if (method === 'DELETE') return this.changed(this.deleteJob(id));
       return method === 'PATCH' ? this.changed(this.updateJob(id, body)) : { status: 200, json: this.getJob(id) };
     }
     if (rest === '/notes') return this.changed(this.addNote(id, (body as { text?: unknown } | null)?.text), 201);
