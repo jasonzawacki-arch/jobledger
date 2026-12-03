@@ -1,6 +1,6 @@
 import { api, ApiError, getAiKey, getToken, setAiKey, setToken } from './api';
 import { FREE_JOB_CAP, isPro, restoreGateMessage } from './pro';
-import { CLOSED_LABEL, Job, Match, Pulse, Rewrite, SOURCES, STAGES } from './types';
+import { CLOSED_LABEL, Job, Match, OFFER_CLOSED_LABEL, Pulse, Rewrite, SOURCES, STAGES } from './types';
 import { checkForUpdate, snoozeVersion, ReleaseInfo } from './update';
 import { calLink, esc, haptic, userTimeZone, isoDay, plural, safeUrl, shortDate, tile, whenLocal } from './util';
 
@@ -228,8 +228,17 @@ function selectStage(i: number): void {
   });
   jumpToColumn(i);
 }
+/* Issue #335 (DESIGN section 2, copy): the job view offers the same three close reasons at every
+   stage, but at Offer "No response" makes no sense and "Withdrawn" hides the real outcome (the
+   person turned the offer down). The words change; the stored reasons and all three engines do
+   not. A closed job keeps the stage it was closed at, so the close row, the closed banner and the
+   board pill all take their words from this one place. */
+const OFFER_STAGE = STAGES.length - 1;
+function closeLabel(reason: string, stage: number): string {
+  return (stage === OFFER_STAGE && OFFER_CLOSED_LABEL[reason]) || CLOSED_LABEL[reason];
+}
 function card(j: Job, draggable: boolean): string {
-  const tag = j.closed_reason ? `<span class="pill">${CLOSED_LABEL[j.closed_reason]}</span>`
+  const tag = j.closed_reason ? `<span class="pill">${closeLabel(j.closed_reason, j.stage)}</span>`
     : j.next_interview ? `<span class="pill good" title="Next interview">${esc(whenLocal(j.next_interview))}</span>`
     : j.follow_up_due ? '<span class="pill warn">Follow-up due</span>' : '';
   const body = `<button class="cardbody" data-open="${j.id}" aria-label="Open ${esc(j.company)}, ${esc(j.title)}"><span class="ch">${tile(j.company, j.id)}<span><b>${esc(j.company)}</b><small>${esc(j.title)}</small></span></span>
@@ -401,8 +410,9 @@ function jobView(): string {
   if (!j) return `<div class="empty">Pick a job from the board to see its details.</div>`;
   const url = safeUrl(j.url);
   const reopenBar = j.closed_reason
-    ? `<div class="banner"><span>${CLOSED_LABEL[j.closed_reason]}. This job is off your board.</span><button class="btn" data-reopen>Reopen</button></div>` : '';
-  const closeBtns = j.closed_reason ? '' : `<div class="btns"><span class="mute" style="font-size:13px">Close as:</span>${['rejected', 'withdrawn', 'ghosted'].map((r) => `<button class="btn" data-close="${r}">${CLOSED_LABEL[r]}</button>`).join('')}</div>`;
+    ? `<div class="banner"><span>${closeLabel(j.closed_reason, j.stage)}. This job is off your board.</span><button class="btn" data-reopen>Reopen</button></div>` : '';
+  const closeReasons = j.stage === OFFER_STAGE ? ['rejected', 'withdrawn'] : ['rejected', 'withdrawn', 'ghosted'];
+  const closeBtns = j.closed_reason ? '' : `<div class="btns"><span class="mute" style="font-size:13px">Close as:</span>${closeReasons.map((r) => `<button class="btn" data-close="${r}">${closeLabel(r, j.stage)}</button>`).join('')}</div>`;
   const del = S.confirmDelete
     ? `<div class="confirm" role="alert"><span>Delete this job and its whole history? This cannot be undone.</span><button class="btn danger" data-delete-yes>Delete</button><button class="btn" data-delete-no>Keep it</button></div>`
     : `<button class="btn danger" data-delete>Delete job</button>`;
