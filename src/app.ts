@@ -130,11 +130,17 @@ function jumpToColumn(i: number): void {
   document.querySelector(`[data-col="${i}"]`)?.scrollIntoView({ block: 'nearest', inline: 'start', behavior: 'smooth' });
 }
 function card(j: Job, draggable: boolean): string {
+  // Issue #74: card state reads as text, not colour alone. A job that has gone quiet is named
+  // in words ("12d quiet"); the follow-up pill leads with a warning glyph so it does not rely
+  // on its amber tone alone; a closed job's age reads "closed".
+  const staleDays = S.pulse?.stale_days ?? 10;
+  const quiet = !j.closed_reason && j.idle_days >= staleDays;
+  const age = j.closed_reason ? 'closed' : quiet ? `${j.idle_days}d quiet` : `${j.days_in_stage}d here`;
   const tag = j.closed_reason ? `<span class="pill">${CLOSED_LABEL[j.closed_reason]}</span>`
     : j.next_interview ? `<span class="pill good" title="Next interview">${esc(whenLocal(j.next_interview))}</span>`
-    : j.follow_up_due ? '<span class="pill warn">Follow-up due</span>' : '';
+    : j.follow_up_due ? '<span class="pill warn">\u26A0\uFE0E Follow-up due</span>' : '';
   const body = `<button class="cardbody" data-open="${j.id}" aria-label="Open ${esc(j.company)}, ${esc(j.title)}"><span class="ch">${tile(j.company, j.id)}<span><b>${esc(j.company)}</b><small>${esc(j.title)}</small></span></span>
-    <span class="row"><span class="mono mute">${j.closed_reason ? 'closed' : j.days_in_stage + 'd here'}</span>${tag}</span></button>`;
+    <span class="row"><span class="mono mute">${age}</span>${tag}</span></button>`;
   // Req. 9: a per-card Move menu, so a stage change from the board costs two taps on touch devices
   // (open menu, pick stage) and is keyboard-reachable on desktop. Closed cards keep open-only.
   if (!draggable) return `<div class="card" data-open="${j.id}">${body}</div>`;
@@ -287,7 +293,7 @@ function jobView(): string {
   ${S.form === 'edit' ? jobForm(j) : ''}
   <section class="hero">
     <div class="hero-top"><div class="ch" style="gap:14px">${tile(j.company, j.id)}<span><span class="mono mute">${esc(j.company)}</span><h2>${esc(j.title)}</h2></span></div>
-      <div class="chips">${j.location ? `<span class="chip">${esc(j.location)}</span>` : ''}${j.pay ? `<span class="chip">${esc(j.pay)}</span>` : ''}${j.posted_on ? `<span class="chip">Posted ${esc(isoDay(j.posted_on))}</span>` : ''}${j.source ? `<span class="chip">via ${esc(j.source)}</span>` : ''}${j.follow_up_due ? '<span class="pill warn">Follow-up due</span>' : ''}</div></div>
+      <div class="chips">${j.location ? `<span class="chip">${esc(j.location)}</span>` : ''}${j.pay ? `<span class="chip">${esc(j.pay)}</span>` : ''}${j.posted_on ? `<span class="chip">Posted ${esc(isoDay(j.posted_on))}</span>` : ''}${j.source ? `<span class="chip">via ${esc(j.source)}</span>` : ''}${j.follow_up_due ? '<span class="pill warn">\u26A0\uFE0E Follow-up due</span>' : ''}</div></div>
     ${reopenBar}
     <div class="track" role="group" aria-label="Stage">${STAGES.map((n, i) => `<button class="step ${i < j.stage ? 'done' : ''}" style="--c:${stColor(i)}" data-stage="${i}" aria-pressed="${j.stage === i}"><i></i>${n}</button>`).join('')}</div>
     <div class="btns"><button class="btn" data-edit>Edit details</button>${url ? `<a class="btn job-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer">Open posting</a>` : ''}</div>
