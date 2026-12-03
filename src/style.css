@@ -281,6 +281,11 @@ a.btn:not(.job-link) { color: var(--ink); } a.btn { display: inline-flex; align-
 .col .empty .btn { margin-top: 4px; color: var(--ink); }
 @media (max-width: 560px) { .firstrun .btn.pri { min-height: 48px; padding-inline: 20px; } }
 
+/* Issue #369: Pulse's empty state, one panel before any job reaches Applied. Same 48px phone target as the first-run button. */
+.pulse-start { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; max-width: 560px; }
+.pulse-start p { margin: 0; }
+@media (max-width: 560px) { .pulse-start .btn.pri { min-height: 48px; padding-inline: 20px; } }
+
 /* Issue #212: the Data tab's last-backup line and its calm one-line reminder. The panel's own
    gap spaces them, so neither carries the hint paragraph's bottom margin. */
 .panel .backup-when, .panel .backup-remind { margin: 0; }
