@@ -271,7 +271,7 @@ class UI(unittest.TestCase):
         pg.fill("[data-contact-form] input[name=email]", "  DANA@EXAMPLE.COM  ")
         pg.click("[data-contact-form] button")
         pg.wait_for_selector("text=Already added: Dana Ruiz")
-        self.assertEqual(pg.locator("[data-contact-form] .contact-duplicate").count(), 1)
+        self.assertEqual(pg.locator(".contact-duplicate").count(), 1)
         self.assertEqual(pg.locator("[data-contact-form] button").count(), 1)
         self.assertEqual(len(self.listed("Duplicateco")["contacts"]), 1)
         pg.click("[data-contact-open]")
