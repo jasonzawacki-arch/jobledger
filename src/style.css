@@ -335,3 +335,9 @@ a.btn:not(.job-link) { color: var(--ink); } a.btn { display: inline-flex; align-
   button:focus-visible, a:focus-visible,
   input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
 }
+
+/* Issue #213: the contact row's Copy button. A 44px target on desktop; below 560px the shared
+   .btn rule already lifts every button to the 48px phone floor, so the minimum is scoped to the
+   desktop range (a later plain rule would undo the phone floor). */
+.copyemail { display: inline-flex; align-items: center; justify-content: center; }
+@media (min-width: 561px) { .copyemail { min-height: 44px; min-width: 44px; } }

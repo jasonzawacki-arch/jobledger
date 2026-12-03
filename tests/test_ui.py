@@ -203,6 +203,49 @@ class UI(unittest.TestCase):
         pg.click("[data-draft-close]")
         self.assertEqual(self.errors, [])
 
+    def test_contact_email_copy_button(self):
+        # Issue #213: on a phone with no mail app the mailto tap does nothing, so a contact with
+        # an email gets a Copy button (labelled for screen readers with their name) that copies
+        # the address and says so. A contact without an email gets no button, and the mailto
+        # link still works.
+        pg = self.page()
+        self.add(pg, "Peopleco", "Analyst")
+        pg.click(".card >> text=Peopleco"); pg.wait_for_selector("[data-contact-form]")
+        pg.fill("[data-contact-form] input[name=name]", "Dana Lee")
+        pg.fill("[data-contact-form] input[name=email]", "dana@example.com")
+        pg.click("[data-contact-form] button")
+        pg.wait_for_selector("text=dana@example.com")
+        # a second person with no email gets no Copy button
+        pg.fill("[data-contact-form] input[name=name]", "Sam Reachable")
+        pg.click("[data-contact-form] button")
+        pg.wait_for_selector("text=Sam Reachable")
+        self.assertEqual(pg.locator("[data-copy-email]").count(), 1)
+        copy = pg.locator("[data-copy-email]")
+        self.assertIn("Dana Lee", copy.get_attribute("aria-label"))
+        # at least 44px in each direction
+        w, h = pg.evaluate(SIZE, "[data-copy-email]")
+        self.assertGreaterEqual(w, 44, "copy button width")
+        self.assertGreaterEqual(h, 44, "copy button height")
+        # the mailto link still works
+        self.assertEqual(pg.locator("a[href='mailto:dana@example.com']").count(), 1)
+        # the tap copies the address; the write is recorded so the test does not depend on the
+        # OS clipboard state or on clipboard permissions.
+        pg.evaluate("""() => {
+          window.__copied = [];
+          Object.defineProperty(navigator, 'clipboard', {
+            configurable: true,
+            value: { writeText: (t) => { window.__copied.push(t); return Promise.resolve(); } },
+          });
+        }""")
+        pg.click("[data-copy-email]")
+        self.toast_text(pg, "Email copied.")
+        self.assertEqual(pg.evaluate("window.__copied"), ["dana@example.com"])
+        # a rejected clipboard write still says something usable (the existing fallback)
+        pg.evaluate("() => { navigator.clipboard.writeText = () => Promise.reject(new Error('blocked')); }")
+        pg.click("[data-copy-email]")
+        pg.wait_for_function("document.getElementById('toast').textContent.includes('Could not copy')")
+        self.assertEqual(self.errors, [])
+
     def test_csv_import(self):
         pg = self.page()
         f = Path(tempfile.mkdtemp()) / "jobs.csv"; f.write_text("company,title,stage\nCsvco,Analyst,Screen\nOther Inc,Engineer,\n")
