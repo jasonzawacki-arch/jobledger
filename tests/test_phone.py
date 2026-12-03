@@ -65,7 +65,7 @@ class BuiltManifest(unittest.TestCase):
         self.assertEqual(manifest["categories"], ["productivity", "business"])
         self.assertGreaterEqual(len(manifest["screenshots"]), 2)
         for shot in manifest["screenshots"]:
-            self.assertEqual(shot["form_factor"], "narrow")
+            self.assertIn(shot["form_factor"], ("narrow", "wide"))
             image = APP / shot["src"]
             self.assertTrue(image.is_file(), f"missing built screenshot: {shot['src']}")
             data = image.read_bytes()
