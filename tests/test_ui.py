@@ -1372,6 +1372,25 @@ class UI(unittest.TestCase):
         self.assertEqual(pg.evaluate("window.__emptyShown"), 0, "the toast was shown with no text in it")
         self.assertEqual(self.errors, [])
 
+    def test_board_sort_is_independent_per_column_and_remembered(self):
+        # Acceptance: the sort choice belongs to each pipeline column and persists separately.
+        pg = self.page()
+        self.add(pg, "Zulu", "Analyst", "Saved")
+        self.add(pg, "Alpha", "Analyst", "Saved")
+        self.add(pg, "Yankee", "Analyst", "Applied")
+        self.add(pg, "Beta", "Analyst", "Applied")
+        pg.locator('[data-col="0"] [data-board-sort]').select_option("company")
+        saved = pg.locator('[data-col="0"] > .card').evaluate_all("els => els.map(e => e.dataset.open)")
+        applied = pg.locator('[data-col="1"] > .card').evaluate_all("els => els.map(e => e.dataset.open)")
+        self.assertEqual(saved, ["2", "1"])
+        self.assertEqual(applied, ["3", "4"], "changing Saved also changed Applied")
+        self.assertIn('jobledger.boardSort', pg.evaluate("Object.keys(localStorage).join(',')"))
+        self.assertNotIn('jobledger.lastTab', pg.evaluate("Object.keys(localStorage).join(',')"))
+        pg.reload(); pg.wait_for_selector(".board")
+        self.assertEqual(pg.locator('[data-col="0"] [data-board-sort]').input_value(), "company")
+        self.assertEqual(pg.locator('[data-col="1"] [data-board-sort]').input_value(), "recent")
+        self.assertEqual(self.errors, [])
+
     def test_toast_timer_is_not_shortened_by_an_earlier_message(self):
         # Issue #112: each call arms its own dismiss timer, and an earlier one must not cut the
         # newer message short. The first message's deadline is 2200ms after it is shown. The second

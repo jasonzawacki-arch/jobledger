@@ -10,21 +10,17 @@ const BUILD: 'server' | 'phone' | 'demo' | 'play' = ((window as unknown as { __J
 const TOUCH = typeof matchMedia === 'function'
   && (matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0);
 const ADD_DEFAULTS_KEY = 'jobledger.addDefaults';
-const BOARD_SORT_KEY = 'jobledger.lastTab';
+const BOARD_SORT_KEY = 'jobledger.boardSort';
 type BoardSort = 'recent' | 'company' | 'follow-up';
-function boardSort(): BoardSort {
-  try {
-    const saved = JSON.parse(localStorage.getItem(BOARD_SORT_KEY) || 'null') as { boardSort?: unknown } | null;
-    return saved?.boardSort === 'company' || saved?.boardSort === 'follow-up' ? saved.boardSort : 'recent';
-  } catch { return 'recent'; }
-}
-let boardSortChoice: BoardSort = boardSort();
-function saveBoardSort(): void {
+type BoardSortChoices = Record<number, BoardSort>;
+function boardSorts(): BoardSortChoices {
   try {
     const saved = JSON.parse(localStorage.getItem(BOARD_SORT_KEY) || '{}') as Record<string, unknown>;
-    localStorage.setItem(BOARD_SORT_KEY, JSON.stringify({ ...saved, boardSort: boardSortChoice }));
-  } catch { /* remembering the board sort must never block the board */ }
+    return Object.fromEntries(STAGES.map((_, i) => [i, saved[i] === 'company' || saved[i] === 'follow-up' ? saved[i] : 'recent'])) as BoardSortChoices;
+  } catch { return {}; }
 }
+const boardSortChoice = boardSorts();
+function saveBoardSort(): void { try { localStorage.setItem(BOARD_SORT_KEY, JSON.stringify(boardSortChoice)); } catch { /* preference must never block the board */ } }
 function addDefaults(): { stage: number; source: string } {
   try {
     const parsed = JSON.parse(localStorage.getItem(ADD_DEFAULTS_KEY) || 'null') as { stage?: unknown; source?: unknown } | null;
@@ -269,9 +265,9 @@ const shown = (j: Job) => S.hits === null || S.hits.has(j.id);
 /** Issue #238: a column leads with the follow-ups due, most overdue first — the day each came due
     (its follow-up date, or the day its idle nudge fired), earliest first — then the rest in the
     board's own order. The sort is stable, so cards due the same day keep that order. */
-function boardOrder(list: Job[]): Job[] {
-  if (boardSortChoice === 'company') return [...list].sort((a, b) => a.company.localeCompare(b.company, undefined, { sensitivity: 'base' }) || a.id - b.id);
-  if (boardSortChoice === 'follow-up') return [...list].sort((a, b) => {
+function boardOrder(list: Job[], stage: number): Job[] {
+  if (boardSortChoice[stage] === 'company') return [...list].sort((a, b) => a.company.localeCompare(b.company, undefined, { sensitivity: 'base' }) || a.id - b.id);
+  if (boardSortChoice[stage] === 'follow-up') return [...list].sort((a, b) => {
     const ka = a.follow_up_on || a.reminder_on || '', kb = b.follow_up_on || b.reminder_on || '';
     if (ka && kb && ka !== kb) return ka < kb ? -1 : 1;
     if (ka && !kb) return -1;
@@ -291,14 +287,15 @@ function boardResults(): string {
   const searching = S.hits !== null;
   const cur = boardStageNow();
   const cols = STAGES.map((n, i) => {
-    const list = boardOrder(active().filter((j) => j.stage === i && shown(j)));
+    const list = boardOrder(active().filter((j) => j.stage === i && shown(j)), i);
+    const sort = `<label class="column-sort"><span class="sr">Sort ${n} jobs</span><select data-board-sort="${i}" aria-label="Sort ${n} jobs"><option value="recent"${boardSortChoice[i] === 'recent' ? ' selected' : ''}>Recently moved</option><option value="company"${boardSortChoice[i] === 'company' ? ' selected' : ''}>Company A to Z</option><option value="follow-up"${boardSortChoice[i] === 'follow-up' ? ' selected' : ''}>Follow-up soonest</option></select></label>`;
     // Issue #73: an empty column always says how a job gets into it. Saved opens the Add job form;
     // the later stages name the Move button on touch (no drag there) or the drag on a pointer.
     const empty = searching ? 'No matches.'
       : i === 0 ? '<button class="btn" data-add>Add job</button>'
       : TOUCH ? 'Move a job here from its Move button.' : 'Drop a job here.';
     // Issue #140: .sel marks the stage the phone board shows; above 560px every column shows.
-    return `<section class="col${cur === i ? ' sel' : ''}" data-col="${i}" aria-label="${n}"><h3><span class="dot" style="--c:${stColor(i)}"></span>${n}<span class="mono mute">${list.length}</span></h3>${
+    return `<section class="col${cur === i ? ' sel' : ''}" data-col="${i}" aria-label="${n}"><h3><span class="dot" style="--c:${stColor(i)}"></span>${n}<span class="mono mute">${list.length}</span>${sort}</h3>${
       list.map((j) => card(j, true)).join('') || `<div class="empty">${empty}</div>`}</section>`;
   }).join('');
   const c = closed().filter(shown);
@@ -330,8 +327,7 @@ function board(): string {
   const proHint = BUILD === 'play' && !isPro() ? `<span class="hint mono pro-hint" role="status">Free tier: ${S.jobs.length}/${FREE_JOB_CAP} applications</span>` : '';
   // Issue #76: hide the how-to paragraph once the user has opened or moved a card at least once.
   const howTo = hintSeen() ? '' : `<p class="hint board-hint">${TOUCH ? 'Tap a stage above to switch to it, tap a card to open it, or use its Move button to change stage.' : 'Drag a card to another column to move it, or tap it to open.'}</p>`;
-  const sort = S.jobs.length ? `<label class="board-sort"><span>Sort</span><select data-board-sort aria-label="Sort jobs"><option value="recent"${boardSortChoice === 'recent' ? ' selected' : ''}>Recently moved</option><option value="company"${boardSortChoice === 'company' ? ' selected' : ''}>Company A to Z</option><option value="follow-up"${boardSortChoice === 'follow-up' ? ' selected' : ''}>Follow-up soonest</option></select></label>` : '';
-  return `<div class="row toolbar">${search}${sort}<button class="btn pri" data-add>Add job</button>${proHint}</div>${howTo}${S.form === 'add' ? jobForm(null) : ''}
+  return `<div class="row toolbar">${search}<button class="btn pri" data-add>Add job</button>${proHint}</div>${howTo}${S.form === 'add' ? jobForm(null) : ''}
     ${S.jobs.length === 0 && S.loaded ? firstRun() : ''}
     <div data-results>${boardResults()}</div>`;
 }
@@ -1005,10 +1001,15 @@ document.addEventListener('input', (ev) => {
 document.addEventListener('change', (ev) => {
   const t = ev.target as HTMLSelectElement;
   if (!t.matches('[data-board-sort]')) return;
-  boardSortChoice = t.value === 'company' || t.value === 'follow-up' ? t.value : 'recent';
+  const stage = Number(t.dataset.boardSort);
+  if (!Number.isInteger(stage) || stage < 0 || stage >= STAGES.length) return;
+  boardSortChoice[stage] = t.value === 'company' || t.value === 'follow-up' ? t.value : 'recent';
   saveBoardSort();
-  const results = document.querySelector<HTMLElement>('[data-results]');
-  if (results) results.innerHTML = boardResults();
+  const col = document.querySelector<HTMLElement>(`.col[data-col="${stage}"]`);
+  if (!col) return;
+  const cards = new Map(Array.from(col.querySelectorAll<HTMLElement>(':scope > .card')).map((node) => [Number(node.dataset.open), node]));
+  boardOrder(active().filter((j) => j.stage === stage && shown(j)), stage)
+    .forEach((job) => { const node = cards.get(job.id); if (node) col.append(node); });
 });
 document.addEventListener('keydown', (ev) => {
   const t = ev.target as HTMLInputElement;
