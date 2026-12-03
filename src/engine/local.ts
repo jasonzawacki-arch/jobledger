@@ -5,6 +5,7 @@
 import { match as runMatch } from './matcher';
 import { DEFAULT_MODEL, SYSTEM, diffParts, guard } from './rewrite';
 import { gateMessage, importGateMessage, isPro } from '../pro';
+import { backupError } from '../backup';
 
 export interface JobRow {
   id: number; company: string; title: string; location: string; pay: string; url: string; posted_on: string; description: string; source: string;
@@ -560,10 +561,12 @@ export class Engine {
   }
   /** Replaces everything with a backup (from the phone or the server). Validated first; all or nothing. */
   restore(data: unknown): { jobs: number; events: number } {
-    const o = data as Partial<Data> | null;
-    if (!o || typeof o !== 'object' || o.app !== 'jobledger' || o.version !== 1) throw new Bad('That file is not a JobLedger backup');
-    const { jobs, events } = o;
-    if (!Array.isArray(jobs) || !Array.isArray(events)) throw new Bad('The backup is missing its jobs or events');
+    // Issue #137: the same shape check the restore picker runs (src/backup.ts), so a wrong version or
+    // a missing events list is refused here with the exact words the user already saw in the panel.
+    const why = backupError(data);
+    if (why !== null) throw new Bad(why);
+    const o = data as Partial<Data>;
+    const { jobs, events } = o as { jobs: unknown[]; events: unknown[] };
     const resume = o.resume ?? '';
     if (typeof resume !== 'string' || resume.length > RESUME_LIMIT) throw new Bad('The resume in the backup is invalid');
     const contacts = o.contacts ?? [], prep = o.prep ?? [], interviews = o.interviews ?? [];
@@ -672,6 +675,7 @@ export class Engine {
   private async route(method: string, path: string, q: URLSearchParams, body: unknown, headers: Headers): Promise<Reply> {
     const sandbox = (what: string): never => { throw new Bad(`${what} needs the full app. In the preview, try the Google Calendar buttons instead.`); };
     if (path === '/api/health') return { status: 200, json: { ok: true, auth: false, mode: this.demo ? 'demo' : 'phone' } };
+    const m = /^\/api\/jobs\/(\d+)(\/.*)?$/.exec(path);
     if (path === '/api/jobs') return method === 'POST' ? this.changed(this.addJob(body), 201) : { status: 200, json: this.listJobs(q.get('closed') === '1') };
     if (path === '/api/pulse') return { status: 200, json: this.pulse() };
     if (path === '/api/search') return { status: 200, json: { ids: this.search(q.get('q') ?? '') } };
@@ -691,7 +695,6 @@ export class Engine {
     if (path === '/api/export.csv') { if (this.demo) sandbox('Downloading files'); return { status: 200, text: this.exportCsv(), type: 'text/csv', filename: 'jobledger.csv' }; }
     if (path === '/api/backup') { if (this.demo) sandbox('Downloading files'); return { status: 200, text: JSON.stringify(this.backup()), type: 'application/json', filename: 'jobledger-backup.json' }; }
     if (path === '/api/calendar.ics') { if (this.demo) sandbox('Downloading files'); return { status: 200, text: this.calendar(null), type: 'text/calendar', filename: 'jobledger-follow-ups.ics' }; }
-    const m = /^\/api\/jobs\/(\d+)(\/.*)?$/.exec(path);
     if (!m) throw new Missing();
     const id = Number(m[1]), rest = m[2] ?? '';
     let s: RegExpExecArray | null;

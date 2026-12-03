@@ -436,14 +436,52 @@ class UI(unittest.TestCase):
         pg.wait_for_selector(".err")
         self.assertEqual(pg.locator("[data-restore-yes]").count(), 0)
 
+    def test_restore_picker_validates_before_confirm(self):
+        # Issue #137: the picker runs the same shape check the engine would (src/backup.ts), with
+        # the engine's own message. A wrong version or a missing events array is refused before
+        # the destructive "Replace everything" confirm appears; a valid file still gets one.
+        pg = self.page()
+        pg.click("[data-view=data]")
+        tmp = Path(tempfile.mkdtemp())
+        base = {"app": "jobledger", "version": 1, "jobs": [], "events": [],
+                "contacts": [], "prep": [], "interviews": [], "resume": ""}
+
+        def pick(name, obj):
+            p = tmp / name
+            p.write_text(json.dumps(obj))
+            pg.set_input_files("[data-restore-file]", str(p))
+
+        def wait_err(substr):
+            pg.wait_for_function(
+                "(s) => { const e = document.querySelector('.err'); return !!e && e.textContent.includes(s); }", arg=substr)
+
+        # wrong version: the engine's own refusal, before the confirm
+        pick("v2.json", {**base, "version": 2})
+        wait_err("not a JobLedger backup")
+        self.assertEqual(pg.locator("[data-restore-yes]").count(), 0)
+        # missing events: refused with the engine's jobs/events message, confirm never appears
+        no_events = dict(base); del no_events["events"]
+        pick("noevents.json", no_events)
+        wait_err("missing its jobs or events")
+        self.assertEqual(pg.locator("[data-restore-yes]").count(), 0)
+        # a valid backup reaches the confirm unchanged
+        pick("good.json", base)
+        pg.wait_for_selector("[data-restore-yes]")
+        self.assertEqual(pg.locator(".err").count(), 0)
+        self.assertIn("0 jobs", pg.inner_text(".confirm"))
+        pg.click("[data-restore-no]")
+        pg.wait_for_selector("[data-restore-yes]", state="detached")
+        self.assertEqual(self.errors, [])
+
     def test_rejected_restore_keeps_confirm_and_resets_input(self):
-        # Issue #110: a restore the server rejects (here: a backup with no events array) used
-        # to disappear the confirm step with only a toast. The confirm must stay up with the
-        # error shown in place. Separately, the file input has to reset after reading so
-        # picking the very same file again fires change and re-opens the confirm.
+        # Issue #110: a restore the server rejects used to disappear the confirm step with only
+        # a toast. The confirm must stay up with the error shown in place. Separately, the file
+        # input has to reset after reading so picking the very same file again fires change and
+        # re-opens the confirm. Issue #137 moved shape checks earlier, so the file the server
+        # rejects now has the right envelope but a malformed job inside it.
         pg = self.page()
         bad = Path(tempfile.mkdtemp()) / "bad.json"
-        bad.write_text('{"app": "jobledger", "jobs": [{"company": "X", "title": "Y"}]}')
+        bad.write_text(json.dumps({"app": "jobledger", "version": 1, "jobs": [{"id": 1}], "events": []}))
         pg.click("[data-view=data]")
         pg.set_input_files("[data-restore-file]", str(bad))
         pg.wait_for_selector("[data-restore-yes]")

@@ -1,4 +1,5 @@
 import { api, ApiError, getAiKey, getToken, setAiKey, setToken } from './api';
+import { backupError } from './backup';
 import { FREE_JOB_CAP, isPro } from './pro';
 import { CLOSED_LABEL, Job, Match, Pulse, Rewrite, SOURCES, STAGES } from './types';
 import { checkForUpdate, snoozeVersion, ReleaseInfo } from './update';
@@ -767,14 +768,17 @@ document.addEventListener('change', async (ev) => {
     // input whose value has not changed, so re-picking the same backup used to do nothing. Clear
     // it once the file has been read; the confirm step (pendingRestore) then survives a failed
     // restore below, so the user can press Replace again with the same file still in hand.
+    // Issue #137: the same shared shape check the engine runs on restore (src/backup.ts), so a
+    // wrong version or a missing events list is refused here — with the exact message the engine
+    // would give — before the destructive confirm ever appears.
     const file = t.files[0];
     const text = await file.text(); // read first, so resetting the input cannot break the read
     t.value = '';
-    try {
-      const data = JSON.parse(text);
-      if (!data || data.app !== 'jobledger' || !Array.isArray(data.jobs)) throw new Error('That file is not a JobLedger backup.');
-      S.pendingRestore = data; S.error = '';
-    } catch (e) { S.pendingRestore = null; S.error = e instanceof Error && e.message.startsWith('That') ? e.message : 'That file could not be read as a backup.'; }
+    let data: unknown;
+    try { data = JSON.parse(text); } catch { data = undefined; }
+    const why = data === undefined ? 'That file could not be read as a backup.' : backupError(data);
+    if (why !== null) { S.pendingRestore = null; S.error = why; }
+    else { S.pendingRestore = data; S.error = ''; }
     render();
   }
 });
