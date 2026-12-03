@@ -44,7 +44,7 @@ class CsvRoundTrip(unittest.TestCase):
         self.assertIn('"Requirements:\n- ""Strong"" SQL, Python\r\n- Ship, then measure\n\nAsk about the ""on-call"" week"', got["result"])
         back = self.import_csv(got["result"])
         self.assertNotIn("error", back)
-        self.assertEqual(back["result"], {"imported": 1})
+        self.assertEqual(back["result"], {"imported": 1, "skipped": 0})
         row = back["data"]["jobs"][0]
         self.assertEqual((row["description"], row["company"], row["source"]), (desc, "Acme, Inc.", "Referral"))
 
@@ -60,12 +60,30 @@ class CsvRoundTrip(unittest.TestCase):
         self.assertIn('"\'=HYPERLINK(""http://x"",""click"")"', got["result"])
         self.assertEqual(self.import_csv(got["result"])["data"]["jobs"][0]["description"], desc)
 
+    def test_formula_guard_covers_tab_and_carriage_return(self):
+        # Issue #209: a cell that starts with a tab or a carriage return also runs as a formula in a
+        # spreadsheet (OWASP's CSV injection list), the same as = + - @. Export prefixes one quote;
+        # import takes off only that quote, so a company named 'Tis Hiring keeps its apostrophe.
+        got = self.run_engine({"method": "exportCsv", "data": data(job(description="\t=SUM(A1:A9)", company="\rGlobex"))})[0]
+        rows = list(csv.reader(io.StringIO(got["result"])))
+        self.assertEqual(rows[1][rows[0].index("description")], "'\t=SUM(A1:A9)")
+        self.assertEqual(rows[1][rows[0].index("company")], "'\rGlobex")
+        back = self.import_csv(got["result"])
+        self.assertNotIn("error", back)
+        self.assertEqual(back["result"], {"imported": 1, "skipped": 0})
+        row = back["data"]["jobs"][0]
+        # the guard's quote comes off on import; the field's own trim then drops the leading control
+        self.assertEqual((row["description"], row["company"]), ("=SUM(A1:A9)", "Globex"))
+        # only the guard's own quote comes off: a real apostrophe stays
+        plain = self.import_csv("company,title\r\n'Tis Hiring,Analyst\r\n")["data"]["jobs"][0]
+        self.assertEqual(plain["company"], "'Tis Hiring")
+
     def test_an_older_export_without_the_description_column_still_imports(self):
         old = ("company,title,location,pay,url,posted_on,source,stage,furthest_stage,status,follow_up_on,days_in_stage,created_utc\r\n"
                "Globex,PM,,,,,Referral,Applied,Applied,active,,0,2027-01-15 08:00\r\n")
         back = self.import_csv(old)
         self.assertNotIn("error", back)
-        self.assertEqual(back["result"], {"imported": 1})
+        self.assertEqual(back["result"], {"imported": 1, "skipped": 0})
         self.assertEqual(back["data"]["jobs"][0]["description"], "")
 
     def test_a_description_over_the_limit_is_named_and_nothing_imports(self):

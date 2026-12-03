@@ -135,8 +135,9 @@ function fold(line: string): string {
   out.push(cur);
   return out.join('\r\n ');
 }
-/** A first character a spreadsheet would run as a formula; export prefixes one quote to stop it. */
-const CSV_FORMULA = /^[=+\-@]/;
+/** A first character a spreadsheet would run as a formula (OWASP's CSV injection list: = + - @ and
+ *  the whitespace controls tab and carriage return); export prefixes one quote to stop it. */
+const CSV_FORMULA = /^[=+\-@\t\r]/;
 const csvSafe = (v: string): string => (CSV_FORMULA.test(v) ? "'" + v : v);
 /** The formula guard undone: only the quote csvSafe added comes off, so a company named 'Tis Hiring
  *  keeps its apostrophe (Issue #168). The twin of _csv_unsafe in jobledger/service.py. */

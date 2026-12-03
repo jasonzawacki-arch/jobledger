@@ -473,6 +473,34 @@ class Extras(unittest.TestCase):
         self.assertEqual(sorted((j["company"], j["title"]) for j in t2.list_jobs(include_closed=True)),
                          [("'Tis Hiring", "=Lead Analyst"), ("Plain", "-Dash Role")])
 
+    def test_formula_guard_covers_tab_and_carriage_return(self):
+        # Issue #209: a cell that starts with a tab or a carriage return also runs as a formula in a
+        # spreadsheet (OWASP's CSV injection list), the same as = + - @. Export prefixes one quote;
+        # import takes off only that quote, so a real apostrophe ('Tis Hiring) stays.
+        from jobledger.service import _csv_safe, _csv_unsafe
+        for original in ("\tTabbed", "\rReturned", "\t", "\r", "\t=cmd", "\r=cmd"):
+            self.assertEqual(_csv_safe(original), "'" + original, repr(original))
+            self.assertEqual(_csv_unsafe(_csv_safe(original)), original, repr(original))
+        self.assertEqual(_csv_unsafe("'Tis Hiring"), "'Tis Hiring")
+        self.assertEqual(_csv_unsafe("' Tis"), "' Tis")
+        t, _ = make()
+        j = t.add_job({"company": "Acme", "title": "Analyst", "stage": 1})
+        # The field rules trim a pasted value, so the export only meets one that starts with a
+        # control when an older build wrote it; the guard still has to cover both ways round.
+        t.db.conn.execute("UPDATE jobs SET company = ?, source = ? WHERE id = ?", ("\tGlobex", "\rReferral", j["id"]))
+        text = t.export_csv()
+        row = next(csv.DictReader(io.StringIO(text)))
+        self.assertEqual(row["company"], "'\tGlobex")
+        self.assertEqual(row["source"], "'\rReferral")  # a CR makes the writer quote the cell, as it must
+        t2, _ = make()
+        self.assertEqual(t2.import_csv(text)["imported"], 1)
+        got = t2.list_jobs()[0]
+        # import removes the guard's quote; the field's own trim then drops the leading control
+        self.assertEqual((got["company"], got["source"]), ("Globex", "Referral"))
+        t3, _ = make()
+        t3.import_csv("company,title\r\n'\tTabbed Co,Analyst\r\n")
+        self.assertEqual(t3.list_jobs()[0]["company"], "Tabbed Co")  # the quote goes, nothing else
+
     def test_import_errors_name_the_row_and_column(self):
         # Issue #139: a rejected import says which 1-based row and which column to fix, so a reader
         # with a 40-row export finds the cell instead of guessing. Nothing is imported either way.
