@@ -410,12 +410,12 @@ function jobView(): string {
   const del = S.confirmDelete
     ? `<div class="confirm" role="alert"><span>Delete this job and its whole history? This cannot be undone.</span><button class="btn danger" data-delete-yes>Delete</button><button class="btn" data-delete-no>Keep it</button></div>`
     : `<button class="btn danger" data-delete>Delete job</button>`;
-  // Issue #348: the newest ten events, oldest first, with the rest behind one button above the
-  // list. The button stays put once open (its label and aria-expanded say which way it goes), so
-  // focus never leaves it when the history opens or closes.
+  // Issue #348: the newest ten events, in the timeline's newest-first order, with the rest behind one
+  // button above the list. The button stays put once open (its label and aria-expanded say which way
+  // it goes), so focus never leaves it when the history opens or closes.
   const allEvents = j.events ?? [];
   const collapsed = !S.timelineAll && allEvents.length > TIMELINE_SHOWN;
-  const events = (collapsed ? allEvents.slice(-TIMELINE_SHOWN) : allEvents).map((e) => `<li><span class="mono mute">${shortDate(e.at)}</span><span class="pt"></span><span>${esc(eventText(e.text))}${e.kind === 'note' ? ' <span class="mono mute kind">note</span>' : ''}</span></li>`).join('');
+  const events = (collapsed ? allEvents.slice(0, TIMELINE_SHOWN) : allEvents).map((e) => `<li><span class="mono mute">${shortDate(e.at)}</span><span class="pt"></span><span>${esc(eventText(e.text))}${e.kind === 'note' ? ' <span class="mono mute kind">note</span>' : ''}</span></li>`).join('');
   const earlier = allEvents.length > TIMELINE_SHOWN
     ? `<div class="btns"><button class="btn" data-timeline-more aria-expanded="${!collapsed}" aria-controls="timeline">${collapsed ? `Show earlier (${allEvents.length - TIMELINE_SHOWN})` : 'Show fewer'}</button></div>`
     : '';

@@ -866,10 +866,10 @@ class UI(unittest.TestCase):
         pg.reload(); pg.wait_for_selector(".board")
         pg.click(".card >> text=Long Co")
         pg.wait_for_selector(".tl")
-        rows = pg.eval_on_selector_all(".tl li", "els => els.map((e) => e.textContent.trim())")
+        rows = pg.eval_on_selector_all(".tl li", "els => els.map((e) => e.lastElementChild.textContent.trim())")
         self.assertEqual(len(rows), 10)  # the newest ten, not the oldest ten
-        self.assertTrue(rows[0].startswith("Note 4"), rows[0])
-        self.assertTrue(rows[-1].startswith("Note 13"), rows[-1])
+        self.assertTrue(rows[0].startswith("Note 13 "), rows[0])  # newest first, as the timeline always is
+        self.assertTrue(rows[-1].startswith("Note 4 "), rows[-1])
         more = pg.locator("[data-timeline-more]")
         self.assertEqual(more.inner_text(), "Show earlier (4)")
         self.assertEqual(more.get_attribute("aria-expanded"), "false")
@@ -881,9 +881,10 @@ class UI(unittest.TestCase):
         more.focus()
         pg.keyboard.press("Enter")
         pg.wait_for_function("document.querySelectorAll('.tl li').length === 14")
-        rows = pg.eval_on_selector_all(".tl li", "els => els.map((e) => e.textContent.trim())")
-        self.assertFalse(rows[0].startswith("Note"), rows[0])     # the created event leads again
-        self.assertTrue(rows[1].startswith("Note 1"), rows[1])   # the oldest note, revealed
+        rows = pg.eval_on_selector_all(".tl li", "els => els.map((e) => e.lastElementChild.textContent.trim())")
+        self.assertTrue(rows[0].startswith("Note 13 "), rows[0])
+        self.assertTrue(rows[-2].startswith("Note 1 "), rows[-2])  # the oldest note, revealed
+        self.assertFalse(rows[-1].startswith("Note"), rows[-1])    # the created event closes the list
         self.assertEqual(pg.inner_text("[data-timeline-more]"), "Show fewer")
         self.assertEqual(pg.get_attribute("[data-timeline-more]", "aria-expanded"), "true")
         self.assertTrue(pg.evaluate("document.activeElement.matches('[data-timeline-more]')"))
