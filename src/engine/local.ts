@@ -170,6 +170,7 @@ function parseCsv(text: string): string[][] {
 const CSV_LABELS: Record<string, string> = {
   company: 'Company', title: 'Title', location: 'Location', pay: 'Pay', url: 'URL', posted_on: 'Posted on',
   description: 'Description', source: 'Source', stage: 'Stage', status: 'Status', follow_up_on: 'Follow up on',
+  created_utc: 'Created (UTC)',
 };
 /** A row's field error, worded with its column name: "Company is required", not "company is required". */
 function columnError(field: string, message: string): string {
@@ -178,7 +179,19 @@ function columnError(field: string, message: string): string {
   return `${label} ${rest}`;
 }
 /** One CSV row, checked and ready to add: the values exactly as addJob takes them. */
-type ImportRow = { vals: Record<Editable, string>; follow: string | null; stage: number; status: string };
+type ImportRow = { vals: Record<Editable, string>; follow: string | null; stage: number; status: string; created: number | null };
+/** Issue #247: the created_utc cell exportCsv writes ("YYYY-MM-DD HH:MM", UTC) as epoch seconds, so an
+ *  imported job keeps its age. Blank is null (the job is new as of now); anything else that is not a real
+ *  date and time in that shape is refused, named by its column like every other cell (Issue #139). */
+function createdUtc(cell: string): number | null {
+  if (!cell) return null;
+  const m = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})$/.exec(cell);
+  const t = m ? Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]) : NaN;
+  if (!m || Number.isNaN(t) || new Date(t).toISOString().slice(0, 16).replace('T', ' ') !== cell) {
+    throw new Bad(columnError('created_utc', 'must be a date and time like 2026-01-31 14:05'));
+  }
+  return t / 1000;
+}
 /** What makes two jobs the same one for an import (Issue #170): company, title and url, trimmed and
  *  case-insensitive. JSON keeps the three apart whatever characters a company or a title holds. */
 function jobKey(v: { company: string; title: string; url: string }): string {
@@ -587,7 +600,7 @@ export class Engine {
         if (label && si < 0) throw new Bad(`Stage is not one of ${STAGES.join(', ')}`);
         const status = (r.status || 'active').trim().toLowerCase();
         if (status !== 'active' && !CLOSED.includes(status)) throw new Bad('Status must be active, rejected, withdrawn or ghosted');
-        rows.push({ vals, follow, stage: si < 0 ? 0 : si, status });
+        rows.push({ vals, follow, stage: si < 0 ? 0 : si, status, created: createdUtc(r.created_utc || '') });
       } catch (e) {
         if (e instanceof Bad) throw new Bad(`Row ${n}: ${e.message}`);
         throw e;
@@ -623,10 +636,20 @@ export class Engine {
     // loop, so no error path can ever leave a partial import behind.
     const before = JSON.parse(JSON.stringify(this.d)) as Data;
     try {
-      for (const { vals, follow, stage, status } of fresh) {
+      for (const { vals, follow, stage, status, created } of fresh) {
+        const firstEvent = this.d.events.length;
         const j = this.addJob({ ...vals, stage: Math.min(stage, 1), follow_up_on: follow });
         if (stage > 1) this.move(j.id, stage);
         if (status !== 'active') this.close(j.id, status);
+        // Issue #247: a job exported with its created time keeps it, so idle days, the stale nudge and
+        // the weekly applications chart carry on from the file instead of restarting at the import.
+        // The file holds no later dates, so every event the import just wrote for the job takes the
+        // same time. A time after now (another device's clock running ahead) is held to now.
+        if (created !== null) {
+          const t = Math.min(created, this.now()), r = this.row(j.id);
+          r.created_at = r.stage_changed_at = t;
+          for (const e of this.d.events.slice(firstEvent)) if (e.job_id === j.id) e.at = t;
+        }
       }
     } catch (e) {
       this.d = before;
