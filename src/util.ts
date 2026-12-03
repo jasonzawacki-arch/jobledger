@@ -7,6 +7,28 @@ export const isoDay = (iso: string): string => {
   return new Date(y, m - 1, d).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 };
 export const safeUrl = (u: string): string => (/^https?:\/\//i.test(u) ? u : '');
+/** The video hosts an interview's Where may name without a scheme: the ones an invite pastes as bare
+ *  text, plus any zoom.us subdomain (us02web.zoom.us and the like). */
+const JOIN_HOSTS = ['meet.google.com', 'teams.microsoft.com', 'zoom.us'];
+const ZOOM_SUBDOMAIN = '.zoom.us';
+/** A bare `host.tld/path`: a host with a real TLD and at least one path segment, and no whitespace
+ *  anywhere — which is what leaves a street address ('12 Main St') as plain text. */
+const BARE_LINK = /^([a-z0-9][a-z0-9.-]*\.[a-z]{2,})(\/\S*)$/i;
+/** The href to open for an interview's Where, or '' when it is not a link (Issue #423).
+ *  People paste the Where as their invite worded it — 'meet.google.com/abc-defg-hij', not
+ *  'https://meet.google.com/...' — so a scheme-less host.tld/path opens over https when its host is
+ *  one of the video hosts above, and any other bare text stays text. An http(s) address is returned
+ *  as stored, which is what it has always done. Display only: the stored place, the Google Calendar
+ *  link and the .ics LOCATION all keep the raw string. */
+export const joinUrl = (place: string): string => {
+  const text = place.trim();
+  if (!text) return '';
+  if (safeUrl(text)) return text;
+  const m = BARE_LINK.exec(text);
+  if (!m) return '';
+  const host = m[1].toLowerCase();
+  return JOIN_HOSTS.includes(host) || host.endsWith(ZOOM_SUBDOMAIN) ? 'https://' + text : '';
+};
 const HUES = [222, 168, 28, 285, 340];
 export const tile = (company: string, id: number): string => {
   const h = HUES[id % 5];
