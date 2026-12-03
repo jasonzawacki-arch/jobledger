@@ -1,7 +1,12 @@
-"""The phone engine (src/engine/local.ts) and the Python service (jobledger/service.py) must agree on
-what a stage value is: a whole number from 0 to 4. Anything else — a string, a float, a boolean, a
-number past either end — is refused with the same words, whichever route carries it and whatever the
-job's status. The TypeScript half is skipped when Node is not installed."""
+"""Parity between the phone engine (src/engine/local.ts) and the Python service (jobledger/service.py):
+
+* A stage value is a whole number from 0 to 4. Anything else — a string, a float, a boolean, a
+  number past either end — is refused with the same words, whichever route carries it and whatever
+  the job's status.
+* The pulse's follow-ups due come out most overdue first: the day each came due (its own follow-up
+  date, or the day the idle nudge fired), earliest first. A tie keeps the order the list came in.
+
+The TypeScript half is skipped when Node is not installed."""
 import json, shutil, subprocess, sys, unittest
 from pathlib import Path
 
@@ -16,12 +21,15 @@ MESSAGE = "stage must be a number from 0 to 4"
 BAD = [5, -1, 4.5, -0.5, 2.5, "2", "0", True, False, None, [], {}]
 GOOD = [0, 1, 2, 3, 4]
 
+# Clock pinned to a day past every follow-up date below, so each seeded job is overdue.
+CLOCK = 1_800_000_000.0  # 2027-01-15
+
 
 class StageRule(unittest.TestCase):
     def setUp(self):
         db = Database()
         self.addCleanup(db.close)
-        self.t = Tracker(db, lambda: 1_800_000_000.0)
+        self.t = Tracker(db, lambda: CLOCK)
         self.j = self.t.add_job({"company": "Acme", "title": "Analyst", "stage": 1})
 
     def assert_refused(self, stage):
@@ -79,6 +87,79 @@ class StageRuleParity(unittest.TestCase):
         if out.returncode:
             raise AssertionError(out.stderr)
         self.assertEqual(json.loads(out.stdout), [MESSAGE] * len(BAD) + [None] * len(GOOD))
+
+
+class FollowUpsDueOrder(unittest.TestCase):
+    """Issue #238: the pulse leads with the oldest overdue, not the freshest card."""
+
+    def setUp(self):
+        db = Database()
+        self.addCleanup(db.close)
+        self.t = Tracker(db, lambda: CLOCK)
+
+    def _add(self, date):
+        return self.t.add_job({"company": f"C {date}", "title": "Analyst", "stage": 1, "follow_up_on": date})["id"]
+
+    def test_the_pulse_leads_with_the_oldest_overdue(self):
+        # Created oldest-due first, so a list order that ignored follow_up_on would come out reversed.
+        ids = [self._add(d) for d in ("2026-11-01", "2026-12-01", "2027-01-01")]
+        # list_jobs sorts by stage_changed_at DESC then id DESC — newest id first, the opposite of what
+        # we want the pulse to lead with; and the fixed clock gives every job the same stage_changed_at,
+        # so this is the raw list order the board would show without the sort.
+        raw = [j["id"] for j in self.t.list_jobs() if j["id"] in ids]
+        self.assertEqual(raw, list(reversed(ids)))
+        due = [d["id"] for d in self.t.pulse()["follow_ups_due"] if d["id"] in ids]
+        self.assertEqual(due, ids)
+
+    def test_a_tie_keeps_the_order_it_came_in(self):
+        # Two jobs on the same day: sorted() is stable, so the listed order survives.
+        a = self._add("2026-11-01")
+        b = self._add("2026-11-01")
+        # list_jobs: id DESC — b (the newer) is listed first
+        due = [d["id"] for d in self.t.pulse()["follow_ups_due"] if d["id"] in (a, b)]
+        self.assertEqual(due, [b, a])
+
+
+@unittest.skipUnless(NODE, "needs node")
+class FollowUpsDueOrderParity(unittest.TestCase):
+    """Issue #238: the engine's dueSoonestFirst is the twin of Tracker.pulse's sort key; feeding the
+    same shape through both has to give the same id order."""
+
+    def setUp(self):
+        db = Database()
+        self.addCleanup(db.close)
+        self.t = Tracker(db, lambda: CLOCK)
+
+    def _add(self, date):
+        return self.t.add_job({"company": f"C {date}", "title": "Analyst", "stage": 1, "follow_up_on": date})["id"]
+
+    def _engine_due(self, jobs):
+        out = subprocess.run([NODE, str(ROOT / "tools/ts_eval.mjs"), str(ROOT / "src/engine/local.ts"), "dueSoonestFirst"],
+                             input=json.dumps([[jobs]]), capture_output=True, text=True, timeout=120, cwd=ROOT)
+        if out.returncode:
+            raise AssertionError(out.stderr)
+        return [x["id"] for x in json.loads(out.stdout)[0]]
+
+    def test_both_engines_order_the_pulse_the_same_way(self):
+        ids = [self._add(d) for d in ("2026-11-01", "2026-12-01", "2027-01-01")]
+        # The same jobs as the engine's pulse would hand dueSoonestFirst: the listed open-and-due jobs
+        # (newest id first, since the fixed clock flattens stage_changed_at), filtered to due.
+        listed = [j for j in self.t.list_jobs() if j["follow_up_due"]]
+        self.assertEqual([j["id"] for j in listed], list(reversed(ids)))
+        engine_order = self._engine_due([{"id": j["id"], "follow_up_on": j["follow_up_on"], "reminder_on": j["reminder_on"]} for j in listed])
+        python_order = [d["id"] for d in self.t.pulse()["follow_ups_due"]]
+        self.assertEqual(engine_order, python_order)
+        self.assertEqual(engine_order, ids)  # and both lead with the oldest overdue
+
+    def test_the_engine_keeps_a_tie_in_the_order_it_came_in(self):
+        # Same day, in came 2 then 1, earlier one 3 sorting ahead of both. Both a sort by date and a
+        # stable tie would produce [3, 2, 1]; a non-stable sort could yield [3, 1, 2].
+        ordered = self._engine_due([
+            {"id": 2, "follow_up_on": "2026-11-01", "reminder_on": "2026-11-01"},
+            {"id": 1, "follow_up_on": "2026-11-01", "reminder_on": "2026-11-01"},
+            {"id": 3, "follow_up_on": "2026-01-01", "reminder_on": "2026-01-01"},
+        ])
+        self.assertEqual(ordered, [3, 2, 1])
 
 
 if __name__ == "__main__":

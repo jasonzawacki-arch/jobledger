@@ -96,6 +96,15 @@ export function searchJobs(d: Pick<Data, 'jobs' | 'events' | 'contacts' | 'inter
   }).map((j) => j.id);
 }
 
+/** The pulse's follow-ups due, most overdue first: by the day each came due (its own follow-up date,
+ *  or the day the idle nudge fired), earliest first. Array.prototype.sort is stable, so jobs due the
+ *  same day keep their order. The twin of the sort key in Tracker.pulse (jobledger/service.py); change
+ *  the two together. */
+export function dueSoonestFirst<T extends { follow_up_on: string | null; reminder_on: string | null }>(due: T[]): T[] {
+  const day = (x: T): string => x.follow_up_on ?? x.reminder_on ?? '';
+  return [...due].sort((a, b) => (day(a) < day(b) ? -1 : day(a) > day(b) ? 1 : 0));
+}
+
 // ---------- dates (local wall-clock, like the server with its own time zone)
 const pad = (n: number): string => (n < 10 ? '0' : '') + n;
 const isoDate = (d: Date): string => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -458,7 +467,7 @@ export class Engine {
     const reached = [0, 1, 2, 3, 4].map((i) => jobs.filter((j) => j.max_stage >= i).length);
     const closed: Record<string, number> = { rejected: 0, withdrawn: 0, ghosted: 0 };
     for (const j of jobs) if (j.closed_reason) closed[j.closed_reason]++;
-    const due = active.filter((j) => j.follow_up_due);
+    const due = dueSoonestFirst(active.filter((j) => j.follow_up_due));
     // when each job was applied to and first heard back (same rules as Tracker._response_stats)
     const applied = new Map<number, number>(), heard = new Map<number, number>();
     for (const e of [...this.d.events].sort((a, b) => a.at - b.at || a.id - b.id)) {

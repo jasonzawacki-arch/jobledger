@@ -197,11 +197,24 @@ function card(j: Job, draggable: boolean): string {
   return `<div class="card" draggable="true" data-open="${j.id}">${body}<button class="movebtn" data-move="${j.id}" aria-haspopup="menu" aria-expanded="${open}" title="Move to another stage" aria-label="Move ${esc(j.company)} to another stage">⇄</button>${menu}${acts}</div>`;
 }
 const shown = (j: Job) => S.hits === null || S.hits.has(j.id);
+/** Issue #238: a column leads with the follow-ups due, most overdue first — the day each came due
+    (its follow-up date, or the day its idle nudge fired), earliest first — then the rest in the
+    board's own order. The sort is stable, so cards due the same day keep that order. */
+function boardOrder(list: Job[]): Job[] {
+  const key = (j: Job): string | null => (j.follow_up_due ? j.reminder_on ?? '' : null);
+  return list.map((j, i) => ({ j, i })).sort((a, b) => {
+    const ka = key(a.j), kb = key(b.j);
+    if (ka !== null && kb !== null) { if (ka !== kb) return ka < kb ? -1 : 1; }
+    else if (ka !== null) return -1;
+    else if (kb !== null) return 1;
+    return a.i - b.i;
+  }).map((entry) => entry.j);
+}
 function boardResults(): string {
   const searching = S.hits !== null;
   const cur = boardStageNow();
   const cols = STAGES.map((n, i) => {
-    const list = active().filter((j) => j.stage === i && shown(j));
+    const list = boardOrder(active().filter((j) => j.stage === i && shown(j)));
     // Issue #73: an empty column always says how a job gets into it. Saved opens the Add job form;
     // the later stages name the Move button on touch (no drag there) or the drag on a pointer.
     const empty = searching ? 'No matches.'
