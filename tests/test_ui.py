@@ -657,8 +657,8 @@ class UI(unittest.TestCase):
 
     def test_req12_phone_touch_sizing_and_board(self):
         # Req. 12 (U-1): primary controls reach >=44px touch height at phone widths only;
-        # (U-2): the board snap-scrolls one column at a time and the stage strip jumps to columns;
-        # (U-3): the small-text floor (12px labels / 13px hints) applies at phone widths.
+        # (U-2, as superseded by DESIGN W4 / #140): at phone widths the board shows one stage at a time,
+        # switched from the stage strip (no sideways scroll); (U-3): the small-text floor (12px labels / 13px hints).
         pg = self.page(w=390, h=800)
         tab_h = pg.evaluate("document.querySelector('.tab').getBoundingClientRect().height")
         self.assertGreaterEqual(tab_h, 44, "tab")
@@ -668,18 +668,15 @@ class UI(unittest.TestCase):
         self.assertGreaterEqual(strip_fs, 12, "strip label")
         hint_fs = float(pg.evaluate("getComputedStyle(document.querySelector('p.hint')).fontSize").replace("px", ""))
         self.assertGreaterEqual(hint_fs, 13, "hint")
-        snap = pg.evaluate("getComputedStyle(document.querySelector('.board')).scrollSnapType")
-        self.assertEqual(snap, "x mandatory")
-        align = pg.evaluate("getComputedStyle(document.querySelector('.col')).scrollSnapAlign")
-        self.assertEqual(align, "start")
-        # strip as column jumper: tapping a stage scrolls its column into view
+        self.assertEqual(pg.locator(".board .col:visible").count(), 1)
+        # strip as stage switch: tapping a stage shows its column and only that one
         pg.click("#strip div[data-jump='2']")
-        pg.wait_for_function("document.querySelector('.board').scrollLeft > 50")
-        # keyboard path on the same jumper
-        pg.evaluate("document.querySelector('.board').scrollLeft = 0")
+        self.assertEqual(pg.locator(".board .col:visible").get_attribute("aria-label"), "Screen")
+        self.assertEqual(pg.evaluate("document.querySelector('.board').scrollLeft"), 0)
+        # keyboard path on the same switch
         pg.focus("#strip div[data-jump='4']")
         pg.keyboard.press("Enter")
-        pg.wait_for_function("document.querySelector('.board').scrollLeft > 100")
+        self.assertEqual(pg.locator(".board .col:visible").get_attribute("aria-label"), "Offer")
         # job view: stage steps reach the touch target too
         self.add(pg, "Phone Co", "Role")
         pg.click(".cardbody")
@@ -904,7 +901,8 @@ class UI(unittest.TestCase):
         pg.click("[data-move]")          # opens the move menu, no hint change
         pg.wait_for_selector(".movemenu")
         pg.click("[data-move-to='2']")   # moveTo() → hint collapses
-        pg.wait_for_selector("[data-col='2'] .card >> text=Moveco")
+        # at phone width only the selected stage shows (DESIGN W4, #140): the moved card is attached, not visible
+        pg.wait_for_selector("[data-col='2'] .card >> text=Moveco", state="attached")
         self.assertEqual(pg.locator("p.hint.board-hint").count(), 0)
         self.assertEqual(self.errors, [])
         pg.context.close()

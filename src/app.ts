@@ -17,13 +17,13 @@ type View = 'board' | 'job' | 'pulse' | 'data';
 interface State {
   view: View; jobs: Job[]; sel: number | null; detail: Job | null; pulse: Pulse | null; match: Match | null; resume: string;
   showClosed: boolean; form: 'add' | 'edit' | null; confirmDelete: boolean; pendingRestore: any | null;
-  needToken: boolean; error: string; loaded: boolean; moveMenu: number | null;
+  needToken: boolean; error: string; loaded: boolean; moveMenu: number | null; boardStage: number | null;
   rewrites: Record<string, Rewrite | 'busy'>; draft: boolean;
   query: string; hits: Set<number> | null; whereError: boolean;
 }
 const S: State = {
   view: 'board', jobs: [], sel: null, detail: null, pulse: null, match: null, resume: '', showClosed: false, form: null,
-  confirmDelete: false, pendingRestore: null, needToken: false, error: '', loaded: false, moveMenu: null, rewrites: {}, draft: false,
+  confirmDelete: false, pendingRestore: null, needToken: false, error: '', loaded: false, moveMenu: null, boardStage: null, rewrites: {}, draft: false,
   query: '', hits: null, whereError: false,
 };
 /* ---------- Issue #76: the board's how-to hint collapses after the first card open or move ---------- */
@@ -119,15 +119,36 @@ function renderTabs(): void {
   tabsEl.innerHTML = t.map(([v, n]) => `<button class="tab" id="tab-${v}" role="tab" aria-controls="view" data-view="${v}" aria-selected="${S.view === v}" tabindex="${S.view === v ? 0 : -1}">${n}</button>`).join('');
   viewEl.setAttribute('aria-labelledby', `tab-${S.view}`);
 }
+/** Issue #140: which stage the phone board shows — the one the reader picked in the strip, else the
+    first stage that holds a card (so the board never opens on an empty column), else Saved. */
+function boardStageNow(): number {
+  if (S.boardStage !== null) return S.boardStage;
+  const i = STAGES.findIndex((_, n) => active().some((j) => j.stage === n));
+  return i === -1 ? 0 : i;
+}
 function renderStrip(): void {
-  // Req. 12 (U-2): at phone widths the strip doubles as the board's column jumper
-  // (data-jump handled in the click/keydown listeners below; .board snap columns in style.css).
-  stripEl.innerHTML = STAGES.map((n, i) => `<div style="--c:${stColor(i)}" data-jump="${i}" role="button" tabindex="0" aria-label="Show the ${n} column"><span>${n}</span><b>${active().filter((j) => j.stage === i).length}</b></div>`).join('');
+  // Req. 12 (U-2) + Issue #140: at phone widths the strip is the board's stage switch, and
+  // aria-pressed marks the stage on screen (data-jump handled in the click/keydown listeners below).
+  const cur = boardStageNow();
+  stripEl.innerHTML = STAGES.map((n, i) => `<div style="--c:${stColor(i)}" data-jump="${i}" role="button" tabindex="0" aria-pressed="${cur === i}" aria-label="Show the ${n} column"><span>${n}</span><b>${active().filter((j) => j.stage === i).length}</b></div>`).join('');
 }
 // Req. 12 (U-2): scroll the board's stage column into view; a no-op when the board
 // is not on screen or all columns already fit (wide layouts).
 function jumpToColumn(i: number): void {
   document.querySelector(`[data-col="${i}"]`)?.scrollIntoView({ block: 'nearest', inline: 'start', behavior: 'smooth' });
+}
+/* Issue #140: at phone widths the board shows one stage at a time and the strip switches it.
+   Selected in place rather than by re-rendering, so keyboard focus stays on the strip entry that
+   was pressed. Above 560px every column shows and the same selection only scrolls it into view. */
+function selectStage(i: number): void {
+  S.boardStage = i;
+  stripEl.querySelectorAll<HTMLElement>('[data-jump]').forEach((n) => {
+    n.setAttribute('aria-pressed', String(Number(n.dataset.jump) === i));
+  });
+  viewEl.querySelectorAll<HTMLElement>('.board [data-col]').forEach((n) => {
+    n.classList.toggle('sel', Number(n.dataset.col) === i);
+  });
+  jumpToColumn(i);
 }
 function card(j: Job, draggable: boolean): string {
   const tag = j.closed_reason ? `<span class="pill">${CLOSED_LABEL[j.closed_reason]}</span>`
@@ -154,6 +175,7 @@ function card(j: Job, draggable: boolean): string {
 const shown = (j: Job) => S.hits === null || S.hits.has(j.id);
 function boardResults(): string {
   const searching = S.hits !== null;
+  const cur = boardStageNow();
   const cols = STAGES.map((n, i) => {
     const list = active().filter((j) => j.stage === i && shown(j));
     // Issue #73: an empty column always says how a job gets into it. Saved opens the Add job form;
@@ -161,7 +183,8 @@ function boardResults(): string {
     const empty = searching ? 'No matches.'
       : i === 0 ? '<button class="btn" data-add>Add job</button>'
       : TOUCH ? 'Move a job here from its Move button.' : 'Drop a job here.';
-    return `<section class="col" data-col="${i}" aria-label="${n}"><h3><span class="dot" style="--c:${stColor(i)}"></span>${n}<span class="mono mute">${list.length}</span></h3>${
+    // Issue #140: .sel marks the stage the phone board shows; above 560px every column shows.
+    return `<section class="col${cur === i ? ' sel' : ''}" data-col="${i}" aria-label="${n}"><h3><span class="dot" style="--c:${stColor(i)}"></span>${n}<span class="mono mute">${list.length}</span></h3>${
       list.map((j) => card(j, true)).join('') || `<div class="empty">${empty}</div>`}</section>`;
   }).join('');
   const c = closed().filter(shown);
@@ -171,7 +194,8 @@ function boardResults(): string {
   const count = searching
     ? `<p class="hint search-count" role="status">${S.hits!.size ? `${plural(S.hits!.size, 'job')} match \u201c${esc(S.query.trim())}\u201d${c.length && !S.showClosed ? ', including closed ones' : ''}.` : `Nothing matches \u201c${esc(S.query.trim())}\u201d.`} <button class="linkbtn" data-search-clear>Clear search</button></p>`
     : '';
-  return `${count}<div class="board">${cols}</div>${closedSec}`;
+  // Issue #140: a search stacks every stage at phone widths — a match can be in any column.
+  return `${count}<div class="board${searching ? ' all' : ''}">${cols}</div>${closedSec}`;
 }
 /** Where a job's data is kept, in one line — true for the build the reader is in. */
 function dataWhere(): string {
@@ -191,7 +215,7 @@ function board(): string {
     ? `<label class="search"><span class="sr">Search jobs</span><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="m20 20-4-4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><input type="search" data-search placeholder="Search company, title, notes, people" value="${esc(S.query)}" autocomplete="off" enterkeyhint="search"></label>` : '';
   const proHint = BUILD === 'play' && !isPro() ? `<span class="hint mono pro-hint" role="status">Free tier: ${S.jobs.length}/${FREE_JOB_CAP} applications</span>` : '';
   // Issue #76: hide the how-to paragraph once the user has opened or moved a card at least once.
-  const howTo = hintSeen() ? '' : `<p class="hint board-hint">${TOUCH ? 'Tap a stage above to jump to its column, tap a card to open it, or use its Move button to change stage.' : 'Drag a card to another column to move it, or tap it to open.'}</p>`;
+  const howTo = hintSeen() ? '' : `<p class="hint board-hint">${TOUCH ? 'Tap a stage above to switch to it, tap a card to open it, or use its Move button to change stage.' : 'Drag a card to another column to move it, or tap it to open.'}</p>`;
   return `<div class="row toolbar">${search}<button class="btn pri" data-add>Add job</button>${proHint}</div>${howTo}${S.form === 'add' ? jobForm(null) : ''}
     ${S.jobs.length === 0 && S.loaded ? firstRun() : ''}
     <div data-results>${boardResults()}</div>`;
@@ -519,7 +543,7 @@ document.addEventListener('click', async (ev) => {
     if (pendingUpdate) snoozeVersion(pendingUpdate.version);
     pendingUpdate = null; renderUpdateBanner(); return;
   }
-  if (d.jump !== undefined) { jumpToColumn(Number(d.jump)); return; }
+  if (d.jump !== undefined) { selectStage(Number(d.jump)); return; }
   if (d.move !== undefined) { // Req. 9: toggle the per-card Move menu (board)
     const id = Number(d.move);
     const opening = S.moveMenu !== id;
@@ -695,7 +719,8 @@ document.addEventListener('submit', async (ev) => {
   }
   if (f.dataset.form === 'add') {
     const j = await guard(() => api.add(formData(f)));
-    if (j) { S.form = null; toast('Job added.'); haptic('confirm'); await open(j.id); await guard(refresh); render(); } else render(); // H-2: saving a job
+    // Issue #140: the phone board shows one stage, so it follows the new job into its stage.
+    if (j) { S.form = null; S.boardStage = j.stage; toast('Job added.'); haptic('confirm'); await open(j.id); await guard(refresh); render(); } else render(); // H-2: saving a job
   } else if (f.dataset.form === 'edit' && S.sel !== null) {
     const j = await guard(() => api.update(S.sel!, formData(f)));
     if (j) { setDetail(j); S.form = null; toast('Saved.'); haptic('confirm'); focusSelector('[data-edit]'); await reload(); } else render(); // H-2: saving a job
@@ -781,7 +806,7 @@ document.addEventListener('keydown', (ev) => {
   const t = ev.target as HTMLInputElement;
   if (ev.key === 'Escape' && t.matches('[data-search]') && t.value) { t.value = ''; S.query = ''; clearTimeout(searchTimer); void runSearch(); }
   else if (ev.key === 'Escape' && S.moveMenu !== null) { const id = S.moveMenu; S.moveMenu = null; render(); focusMoveButton(id); }
-  else if ((ev.key === 'Enter' || ev.key === ' ') && t.matches('[data-jump]')) { ev.preventDefault(); jumpToColumn(Number(t.dataset.jump)); }
+  else if ((ev.key === 'Enter' || ev.key === ' ') && t.matches('[data-jump]')) { ev.preventDefault(); selectStage(Number(t.dataset.jump)); }
   else if (t.matches('[role="tab"]') && ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(ev.key)) {
     // ARIA tabs with manual activation: arrows move focus, Enter or Space (the button's click) switches the view.
     ev.preventDefault();

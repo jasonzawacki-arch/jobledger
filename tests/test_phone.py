@@ -50,7 +50,8 @@ class ServiceWorkerSource(unittest.TestCase):
     def test_install_list_is_unchanged(self):
         src = SW.read_text()
         self.assertIn("const FILES = ['./', './index.html', './manifest.webmanifest', './icon-192.png', "
-                      "'./icon-512.png', './icon-maskable-512.png'];", src)
+                      "'./icon-512.png', './icon-maskable-512.png'];"
+                      , src)
 
 
 @unittest.skipUnless(sync_playwright and (APP / "index.html").exists(), "needs playwright and `npm run build`")
@@ -416,6 +417,8 @@ class Phone(unittest.TestCase):
         self.add(pg, "Initech", "Analyst")
         pg.evaluate("navigator.serviceWorker.ready")
         pg.goto(self.site.base + "demo/"); pg.wait_for_selector(".pv")
+        # Issue #140: the demo board also shows one stage at a time on the phone; Northwind is in Interview.
+        pg.click('[data-jump="3"]')
         self.assertIn("Northwind", pg.inner_text(".board"))  # sample data, not mine
         self.ctx.set_offline(True)
         pg.goto(self.site.base); pg.wait_for_selector(".card >> text=Initech")  # the offline copy is still the app
@@ -453,6 +456,68 @@ class Phone(unittest.TestCase):
         pg.click("form[data-form=add] button[type=submit]"); pg.wait_for_selector(".req")
         self.assertIn("Strong SQL skills", pg.inner_text(".panel:has(h3:text('How the posting matches'))"))
         ctx.close()
+        self.assertEqual((self.errors, self.api_calls), ([], []))
+
+    def test_phone_board_shows_one_stage_at_a_time(self):
+        # Issue #140 (DESIGN W4): at 390px the board shows one stage at a time, switched from the
+        # stage strip, so there is never a sideways scroll on the board itself. A card still moves
+        # between stages in two taps via its Move menu, and desktop keeps all five columns.
+        pg = self.open()
+        # Two jobs, both Applied (stage 1). The add form only offers Saved/Applied as starting
+        # stages (STAGES.slice(0, 2)) — later stages come from a move, the same way a user gets there.
+        self.add(pg, "Initech", "Analyst")
+        self.add(pg, "Hooli", "PM")
+        # the phone board has no horizontal overflow anywhere on the page
+        self.assertEqual(pg.evaluate("document.documentElement.scrollWidth"), 390)
+        self.assertTrue(pg.eval_on_selector(".board", "el => el.scrollWidth <= el.clientWidth"))
+        # only one stage is on screen at a time, and it is the stage the last add landed in
+        self.assertEqual(pg.locator(".board .col:visible").count(), 1)
+        self.assertEqual(pg.locator(".board .col:visible").get_attribute("aria-label"), "Applied")
+        self.assertEqual(pg.get_attribute('[data-jump="1"]', "aria-pressed"), "true")
+        self.assertIn("Initech", pg.inner_text(".board"))
+        self.assertIn("Hooli", pg.inner_text(".board"))
+
+        # two taps: the card's Move button, then the stage it goes to (Screen = 2)
+        pg.click('.card:has-text("Hooli") [data-move]')
+        pg.click('[data-move-to="2"][data-open]')
+        pg.wait_for_selector("#toast >> text=Moved to Screen")
+        # the board does not jump stages underneath the moving card: still Applied, showing Initech
+        self.assertEqual(pg.locator(".board .col:visible").get_attribute("aria-label"), "Applied")
+        self.assertEqual(pg.get_attribute('[data-jump="1"]', "aria-pressed"), "true")
+        self.assertIn("Initech", pg.inner_text(".board"))
+        self.assertNotIn("Hooli", pg.inner_text(".board"))
+
+        # tapping a stage in the strip switches the visible stage, and only that stage's cards
+        pg.click('[data-jump="2"]')
+        self.assertEqual(pg.locator(".board .col:visible").count(), 1)
+        self.assertEqual(pg.locator(".board .col:visible").get_attribute("aria-label"), "Screen")
+        self.assertEqual(pg.get_attribute('[data-jump="2"]', "aria-pressed"), "true")
+        self.assertEqual(pg.get_attribute('[data-jump="1"]', "aria-pressed"), "false")
+        self.assertIn("Hooli", pg.inner_text(".board"))
+        self.assertNotIn("Initech", pg.inner_text(".board"))
+
+        # back to Applied, still only Initech there
+        pg.click('[data-jump="1"]')
+        self.assertIn("Initech", pg.inner_text(".board"))
+        self.assertNotIn("Hooli", pg.inner_text(".board"))
+
+        # an empty stage still shows as one column with its empty message, not a sideways scroll
+        pg.click('[data-jump="3"]')
+        self.assertEqual(pg.locator(".board .col:visible").get_attribute("aria-label"), "Interview")
+        self.assertTrue(pg.eval_on_selector(".board", "el => el.scrollWidth <= el.clientWidth"))
+        self.assertNotIn("Initech", pg.inner_text(".board"))
+        self.assertNotIn("Hooli", pg.inner_text(".board"))
+
+        # a search stacks every stage at once (a match can be in any column) and still never scrolls
+        pg.fill("[data-search]", "initech")
+        pg.wait_for_selector(".search-count >> text=1 job match")
+        self.assertIn("Initech", pg.inner_text(".board"))
+        self.assertTrue(pg.eval_on_selector(".board", "el => el.scrollWidth <= el.clientWidth"))
+        pg.click("[data-search-clear]")
+
+        # desktop layout is untouched: all five stages side by side again
+        pg.set_viewport_size({"width": 1200, "height": 900})
+        self.assertEqual(pg.locator(".board .col:visible").count(), 5)
         self.assertEqual((self.errors, self.api_calls), ([], []))
 
     def test_haptics_fire_only_on_confirms_and_steppers(self):
@@ -520,6 +585,8 @@ class Demo(unittest.TestCase):
             pg.on("pageerror", lambda e: errors.append(str(e)))
             pg.goto(f.as_uri()); pg.wait_for_selector(".board .card")
             self.assertIn("Sample data", pg.inner_text(".pv"))
+            # Issue #140: the phone board shows one stage at a time; Northwind is in Interview.
+            pg.click('[data-jump="3"]')
             pg.click(".card >> text=Northwind"); pg.wait_for_selector(".req")  # the matcher runs in the page
             pg.click("[data-edit]")
             pg.fill("textarea[name=description]", "Requirements:\n- Strong SQL\n- Kubernetes")
