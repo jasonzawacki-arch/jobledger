@@ -18,12 +18,12 @@ interface State {
   view: View; jobs: Job[]; sel: number | null; detail: Job | null; pulse: Pulse | null; match: Match | null; resume: string;
   showClosed: boolean; form: 'add' | 'edit' | null; confirmDelete: boolean; pendingRestore: any | null;
   needToken: boolean; error: string; loaded: boolean; moveMenu: number | null;
-  rewrites: Record<string, Rewrite | 'busy'>; draft: boolean;
+  rewrites: Record<string, Rewrite | 'busy'>; draft: boolean; addDraft: Record<string, string> | null;
   query: string; hits: Set<number> | null; whereError: boolean;
 }
 const S: State = {
   view: 'board', jobs: [], sel: null, detail: null, pulse: null, match: null, resume: '', showClosed: false, form: null,
-  confirmDelete: false, pendingRestore: null, needToken: false, error: '', loaded: false, moveMenu: null, rewrites: {}, draft: false,
+  confirmDelete: false, pendingRestore: null, needToken: false, error: '', loaded: false, moveMenu: null, rewrites: {}, draft: false, addDraft: null,
   query: '', hits: null, whereError: false,
 };
 /* ---------- Issue #76: the board's how-to hint collapses after the first card open or move ---------- */
@@ -197,7 +197,7 @@ function board(): string {
     <div data-results>${boardResults()}</div>`;
 }
 function jobForm(j: Job | null): string {
-  const v = (k: keyof Job) => esc(j ? (j[k] as string) ?? '' : '');
+  const v = (k: keyof Job) => esc(j ? (j[k] as string) ?? '' : (S.addDraft?.[k as string] ?? ''));
   return `<form class="panel" data-form="${j ? 'edit' : 'add'}" style="margin-bottom:14px"><h3>${j ? 'Edit job' : 'Add a job'}</h3>
     <div class="grid2">
       <label class="f">Company<input name="company" required maxlength="120" value="${v('company')}"></label>
@@ -207,7 +207,7 @@ function jobForm(j: Job | null): string {
       <label class="f">Posting link<span class="inline"><input name="url" type="url" maxlength="500" placeholder="https://" value="${v('url')}">${MODE === 'server' ? '<button class="btn" type="button" data-fill-link>Fill from link</button>' : ''}</span></label>
       <label class="f">Posted on<input name="posted_on" type="date" value="${v('posted_on')}"></label>
       <label class="f">Where you found it<input name="source" maxlength="80" list="sources" placeholder="LinkedIn, referral…" value="${v('source')}"><datalist id="sources">${SOURCES.map((x) => `<option value="${esc(x)}">`).join('')}</datalist></label>
-      ${j ? '' : `<label class="f">Starting stage<select name="stage">${STAGES.slice(0, 2).map((n, i) => `<option value="${i}">${n}</option>`).join('')}</select></label>`}
+      ${j ? '' : `<label class="f">Starting stage<select name="stage">${STAGES.slice(0, 2).map((n, i) => `<option value="${i}"${S.addDraft?.stage === String(i) ? ' selected' : ''}>${n}</option>`).join('')}</select></label>`}
     </div>
     <label class="f">Posting text or notes about the role<textarea name="description" maxlength="60000">${v('description')}</textarea></label>
     ${MODE === 'server' ? '' : `<div class="btns" style="margin-top:-6px"><button class="btn" type="button" data-paste-posting>Paste from clipboard</button></div><p class="hint" style="margin:0 0 10px">On the phone app, paste the posting text — matching runs on it.</p>`}
@@ -483,6 +483,7 @@ function applyTheme(t: string): void {
 }
 async function open(id: number): Promise<void> {
   focusView();
+  // S.addDraft is not touched here: the Add job draft clears only on save or Cancel, so opening a job (or the Job tab) keeps it
   S.sel = id; S.confirmDelete = false; S.form = null; S.view = 'job'; S.rewrites = {}; S.draft = false; S.moveMenu = null;
   const j = await guard(() => api.job(id));
   if (j) { setDetail(j); S.match = (await guard(() => api.match(id))) ?? null; }
@@ -509,6 +510,12 @@ function formData(f: HTMLFormElement): Record<string, unknown> {
   const o: Record<string, unknown> = {};
   new FormData(f).forEach((v, k) => { o[k] = k === 'stage' ? Number(v) : String(v); });
   return o;
+}
+/** Keep a half-typed Add job form in memory so a tab switch or a re-render never wipes it (SPEC U-5 / DESIGN W1). */
+function captureAddDraft(f: HTMLFormElement): void {
+  const o: Record<string, string> = {};
+  new FormData(f).forEach((v, k) => { o[k] = String(v); });
+  S.addDraft = o;
 }
 
 document.addEventListener('click', async (ev) => {
@@ -558,13 +565,16 @@ document.addEventListener('click', async (ev) => {
   if (d.gsCh) { void gsync()?.choose(d.gsCh); return; }
   if (d.view) {
     focusView();
-    S.view = d.view as View; S.form = null; S.error = ''; S.whereError = false;
+    S.view = d.view as View; S.error = ''; S.whereError = false;
+    // the Add job form is a draft kept in S, so a tab switch keeps it (and its typed text);
+    // the Edit form belongs to the job view, so another tab closes it.
+    if (S.form === 'edit') S.form = null;
     if (S.view === 'job' && !S.detail && S.jobs.length) { await open((active()[0] ?? S.jobs[0]).id); return; }
     if (S.view === 'pulse') await guard(refresh);
   } else if (d.open) { markHintSeen(); await open(Number(d.open)); return; }
   else if (d.go) { focusView(); S.view = d.go as View; S.form = null; }
-  else if (d.add !== undefined) { if (S.form === 'add') focusSelector('[data-add]'); S.form = S.form === 'add' ? null : 'add'; S.error = ''; }
-  else if (d.cancelForm !== undefined) { focusSelector(S.form === 'edit' ? '[data-edit]' : '[data-add]'); S.form = null; S.error = ''; }
+  else if (d.add !== undefined) { if (S.form === 'add') { focusSelector('[data-add]'); S.addDraft = null; } S.form = S.form === 'add' ? null : 'add'; S.error = ''; }
+  else if (d.cancelForm !== undefined) { focusSelector(S.form === 'edit' ? '[data-edit]' : '[data-add]'); S.form = null; S.addDraft = null; S.error = ''; }
   else if (d.toggleClosed !== undefined) S.showClosed = !S.showClosed;
   else if (d.searchClear !== undefined) { S.query = ''; S.hits = null; render(); document.querySelector<HTMLInputElement>('[data-search]')?.focus(); return; }
   else if (d.stage !== undefined && S.sel !== null) { await moveTo(S.sel, Number(d.stage)); return; }
@@ -615,7 +625,12 @@ document.addEventListener('click', async (ev) => {
   else if (d.pastePosting !== undefined) {
     const ta = t.closest('form')?.querySelector('textarea[name=description]') as HTMLTextAreaElement | null;
     if (ta) {
-      try { ta.value = (await navigator.clipboard.readText()).slice(0, 60000); toast('Pasted.'); }
+      try {
+        ta.value = (await navigator.clipboard.readText()).slice(0, 60000);
+        const pf = ta.closest('form') as HTMLFormElement;
+        if (pf.dataset.form === 'add') captureAddDraft(pf);
+        toast('Pasted.');
+      }
       catch { toast('Clipboard is blocked — tap the field and paste manually.'); }
     }
     return;
@@ -695,7 +710,7 @@ document.addEventListener('submit', async (ev) => {
   }
   if (f.dataset.form === 'add') {
     const j = await guard(() => api.add(formData(f)));
-    if (j) { S.form = null; toast('Job added.'); haptic('confirm'); await open(j.id); await guard(refresh); render(); } else render(); // H-2: saving a job
+    if (j) { S.form = null; S.addDraft = null; toast('Job added.'); haptic('confirm'); await open(j.id); await guard(refresh); render(); } else render(); // H-2: saving a job
   } else if (f.dataset.form === 'edit' && S.sel !== null) {
     const j = await guard(() => api.update(S.sel!, formData(f)));
     if (j) { setDetail(j); S.form = null; toast('Saved.'); haptic('confirm'); focusSelector('[data-edit]'); await reload(); } else render(); // H-2: saving a job
@@ -745,6 +760,7 @@ async function fillFromLink(btn: HTMLButtonElement): Promise<void> {
       if (el.value.trim()) { if (el.value.trim() !== v) kept.push(FILL_LABEL[k] ?? k); continue; }
       el.value = v; filled.push(FILL_LABEL[k] ?? k);
     }
+    if (f.dataset.form === 'add') captureAddDraft(f); // keep the filled values across a later re-render
     S.error = '';
     toast(filled.length ? `Filled ${filled.join(', ')}${kept.length ? `; kept what you typed for ${kept.join(', ')}` : ''}.${r.source === 'page' ? ' This page had no job data, so check the details.' : ''}`
       : 'Nothing new to fill: those fields already have text.');
@@ -772,6 +788,8 @@ async function runSearch(): Promise<void> {
 }
 document.addEventListener('input', (ev) => {
   const t = ev.target as HTMLInputElement;
+  const addForm = t.closest<HTMLFormElement>('form[data-form=add]');
+  if (addForm && t.name) { captureAddDraft(addForm); return; } // remember a half-typed Add job form
   if (!t.matches('[data-search]')) return;
   S.query = t.value;
   clearTimeout(searchTimer);
