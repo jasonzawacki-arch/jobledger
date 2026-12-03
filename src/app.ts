@@ -1,6 +1,6 @@
 import { api, ApiError, getAiKey, getToken, setAiKey, setToken } from './api';
 import { FREE_JOB_CAP, isPro, restoreGateMessage } from './pro';
-import { CLOSED_LABEL, Job, Match, Pulse, Rewrite, SOURCES, STAGES } from './types';
+import { CLOSED_LABEL, Job, JobEvent, Match, Pulse, Rewrite, SOURCES, STAGES } from './types';
 import { checkForUpdate, snoozeVersion, ReleaseInfo } from './update';
 import { calLink, esc, haptic, userTimeZone, isoDay, plural, safeUrl, shortDate, tile, whenLocal } from './util';
 
@@ -20,11 +20,13 @@ interface State {
   needToken: boolean; error: string; importError: string; loaded: boolean; moveMenu: number | null; boardStage: number | null;
   rewrites: Record<string, Rewrite | 'busy'>; draft: boolean;
   query: string; hits: Set<number> | null; whereError: boolean;
+  /** Issue #248: the note whose editor is open, and what has been typed in it so far. */
+  editingNote: number | null; editText: string;
 }
 const S: State = {
   view: 'board', jobs: [], sel: null, detail: null, pulse: null, match: null, resume: '', showClosed: false, form: null,
   confirmDelete: false, pendingRestore: null, needToken: false, error: '', importError: '', loaded: false, moveMenu: null, boardStage: null, rewrites: {}, draft: false,
-  query: '', hits: null, whereError: false,
+  query: '', hits: null, whereError: false, editingNote: null, editText: '',
 };
 /* ---------- Issue #76: the board's how-to hint collapses after the first card open or move ---------- */
 // The user learns the board once. After they open or move a card, hide the how-to paragraph
@@ -358,6 +360,22 @@ function reminderPanel(j: Job): string {
   return `<div class="remind"><span class="mute" style="font-size:13px">Get reminded even when JobLedger is closed: put ${j.reminder_is_nudge ? 'the nudge day' : 'this date'} (<b>${esc(when)}</b>) in your calendar. If the date changes, add it again.</span>
     <div class="btns">${link ? `<a class="btn" href="${esc(link)}" target="_blank" rel="noopener noreferrer" data-gcal>Add to Google Calendar</a>` : ''}<button class="btn" data-ics>Download .ics</button></div></div>`;
 }
+/** Issue #248: one row of the job's history. Only a note is something the reader wrote, so only a
+    note carries Edit and Delete: a stage move, a close or a follow-up date records what happened
+    and is left alone. The editor takes the row's place in the same list, so a correction keeps the
+    note's date and its position; its draft is held in S.editText, so a refused edit keeps the words
+    that were typed instead of throwing them away with the re-render. */
+function eventRow(e: JobEvent): string {
+  const when = `<span class="mono mute">${shortDate(e.at)}</span><span class="pt"></span>`;
+  if (e.kind !== 'note') return `<li>${when}<span>${esc(e.text)}</span></li>`;
+  if (S.editingNote === e.id) {
+    return `<li>${when}<form class="noteedit" data-note-edit-form data-note-id="${e.id}">
+      <label class="f"><span class="sr">Edit note from ${esc(shortDate(e.at))}</span><textarea name="text" data-note-text rows="2" maxlength="2000">${esc(S.editText)}</textarea></label>
+      <div class="btns"><button class="btn pri" type="submit">Save note</button><button class="btn" type="button" data-note-cancel>Cancel</button></div></form></li>`;
+  }
+  return `<li>${when}<div class="tlbody"><span class="notetext">${esc(e.text)} <span class="mono mute kind">note</span></span>
+    <span class="btns noteacts"><button class="btn" type="button" data-note-edit="${e.id}" aria-label="Edit note from ${esc(shortDate(e.at))}">Edit</button><button class="btn danger" type="button" data-note-del="${e.id}" aria-label="Delete note from ${esc(shortDate(e.at))}">Delete</button></span></div></li>`;
+}
 function jobView(): string {
   const j = S.detail;
   if (!j) return `<div class="empty">Pick a job from the board to see its details.</div>`;
@@ -368,7 +386,7 @@ function jobView(): string {
   const del = S.confirmDelete
     ? `<div class="confirm" role="alert"><span>Delete this job and its whole history? This cannot be undone.</span><button class="btn danger" data-delete-yes>Delete</button><button class="btn" data-delete-no>Keep it</button></div>`
     : `<button class="btn danger" data-delete>Delete job</button>`;
-  const events = (j.events ?? []).map((e) => `<li><span class="mono mute">${shortDate(e.at)}</span><span class="pt"></span><span>${esc(e.text)}${e.kind === 'note' ? ' <span class="mono mute kind">note</span>' : ''}</span></li>`).join('');
+  const events = (j.events ?? []).map(eventRow).join('');
   // Issue #71: one tap advances the job a stage from the job view too (SPEC W1/Req. 9).
   // Offers have nowhere left to go and closed jobs are off the board, so it is omitted for both.
   const advance = !j.closed_reason && j.stage < STAGES.length - 1
@@ -585,6 +603,7 @@ function applyTheme(t: string): void {
 async function open(id: number): Promise<void> {
   focusView();
   S.sel = id; S.confirmDelete = false; S.form = null; S.view = 'job'; S.rewrites = {}; S.draft = false; S.moveMenu = null;
+  S.editingNote = null; S.editText = '';
   const j = await guard(() => api.job(id));
   if (j) { setDetail(j); S.match = (await guard(() => api.match(id))) ?? null; }
   render();
@@ -613,7 +632,7 @@ function formData(f: HTMLFormElement): Record<string, unknown> {
 }
 
 document.addEventListener('click', async (ev) => {
-  const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-view],[data-open],[data-go],[data-add],[data-cancel-form],[data-toggle-closed],[data-stage],[data-advance],[data-close],[data-reopen],[data-edit],[data-delete],[data-delete-yes],[data-delete-no],[data-fu-clear],[data-follow-up-tomorrow],[data-export-csv],[data-backup],[data-restore-yes],[data-restore-no],[data-signout],[data-contacted],[data-del-contact],[data-del-prep],[data-prep-defaults],[data-draft],[data-draft-close],[data-copy-draft],[data-suggest],[data-copy-suggestion],[data-key-remove],[data-search-clear],[data-ics],[data-ics-all],[data-fill-link],[data-paste-posting],[data-del-interview],[data-use-phone],[data-gs-on],[data-gs-now],[data-gs-off],[data-gs-ch],[data-move],[data-move-to],[data-jump],[data-update-dismiss],[data-card-fu],[data-card-contacted]');
+const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-view],[data-open],[data-go],[data-add],[data-cancel-form],[data-toggle-closed],[data-stage],[data-advance],[data-close],[data-reopen],[data-edit],[data-delete],[data-delete-yes],[data-delete-no],[data-fu-clear],[data-follow-up-tomorrow],[data-export-csv],[data-backup],[data-restore-yes],[data-restore-no],[data-signout],[data-contacted],[data-del-contact],[data-del-prep],[data-prep-defaults],[data-draft],[data-draft-close],[data-copy-draft],[data-suggest],[data-copy-suggestion],[data-key-remove],[data-search-clear],[data-ics],[data-ics-all],[data-fill-link],[data-paste-posting],[data-del-interview],[data-use-phone],[data-gs-on],[data-gs-now],[data-gs-off],[data-gs-ch],[data-move],[data-move-to],[data-jump],[data-update-dismiss],[data-card-fu],[data-card-contacted],[data-note-edit],[data-note-del],[data-note-cancel]');
   if (!t) return;
   const d = t.dataset;
   if (d.followUpTomorrow !== undefined && S.sel !== null) {
@@ -665,7 +684,7 @@ document.addEventListener('click', async (ev) => {
   if (d.gsCh) { void gsync()?.choose(d.gsCh); return; }
   if (d.view) {
     focusView();
-    S.view = d.view as View; S.form = null; S.error = ''; S.whereError = false;
+    S.view = d.view as View; S.form = null; S.error = ''; S.whereError = false; S.editingNote = null; S.editText = '';
     if (S.view === 'job' && !S.detail && S.jobs.length) { await open((active()[0] ?? S.jobs[0]).id); return; }
     if (S.view === 'pulse') await guard(refresh);
   } else if (d.open) { markHintSeen(); await open(Number(d.open)); return; }
@@ -695,6 +714,20 @@ document.addEventListener('click', async (ev) => {
   else if (d.delContact && S.sel !== null) { const j = await guard(() => api.delContact(S.sel!, Number(d.delContact))); if (j) setDetail(j); await reload(); return; }
   else if (d.delPrep && S.sel !== null) { const j = await guard(() => api.delPrep(S.sel!, Number(d.delPrep))); if (j) setDetail(j); render(); return; }
   else if (d.prepDefaults !== undefined && S.sel !== null) { const j = await guard(() => api.defaultPrep(S.sel!)); if (j) setDetail(j); render(); return; }
+  else if (d.noteEdit !== undefined) { // Issue #248: correct the note in place
+    const e = (S.detail?.events ?? []).find((x) => x.id === Number(d.noteEdit));
+    if (e) { S.editingNote = e.id; S.editText = e.text; focusSelector('[data-note-text]'); }
+  }
+  else if (d.noteCancel !== undefined) { // ... or put it back as it was
+    const back = S.editingNote;
+    S.editingNote = null; S.editText = '';
+    if (back !== null) focusSelector(`[data-note-edit="${back}"]`);
+  }
+  else if (d.noteDel !== undefined && S.sel !== null) { // Issue #248: remove it
+    const j = await guard(() => api.delNote(S.sel!, Number(d.noteDel)));
+    if (j) { setDetail(j); S.editingNote = null; S.editText = ''; toast('Note deleted.'); haptic('confirm'); focusView(); }
+    await reload(); return;
+  }
   else if (d.draft !== undefined) S.draft = true;
   else if (d.draftClose !== undefined) S.draft = false;
   else if (d.copyDraft !== undefined) {
@@ -811,6 +844,18 @@ document.addEventListener('submit', async (ev) => {
     await reload();
     return;
   }
+  if (f.matches('[data-note-edit-form]') && S.sel !== null) {
+    // Issue #248: the correction goes through the same rule as a new note (non-empty, 2000 chars),
+    // so a refused edit leaves the note alone and the editor open on what was typed.
+    const noteId = Number(f.dataset.noteId);
+    const j = await guard(() => api.editNote(S.sel!, noteId, String(new FormData(f).get('text') || '')));
+    if (j) {
+      setDetail(j); S.editingNote = null; S.editText = ''; toast('Note saved.'); haptic('confirm');
+      focusSelector(`[data-note-edit="${noteId}"]`);
+      await reload();
+    } else { focusSelector('[data-note-text]'); render(); }
+    return;
+  }
   if (f.dataset.form === 'add') {
     const j = await guard(() => api.add(formData(f)));
     // Issue #140: the phone board shows one stage, so it follows the new job into its stage.
@@ -908,6 +953,9 @@ async function runSearch(): Promise<void> {
 }
 document.addEventListener('input', (ev) => {
   const t = ev.target as HTMLInputElement;
+  // Issue #248: a note being corrected keeps what has been typed, so a refused save (guard()
+  // re-renders) hands the words back instead of the note's old text.
+  if (t.matches('[data-note-text]')) { S.editText = t.value; return; }
   if (!t.matches('[data-search]')) return;
   S.query = t.value;
   clearTimeout(searchTimer);

@@ -713,6 +713,75 @@ class UI(unittest.TestCase):
         self.assertEqual(pg.locator("[data-move]").count(), 1)
         self.assertEqual(self.errors, [])
 
+    def test_note_edits_and_removal(self):
+        # Issue #248: a typo in a note can be corrected or the note removed; every other history
+        # entry (a stage move, a close, a follow-up date) is a record of what happened and carries
+        # neither button. The rule for an edited note is the same one that adds it (non-empty,
+        # 2000 characters), so a refused save keeps the editor open on what was typed.
+        pg = self.page()
+        self.add(pg, "Note Co", "Analyst")
+        pg.click(".card >> text=Note Co")
+        # no notes yet, and a stage move carries neither button
+        pg.click("[data-stage='2']")
+        pg.wait_for_selector(".tl >> text=Moved from Applied to Screen")
+        self.assertEqual(pg.locator("[data-note-edit]").count(), 0)
+        self.assertEqual(pg.locator("[data-note-del]").count(), 0)
+        # add a note: only its row carries Edit and Delete
+        pg.fill("textarea[name=text]", "speek to Dana")
+        pg.click("[data-note-form] button")
+        pg.wait_for_selector(".tl >> text=speek to Dana")
+        self.assertEqual(pg.locator("[data-note-edit]").count(), 1)
+        self.assertEqual(pg.locator("[data-note-del]").count(), 1)
+        self.assertGreaterEqual(pg.locator(".tl li").count(), 2, "the stage move is still on the history")
+        # the editor opens in the same row, on the note's own words, and Cancel puts it back
+        pg.click("[data-note-edit]")
+        pg.wait_for_selector("[data-note-text]")
+        self.assertEqual(pg.input_value("[data-note-text]"), "speek to Dana")
+        pg.click("[data-note-cancel]")
+        pg.wait_for_selector("[data-note-text]", state="detached")
+        self.assertIn("speek to Dana", pg.inner_text(".tl"))
+        # a refused edit (empty) leaves the note alone and keeps what was typed in the open editor
+        pg.click("[data-note-edit]")
+        pg.fill("[data-note-text]", "   ")
+        pg.click("[data-note-edit-form] button[type=submit]")
+        pg.wait_for_selector("#toast >> text=A note cannot be empty")
+        self.assertEqual(pg.input_value("[data-note-text]"), "   ")
+        # the editor takes the note's row, so the saved words show again only once it closes
+        pg.click("[data-note-cancel]")
+        pg.wait_for_selector("[data-note-text]", state="detached")
+        self.assertIn("speek to Dana", pg.inner_text(".tl"))
+        # typing the correction and saving replaces the words in place, trimming like an add does
+        pg.click("[data-note-edit]")
+        pg.fill("[data-note-text]", "  Speak to Dana  ")
+        pg.click("[data-note-edit-form] button[type=submit]")
+        pg.wait_for_selector(".tl >> text=Speak to Dana")
+        self.assertNotIn("speek to Dana", pg.inner_text(".tl"))
+        pg.wait_for_selector("#toast >> text=Note saved.")
+        # delete removed only the note, not the stage move that sat above it
+        pg.click("[data-note-del]")
+        pg.wait_for_selector("#toast >> text=Note deleted.")
+        self.assertNotIn("Speak to Dana", pg.inner_text(".tl"))
+        self.assertIn("Moved from Applied to Screen", pg.inner_text(".tl"))
+        self.assertEqual(pg.locator("[data-note-edit]").count(), 0)
+        self.assertEqual(pg.locator("[data-note-del]").count(), 0)
+        self.assertEqual(self.errors, [])
+
+    def test_note_edit_and_delete_are_48px_on_phones(self):
+        # Issue #248 in the Issue #67 tradition: a note's Edit and Delete are the standard .btn
+        # (which the phone-width rule grows to 48x48), so a thumb can land on each one.
+        pg = self.page(w=390, h=800)
+        self.add(pg, "Pad Co", "Analyst")
+        pg.click(".card >> text=Pad Co")
+        pg.fill("textarea[name=text]", "A note")
+        pg.click("[data-note-form] button")
+        pg.wait_for_selector(".tl >> text=A note")
+        self.assert_touch_targets(pg, ["[data-note-edit]", "[data-note-del]"], "note history")
+        # and the editor's own controls are the same target
+        pg.click("[data-note-edit]")
+        pg.wait_for_selector("[data-note-text]")
+        self.assert_touch_targets(pg, ["[data-note-edit-form] button[type=submit]", "[data-note-cancel]"], "note editor")
+        self.assertEqual(self.errors, [])
+
     def test_job_view_advance_button_and_stage_labels(self):
         # Issue #71: the job view offers the next stage in one tap, keeps the stage
         # buttons' aria-pressed, and never clips a stage name at phone width.

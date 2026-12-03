@@ -139,6 +139,13 @@ def make_app(db_path: str = ":memory:", token: Optional[str] = None, static_dir:
         d = await body(req)
         return JSONResponse(tracker.add_note(jid(req), d.get("text") if isinstance(d, dict) else None), status_code=201)
 
+    async def note_item(req):
+        nid = sub(req)
+        if req.method == "DELETE":
+            return JSONResponse(tracker.delete_note(jid(req), nid))
+        d = await body(req)
+        return JSONResponse(tracker.edit_note(jid(req), nid, d.get("text") if isinstance(d, dict) else None))
+
     async def move(req):
         d = await body(req)
         return JSONResponse(tracker.move(jid(req), d.get("stage") if isinstance(d, dict) else None))
@@ -278,6 +285,7 @@ def make_app(db_path: str = ":memory:", token: Optional[str] = None, static_dir:
         Route("/api/jobs", api(jobs), methods=["GET", "POST"]),
         Route("/api/jobs/{id}", api(job), methods=["GET", "PATCH", "DELETE"]),
         Route("/api/jobs/{id}/notes", api(note), methods=["POST"]),
+        Route("/api/jobs/{id}/notes/{sid}", api(note_item), methods=["PATCH", "DELETE"]),
         Route("/api/jobs/{id}/move", api(move), methods=["POST"]),
         Route("/api/jobs/{id}/close", api(close), methods=["POST"]),
         Route("/api/jobs/{id}/reopen", api(reopen), methods=["POST"]),

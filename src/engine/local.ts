@@ -401,11 +401,40 @@ export class Engine {
     this.d.prep = this.d.prep.filter((x) => x.job_id !== id);
     this.d.interviews = this.d.interviews.filter((x) => x.job_id !== id);
   }
-  addNote(id: number, text: unknown) {
+  /** A note's words, checked: the one rule adds a note and edits one (a typo must be fixable, and
+   *  nothing an add would refuse can be edited in). The twin of Tracker._note_text. */
+  private noteText(text: unknown): string {
     if (typeof text !== 'string' || !text.trim()) throw new Bad('A note cannot be empty');
     if (text.length > 2000) throw new Bad('A note can be up to 2000 characters');
+    return text.trim();
+  }
+  /** The event a note's edit or delete names: it has to sit on this job (404) and be a note (400).
+   *  Every other entry in the history — a stage move, a close, a follow-up date — records what
+   *  happened and is left alone. The twin of Tracker._note_event. */
+  private noteEvent(jobId: number, noteId: number): EventRow {
+    const e = this.d.events.find((x) => x.id === noteId && x.job_id === jobId);
+    if (!e) throw new Missing('No such note');
+    if (e.kind !== 'note') throw new Bad('Only notes can be changed');
+    return e;
+  }
+  addNote(id: number, text: unknown) {
+    const note = this.noteText(text);
     const r = this.row(id);
-    this.event(id, 'note', text.trim()); this.touch(r);
+    this.event(id, 'note', note); this.touch(r);
+    return this.getJob(id);
+  }
+  /** Issue #248: correct a note in place. It keeps its date and its place in the history. */
+  editNote(id: number, noteId: number, text: unknown) {
+    const note = this.noteText(text);
+    const e = this.noteEvent(id, noteId);
+    e.text = note; this.touch(this.row(id));
+    return this.getJob(id);
+  }
+  /** Issue #248: remove a note. Nothing else in the history can be deleted this way. */
+  deleteNote(id: number, noteId: number) {
+    const e = this.noteEvent(id, noteId);
+    this.d.events = this.d.events.filter((x) => x !== e);
+    this.touch(this.row(id));
     return this.getJob(id);
   }
 
@@ -822,6 +851,13 @@ export class Engine {
       return method === 'PATCH' ? this.changed(this.updateJob(id, body)) : { status: 200, json: this.getJob(id) };
     }
     if (rest === '/notes') return this.changed(this.addNote(id, (body as { text?: unknown } | null)?.text), 201);
+    // Issue #248: the note a job's history already holds can be corrected or removed. A stage move,
+    // a close or a follow-up date is a record of what happened and is refused by noteEvent().
+    if ((s = /^\/notes\/(\d+)$/.exec(rest))) {
+      const noteId = Number(s[1]);
+      if (method === 'DELETE') return this.changed(this.deleteNote(id, noteId));
+      return this.changed(this.editNote(id, noteId, (body as { text?: unknown } | null)?.text));
+    }
     if (rest === '/move') return this.changed(this.move(id, (body as { stage?: unknown } | null)?.stage));
     if (rest === '/close') return this.changed(this.close(id, (body as { reason?: unknown } | null)?.reason));
     if (rest === '/reopen') { const r = this.row(id); return this.changed(r.closed_reason !== null ? this.move(id, r.stage) : this.getJob(id)); }

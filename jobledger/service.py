@@ -79,6 +79,16 @@ def _column_message(field: str, error: Exception) -> str:
     return f"{IMPORT_LABELS.get(field, field)} {rest}"
 
 
+def _note_text(text) -> str:
+    """A note's words, checked: the one rule adds a note and edits one, so nothing an add would
+    refuse can be edited in. The twin of Engine.noteText in src/engine/local.ts."""
+    if not isinstance(text, str) or not text.strip():
+        raise ValidationError("A note cannot be empty")
+    if len(text) > 2000:
+        raise ValidationError("A note can be up to 2000 characters")
+    return text.strip()
+
+
 class Tracker:
     def __init__(self, db: Database, clock: Callable[[], float] = time.time, stale_days: int = STALE_DAYS,
                  tz: Optional[dt.tzinfo] = None):
@@ -96,6 +106,17 @@ class Tracker:
         r = self.db.conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
         if r is None:
             raise NotFound("No such job")
+        return r
+
+    def _note_event(self, job_id: int, note_id: int):
+        """The event a note's edit or delete names: it has to sit on this job (404) and be a note (400).
+        Every other entry in the history — a stage move, a close, a follow-up date — records what
+        happened and is left alone. The twin of Engine.noteEvent."""
+        r = self.db.conn.execute("SELECT id, kind FROM events WHERE id = ? AND job_id = ?", (note_id, job_id)).fetchone()
+        if r is None:
+            raise NotFound("No such note")
+        if r["kind"] != "note":
+            raise ValidationError("Only notes can be changed")
         return r
 
     @staticmethod
@@ -419,13 +440,27 @@ class Tracker:
             return self.move(job_id, r["stage"])
 
     def add_note(self, job_id: int, text) -> dict:
-        if not isinstance(text, str) or not text.strip():
-            raise ValidationError("A note cannot be empty")
-        if len(text) > 2000:
-            raise ValidationError("A note can be up to 2000 characters")
+        note = _note_text(text)
         with self.db.lock:
             self._row(job_id)
-            self._event(job_id, "note", text.strip())
+            self._event(job_id, "note", note)
+            self._touch(job_id)
+            return self.get_job(job_id)
+
+    def edit_note(self, job_id: int, note_id: int, text) -> dict:
+        """Issue #248: correct a note in place. It keeps its date and its place in the history."""
+        note = _note_text(text)
+        with self.db.lock:
+            r = self._note_event(job_id, note_id)
+            self.db.conn.execute("UPDATE events SET text = ? WHERE id = ?", (note, r["id"]))
+            self._touch(job_id)
+            return self.get_job(job_id)
+
+    def delete_note(self, job_id: int, note_id: int) -> dict:
+        """Issue #248: remove a note. Nothing else in the history can be deleted this way."""
+        with self.db.lock:
+            r = self._note_event(job_id, note_id)
+            self.db.conn.execute("DELETE FROM events WHERE id = ?", (r["id"],))
             self._touch(job_id)
             return self.get_job(job_id)
 

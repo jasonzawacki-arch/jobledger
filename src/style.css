@@ -295,6 +295,19 @@ a.btn:not(.job-link) { color: var(--ink); } a.btn { display: inline-flex; align-
   input, select, textarea { min-width: 48px; }
 }
 
+/* Issue #248: a note in the history can be corrected or removed — a stage move, a close or a
+   follow-up date is a record of what happened and carries neither button. The note's words keep
+   the left of the row and the two buttons sit at its end; the in-place editor takes the whole row.
+   The buttons are plain .btn, so they reach the 48px phone target with every other control. */
+.tlbody { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; justify-content: space-between; min-width: 0; }
+.tlbody .notetext { min-width: 0; overflow-wrap: anywhere; }
+.noteacts { gap: 6px; flex-wrap: nowrap; }
+.noteacts .btn { padding: 2px 10px; font-size: 12.5px; border-radius: 8px; }
+/* The compact padding above applies at every width. At phone widths the note's Edit and Delete carry
+   the 48x48 floor here too, so that padding can never take them under the touch target. */
+@media (max-width: 560px) { .noteacts .btn { min-height: 48px; min-width: 48px; } }
+.noteedit { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+
 /* ---- Issue #75: keyboard focus ring, high contrast, and forced colors */
 /* One 2px accent ring (2px offset) for every control that isn't a bare <button>/<a>:
    the card bodies, Move buttons, stage menu items, tabs, strip jumpers, stage steps,
