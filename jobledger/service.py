@@ -48,6 +48,39 @@ class NotFound(KeyError):
     pass
 
 
+# Issue #341: a link pasted from LinkedIn or an email carries tracking parameters, so the same posting
+# saved twice looked like two different urls — the duplicate check (Issue #211) had nothing to match —
+# and the Posting line in the calendar details was long and noisy. So a stored url drops them.
+#
+# The names are matched exactly as listed (utm_* is a lowercase prefix), only the query is edited, and
+# every other parameter, the fragment, the path and the scheme's own case keep the spelling they were
+# pasted with. A value with nothing to drop comes back unchanged, and so does one the strip cannot
+# trust: not an http(s) address, or carrying a space or control character a url never holds (that is
+# what "unparseable" means here — the twins agree on every input because neither asks a URL parser,
+# whose two implementations disagree about what parses). The twin of stripTracking in
+# src/engine/local.ts; change the two together.
+TRACKING_PARAMS = ("fbclid", "gclid", "mc_cid", "mc_eid", "trk", "trackingId", "refId")
+NOT_A_URL = re.compile(r"[\x00-\x20\x7f]")
+
+
+def _is_tracking_param(name: str) -> bool:
+    return name.startswith("utm_") or name in TRACKING_PARAMS
+
+
+def _strip_tracking(url: str) -> str:
+    if not url.lower().startswith(("http://", "https://")) or NOT_A_URL.search(url):
+        return url
+    head, hash_mark, fragment = url.partition("#")
+    base, question, query = head.partition("?")
+    if not question:
+        return url
+    parts = query.split("&")
+    kept = [p for p in parts if not _is_tracking_param(p.split("=", 1)[0])]
+    if len(kept) == len(parts):
+        return url
+    return base + ("?" + "&".join(kept) if kept else "") + hash_mark + fragment
+
+
 def _clean(field: str, value) -> str:
     if value is None:
         value = ""
@@ -58,8 +91,13 @@ def _clean(field: str, value) -> str:
         raise ValidationError(f"{field} is too long (limit {FIELD_LIMITS[field]} characters)")
     if field in ("company", "title") and not value:
         raise ValidationError(f"{field} is required")
-    if field == "url" and value and not value.lower().startswith(("http://", "https://")):
-        raise ValidationError("url must start with http:// or https://")
+    if field == "url" and value:
+        if not value.lower().startswith(("http://", "https://")):
+            raise ValidationError("url must start with http:// or https://")
+        # Issue #341: a stored url carries no tracking parameters, whether it arrived on create, on a
+        # PATCH, from a CSV import or in a restored backup — so the same posting pasted twice matches on
+        # url and the calendar's Posting line stays short. The twin of the url branch in Engine.clean.
+        value = _strip_tracking(value)
     if field == "posted_on" and value:
         _date(value, "posted_on")
     return value
