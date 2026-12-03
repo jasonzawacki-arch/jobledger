@@ -398,6 +398,19 @@ function reminderPanel(j: Job): string {
    reads exactly like a new one — nothing is rewritten, and the key stays in the stored event. */
 const LEGACY_EVENT_TEXT: Record<string, string> = { 'No response. Marked as ghosted.': 'No response.' };
 const eventText = (text: string): string => LEGACY_EVENT_TEXT[text] ?? text;
+/* Issue #366 (SPEC W3): the job view opens on the one thing to do next, so what needs attention
+   reads in two seconds. In order: the next upcoming interview, then the follow-up date — worded
+   "Follow up now" once that day is here or past — and nothing at all for a job with neither, so
+   the line is hidden rather than shown empty. Closed jobs are off the board and get no line. The
+   words carry the meaning (plain text and the shared date formatters), never colour alone. */
+function nextLine(j: Job): string {
+  if (j.closed_reason) return '';
+  let what: string;
+  if (j.next_interview) what = `Interview ${esc(whenLocal(j.next_interview))}`;
+  else if (j.follow_up_on) what = j.follow_up_on <= todayIso() ? 'Follow up now' : `Follow up ${esc(isoDay(j.follow_up_on))}`;
+  else return '';
+  return `<p class="next" data-next><span class="mono mute">Next</span> <b>${what}</b></p>`;
+}
 function jobView(): string {
   const j = S.detail;
   if (!j) return `<div class="empty">Pick a job from the board to see its details.</div>`;
@@ -414,6 +427,7 @@ function jobView(): string {
   const advance = !j.closed_reason && j.stage < STAGES.length - 1
     ? `<div class="btns"><button class="btn pri advance" data-advance>Move to ${STAGES[j.stage + 1]}</button></div>` : '';
   return `<button class="back" data-go="board">&larr; Back to board</button>
+  ${nextLine(j)}
   ${S.form === 'edit' ? jobForm(j) : ''}
   <section class="hero">
     <div class="hero-top"><div class="ch" style="gap:14px">${tile(j.company, j.id)}<span><span class="mono mute">${esc(j.company)}</span><h2>${esc(j.title)}</h2></span></div>

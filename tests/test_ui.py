@@ -929,6 +929,57 @@ class UI(unittest.TestCase):
         self.assertEqual(self.errors, [])
         pg.context.close()
 
+    def test_job_view_next_line(self):
+        # Issue #366 (SPEC W3): the job view opens on the one thing to do next — the next upcoming
+        # interview, else the follow-up date ('Follow up now' once that day is here or past), else
+        # nothing at all (the line is hidden). Closed jobs show no line. The words carry the meaning;
+        # the line is plain text with the shared date formatters, never colour alone.
+        import datetime as dt
+        pg = self.page()
+        # no interview, no follow-up date: the line is hidden rather than shown empty
+        self.add(pg, "Quiet Co", "Analyst")
+        pg.click(".card >> text=Quiet Co")
+        pg.wait_for_selector(".hero h2")
+        self.assertEqual(pg.locator("[data-next]").count(), 0)
+        pg.click("[data-go=board]")
+        # a future follow-up date reads its own date through the shared formatter, not a colour
+        future = dt.date.today() + dt.timedelta(days=10)
+        self.add_with_follow_up(pg, "Future Co", "Analyst", future.isoformat())
+        pg.click(".card >> text=Future Co")
+        pg.wait_for_selector("[data-next]")
+        self.assertIn("Follow up %s" % self.week_name(pg, future), pg.inner_text("[data-next]"))
+        self.assertEqual(pg.locator("[data-next] .pill").count(), 0)  # text, not a colour-only chip
+        pg.click("[data-go=board]")
+        # an overdue follow-up switches the wording to 'Follow up now'
+        self.add_with_follow_up(pg, "Overdue Co", "Analyst", "2020-01-01")
+        pg.click(".card >> text=Overdue Co")
+        pg.wait_for_selector("[data-next]")
+        line = pg.inner_text("[data-next]")
+        self.assertIn("Follow up now", line)
+        self.assertNotIn("2020", line)
+        pg.click("[data-go=board]")
+        # the next upcoming interview wins over a follow-up date, and follows the shared formatter
+        self.add(pg, "Interview Co", "Analyst")
+        pg.click(".card >> text=Interview Co")
+        pg.wait_for_selector("[data-interview-form]")
+        pg.fill("[data-interview-form] input[name=starts_at]", "2031-05-06T14:30")
+        pg.fill("[data-interview-form] input[name=label]", "Phone screen")
+        pg.click("[data-interview-form] button[type=submit]")
+        pg.wait_for_selector("text=Phone screen")
+        pg.fill("[data-fu]", future.isoformat())
+        pg.dispatch_event("[data-fu]", "change")
+        pg.wait_for_selector("#toast >> text=Follow-up date set.")
+        line = pg.inner_text("[data-next]")
+        self.assertIn("Interview", line)
+        self.assertIn("2:30", line)  # whenLocal formats 14:30 as 2:30
+        self.assertNotIn("Follow up", line)
+        # a closed job is off the board and gets no line, even with a future follow-up date
+        pg.click("[data-close=ghosted]")
+        pg.wait_for_selector(".banner")
+        self.assertEqual(pg.locator("[data-next]").count(), 0)
+        self.assertEqual(self.errors, [])
+        pg.context.close()
+
     def test_board_move_menu_keyboard_focus(self):
         # Issue #19: render() replaces the board DOM; opening/closing the Move
         # menu must not drop keyboard focus to <body>.
