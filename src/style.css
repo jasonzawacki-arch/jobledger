@@ -60,6 +60,9 @@ h1, h2, h3 { font-family: var(--display); margin: 0; letter-spacing: -0.015em; t
 .tab { border: 0; background: transparent; padding: 7px 16px; border-radius: 9px; font-weight: 500; color: var(--mute); transition: background 0.15s, color 0.15s; }
 .tab:hover { color: var(--ink); }
 .tab[aria-selected="true"] { background: var(--ink); color: var(--bg); }
+/* Issue #144: the Pulse tab's due count. Same colours as the "Follow-up due" pill (an already
+   checked 4.5:1 pair), so the badge reads as the same warning it counts. Hidden at 0. */
+.tabcount { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; margin-left: 6px; padding: 0 5px; border-radius: 999px; background: var(--warn-soft); color: var(--warn); font-family: var(--body); font-size: 11.5px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
 
 .strip { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 3px; margin-bottom: 16px; }
 .strip div { padding: 8px 10px 9px; background: var(--panel); border: 1px solid var(--line); border-top: 3px solid var(--c); border-radius: 4px 4px 8px 8px; display: flex; justify-content: space-between; align-items: baseline; gap: 6px; box-shadow: var(--shadow); min-width: 0; }
@@ -304,7 +307,7 @@ a.btn:not(.job-link) { color: var(--ink); } a.btn { display: inline-flex; align-
   .strip div { border: 2px solid var(--ink); border-top: 3px solid var(--c); box-shadow: none; }
   .btn, input, select, textarea { border: 2px solid var(--ink); }
   .btn.pri { border-color: var(--ink); }
-  .step, .pill { border: 1px solid currentColor; }
+  .step, .pill, .tabcount { border: 1px solid currentColor; }
   /* Same selectors as the base ring, so this replaces the accent outline rather than
      losing to it on specificity; ink is the strongest non-color cue the palette has. */
   .cardbody:focus-visible, .card:focus-visible, .step:focus-visible, .menui:focus-visible,
@@ -320,7 +323,7 @@ a.btn:not(.job-link) { color: var(--ink); } a.btn { display: inline-flex; align-
      the Highlight pair so color-only cues survive the substitution. */
   .tabs, .strip div, .hero, .panel, .tile, .col, .card, .sug, .btn, .chip, .toast, .guard,
   .empty, .movebtn, .movemenu, .menui { border: 1px solid CanvasText; box-shadow: none; }
-  .step, .pill { border: 1px solid CanvasText; }
+  .step, .pill, .tabcount { border: 1px solid CanvasText; }
   input, select, textarea { border: 1px solid CanvasText; background: Canvas; color: CanvasText; }
   .btn.pri { background: Highlight; color: HighlightText; border-color: CanvasText; }
   .tab[aria-selected="true"] { background: Highlight; color: HighlightText; }

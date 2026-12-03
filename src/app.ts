@@ -130,8 +130,17 @@ function setDetail(j: Job): void { S.detail = j; S.sel = j.id; }
 /* ---------- views */
 function renderTabs(): void {
   const t: [View, string][] = [['board', 'Board'], ['job', 'Job'], ['pulse', 'Pulse'], ['data', 'Data']];
+  // Issue #144: the Pulse tab carries the engine's own due count (pulse.follow_ups_due), so a
+  // follow-up due today or overdue is visible without opening the tab. No date rule is redone
+  // here; 0 hides the badge and leaves the tab's name as plain "Pulse".
+  const due = S.pulse?.follow_ups_due.length ?? 0;
   // Roving tabindex: only the active tab is in the Tab order; Left/Right/Home/End move between the others.
-  tabsEl.innerHTML = t.map(([v, n]) => `<button class="tab" id="tab-${v}" role="tab" aria-controls="view" data-view="${v}" aria-selected="${S.view === v}" tabindex="${S.view === v ? 0 : -1}">${n}</button>`).join('');
+  tabsEl.innerHTML = t.map(([v, n]) => {
+    const counted = v === 'pulse' && due > 0;
+    const label = counted ? ` aria-label="Pulse, ${plural(due, 'follow-up')} due"` : '';
+    const badge = counted ? ` <span class="tabcount" aria-hidden="true">${due}</span>` : '';
+    return `<button class="tab" id="tab-${v}" role="tab" aria-controls="view" data-view="${v}" aria-selected="${S.view === v}" tabindex="${S.view === v ? 0 : -1}"${label}>${n}${badge}</button>`;
+  }).join('');
   viewEl.setAttribute('aria-labelledby', `tab-${S.view}`);
 }
 /** Issue #140: which stage the phone board shows — the one the reader picked in the strip, else the
