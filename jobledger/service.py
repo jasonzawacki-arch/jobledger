@@ -293,12 +293,15 @@ class Tracker:
             return self.get_job(job_id)
 
     def upcoming_interviews(self, days: int = 14) -> list[dict]:
-        """Interviews for open jobs that have not ended yet and start within the next `days` days, soonest first."""
+        """Interviews for open jobs that have not ended yet and start within the next `days` days, soonest first.
+        Each carries its job's prep checklist count (prep_done of prep_total); the twin of upcoming() in src/engine/local.ts."""
         now = self._now_local()
         until = (now + dt.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M")
         with self.db.lock:
             rows = self.db.conn.execute(
-                "SELECT i.id, i.job_id, i.starts_at, i.minutes, i.label, i.place, j.company, j.title, j.url, j.stage"
+                "SELECT i.id, i.job_id, i.starts_at, i.minutes, i.label, i.place, j.company, j.title, j.url, j.stage,"
+                " (SELECT COUNT(*) FROM prep_items p WHERE p.job_id = i.job_id AND p.done) AS prep_done,"
+                " (SELECT COUNT(*) FROM prep_items p WHERE p.job_id = i.job_id) AS prep_total"
                 " FROM interviews i JOIN jobs j ON j.id = i.job_id WHERE j.closed_reason IS NULL AND i.starts_at <= ?"
                 " ORDER BY i.starts_at, i.id", (until,)).fetchall()
         out = []
