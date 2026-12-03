@@ -14,17 +14,21 @@ const REMOTE: string = (window as unknown as { __JL_REMOTE__?: string }).__JL_RE
 /** Where the data lives: 'server' (a JobLedger server), 'phone' (saved on this device), 'demo' (sample data, not saved) or 'play' (the Play build's device storage). */
 const MODE: 'server' | 'phone' | 'demo' | 'play' = BUILD === 'phone' && REMOTE ? 'server' : BUILD;
 type View = 'board' | 'job' | 'pulse' | 'data';
+/** Issue #72: why the very first refresh() failed, in the viewer's terms. */
+type LoadCause = 'offline' | 'unreachable' | 'other';
 interface State {
   view: View; jobs: Job[]; sel: number | null; detail: Job | null; pulse: Pulse | null; match: Match | null; resume: string;
   showClosed: boolean; form: 'add' | 'edit' | null; confirmDelete: boolean; pendingRestore: any | null;
   needToken: boolean; error: string; loaded: boolean; moveMenu: number | null;
+  loadCause: LoadCause | null; formDraft: Record<string, unknown> | null;
   rewrites: Record<string, Rewrite | 'busy'>; draft: boolean;
   query: string; hits: Set<number> | null; whereError: boolean;
 }
 const S: State = {
   view: 'board', jobs: [], sel: null, detail: null, pulse: null, match: null, resume: '', showClosed: false, form: null,
-  confirmDelete: false, pendingRestore: null, needToken: false, error: '', loaded: false, moveMenu: null, rewrites: {}, draft: false,
-  query: '', hits: null, whereError: false,
+  confirmDelete: false, pendingRestore: null, needToken: false, error: '', loaded: false, moveMenu: null,
+  loadCause: null, formDraft: null,
+  rewrites: {}, draft: false, query: '', hits: null, whereError: false,
 };
 /* ---------- Issue #76: the board's how-to hint collapses after the first card open or move ---------- */
 // The user learns the board once. After they open or move a card, hide the how-to paragraph
@@ -87,6 +91,13 @@ const plusDaysIso = (days: number): string => {
   return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
 };
 
+/* Issue #72: split "the server said no" from "the network was never reached". The two read
+   the same on the toast, but the load-failure banner has to name the cause the user can act on. */
+function loadCauseOf(e: unknown): LoadCause {
+  if (e instanceof ApiError && e.status === 0) return navigator.onLine === false ? 'offline' : 'unreachable';
+  return 'other';
+}
+
 async function guard<T>(fn: () => Promise<T>): Promise<T | undefined> {
   try {
     S.error = '';
@@ -94,6 +105,7 @@ async function guard<T>(fn: () => Promise<T>): Promise<T | undefined> {
   } catch (e) {
     if (e instanceof ApiError && e.status === 401) { S.needToken = true; render(); return undefined; }
     S.error = e instanceof Error ? e.message : String(e);
+    if (!S.loaded) S.loadCause = loadCauseOf(e);
     toast(S.error);
     render();
     return undefined;
@@ -102,7 +114,7 @@ async function guard<T>(fn: () => Promise<T>): Promise<T | undefined> {
 async function refresh(): Promise<void> {
   const q = S.query.trim();
   const [jobs, pulse, resume, hits] = await Promise.all([api.jobs(), api.pulse(), api.resume(), q ? api.search(q) : Promise.resolve(null)]);
-  S.jobs = jobs; S.pulse = pulse; S.resume = resume.text; S.loaded = true;
+  S.jobs = jobs; S.pulse = pulse; S.resume = resume.text; S.loaded = true; S.loadCause = null;
   if (q === S.query.trim()) S.hits = hits ? new Set(hits.ids) : null;
   if (S.sel !== null) {
     if (!jobs.some((j) => j.id === S.sel)) { S.sel = null; S.detail = null; S.match = null; if (S.view === 'job') S.view = 'board'; }
@@ -186,7 +198,22 @@ function firstRun(): string {
     + `<button class="btn pri" data-add>Add your first job</button>`
     + `<p class="firstrun-where">${dataWhere()}</p></div>`;
 }
+/* Issue #72: when the very first refresh() fails the board must not pretend it is empty. The
+   banner names the cause the user can act on and offers a single Retry that calls reload().
+   .banner ships the alarm palette (CSS) already; role=alert announces it to screen readers. */
+const LOAD_CAUSE: Record<'offline' | 'unreachable', string> = {
+  offline: 'You are offline. Check your connection, then retry.',
+  unreachable: 'Cannot reach the server. Check that it is running, then retry.',
+};
+function loadError(): string {
+  const cause = S.loadCause;
+  const msg = cause === 'offline' || cause === 'unreachable' ? LOAD_CAUSE[cause] : esc(S.error || 'Could not load your board.');
+  return `<div class="banner load-error" role="alert"><span>${msg}</span><button class="btn" data-retry>Retry</button></div>`;
+}
 function board(): string {
+  // Issue #72: the first load failed — show the actionable banner in place of the board, so
+  // the first-run "Nothing on your board yet" copy never appears on a failure that hid data.
+  if (!S.loaded && S.loadCause) return loadError();
   const search = S.jobs.length
     ? `<label class="search"><span class="sr">Search jobs</span><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="m20 20-4-4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><input type="search" data-search placeholder="Search company, title, notes, people" value="${esc(S.query)}" autocomplete="off" enterkeyhint="search"></label>` : '';
   const proHint = BUILD === 'play' && !isPro() ? `<span class="hint mono pro-hint" role="status">Free tier: ${S.jobs.length}/${FREE_JOB_CAP} applications</span>` : '';
@@ -197,7 +224,17 @@ function board(): string {
     <div data-results>${boardResults()}</div>`;
 }
 function jobForm(j: Job | null): string {
-  const v = (k: keyof Job) => esc(j ? (j[k] as string) ?? '' : '');
+  // Issue #72: on a failed save the form stays on screen and refills from the draft the
+  // submit handler stashed, so the user never has to retype what they just entered.
+  const v = (k: keyof Job): string => {
+    let raw: unknown = j ? ((j[k] as string | null) ?? '') : '';
+    if (S.formDraft && Object.prototype.hasOwnProperty.call(S.formDraft, k)) {
+      const d = S.formDraft[k];
+      raw = d === null || d === undefined ? '' : String(d);
+    }
+    return esc(raw === null || raw === undefined ? '' : String(raw));
+  };
+  const addStage = !j && S.formDraft && typeof S.formDraft.stage === 'number' ? Number(S.formDraft.stage) : 0;
   return `<form class="panel" data-form="${j ? 'edit' : 'add'}" style="margin-bottom:14px"><h3>${j ? 'Edit job' : 'Add a job'}</h3>
     <div class="grid2">
       <label class="f">Company<input name="company" required maxlength="120" value="${v('company')}"></label>
@@ -207,7 +244,7 @@ function jobForm(j: Job | null): string {
       <label class="f">Posting link<span class="inline"><input name="url" type="url" maxlength="500" placeholder="https://" value="${v('url')}">${MODE === 'server' ? '<button class="btn" type="button" data-fill-link>Fill from link</button>' : ''}</span></label>
       <label class="f">Posted on<input name="posted_on" type="date" value="${v('posted_on')}"></label>
       <label class="f">Where you found it<input name="source" maxlength="80" list="sources" placeholder="LinkedIn, referral…" value="${v('source')}"><datalist id="sources">${SOURCES.map((x) => `<option value="${esc(x)}">`).join('')}</datalist></label>
-      ${j ? '' : `<label class="f">Starting stage<select name="stage">${STAGES.slice(0, 2).map((n, i) => `<option value="${i}">${n}</option>`).join('')}</select></label>`}
+      ${j ? '' : `<label class="f">Starting stage<select name="stage">${STAGES.slice(0, 2).map((n, i) => `<option value="${i}" ${i === addStage ? 'selected' : ''}>${n}</option>`).join('')}</select></label>`}
     </div>
     <label class="f">Posting text or notes about the role<textarea name="description" maxlength="60000">${v('description')}</textarea></label>
     ${MODE === 'server' ? '' : `<div class="btns" style="margin-top:-6px"><button class="btn" type="button" data-paste-posting>Paste from clipboard</button></div><p class="hint" style="margin:0 0 10px">On the phone app, paste the posting text — matching runs on it.</p>`}
@@ -478,7 +515,7 @@ function applyTheme(t: string): void {
 }
 async function open(id: number): Promise<void> {
   focusView();
-  S.sel = id; S.confirmDelete = false; S.form = null; S.view = 'job'; S.rewrites = {}; S.draft = false; S.moveMenu = null;
+  S.sel = id; S.confirmDelete = false; S.form = null; S.view = 'job'; S.rewrites = {}; S.draft = false; S.moveMenu = null; S.formDraft = null;
   const j = await guard(() => api.job(id));
   if (j) { setDetail(j); S.match = (await guard(() => api.match(id))) ?? null; }
   render();
@@ -507,13 +544,15 @@ function formData(f: HTMLFormElement): Record<string, unknown> {
 }
 
 document.addEventListener('click', async (ev) => {
-  const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-view],[data-open],[data-go],[data-add],[data-cancel-form],[data-toggle-closed],[data-stage],[data-close],[data-reopen],[data-edit],[data-delete],[data-delete-yes],[data-delete-no],[data-fu-clear],[data-export-csv],[data-backup],[data-restore-yes],[data-restore-no],[data-signout],[data-contacted],[data-del-contact],[data-del-prep],[data-prep-defaults],[data-draft],[data-draft-close],[data-copy-draft],[data-suggest],[data-copy-suggestion],[data-key-remove],[data-search-clear],[data-ics],[data-ics-all],[data-fill-link],[data-paste-posting],[data-del-interview],[data-use-phone],[data-gs-on],[data-gs-now],[data-gs-off],[data-gs-ch],[data-move],[data-move-to],[data-jump],[data-update-dismiss],[data-card-fu],[data-card-contacted]');
+  const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-view],[data-open],[data-go],[data-add],[data-cancel-form],[data-toggle-closed],[data-stage],[data-close],[data-reopen],[data-edit],[data-delete],[data-delete-yes],[data-delete-no],[data-fu-clear],[data-export-csv],[data-backup],[data-restore-yes],[data-restore-no],[data-signout],[data-contacted],[data-del-contact],[data-del-prep],[data-prep-defaults],[data-draft],[data-draft-close],[data-copy-draft],[data-suggest],[data-copy-suggestion],[data-key-remove],[data-search-clear],[data-ics],[data-ics-all],[data-fill-link],[data-paste-posting],[data-del-interview],[data-use-phone],[data-gs-on],[data-gs-now],[data-gs-off],[data-gs-ch],[data-move],[data-move-to],[data-jump],[data-update-dismiss],[data-card-fu],[data-card-contacted],[data-retry]');
   if (!t) return;
   const d = t.dataset;
   if (d.updateDismiss !== undefined) { // Issue #26: snooze this version; a newer one re-prompts
     if (pendingUpdate) snoozeVersion(pendingUpdate.version);
     pendingUpdate = null; renderUpdateBanner(); return;
   }
+  // Issue #72: the load-failure banner's one action — reload() clears the banner on success.
+  if (d.retry !== undefined) { await reload(); return; }
   if (d.jump !== undefined) { jumpToColumn(Number(d.jump)); return; }
   if (d.move !== undefined) { // Req. 9: toggle the per-card Move menu (board)
     const id = Number(d.move);
@@ -553,19 +592,19 @@ document.addEventListener('click', async (ev) => {
   if (d.gsCh) { void gsync()?.choose(d.gsCh); return; }
   if (d.view) {
     focusView();
-    S.view = d.view as View; S.form = null; S.error = ''; S.whereError = false;
+    S.view = d.view as View; S.form = null; S.error = ''; S.whereError = false; S.formDraft = null;
     if (S.view === 'job' && !S.detail && S.jobs.length) { await open((active()[0] ?? S.jobs[0]).id); return; }
     if (S.view === 'pulse') await guard(refresh);
   } else if (d.open) { markHintSeen(); await open(Number(d.open)); return; }
-  else if (d.go) { focusView(); S.view = d.go as View; S.form = null; }
-  else if (d.add !== undefined) { if (S.form === 'add') focusSelector('[data-add]'); S.form = S.form === 'add' ? null : 'add'; S.error = ''; }
-  else if (d.cancelForm !== undefined) { focusSelector(S.form === 'edit' ? '[data-edit]' : '[data-add]'); S.form = null; S.error = ''; }
+  else if (d.go) { focusView(); S.view = d.go as View; S.form = null; S.formDraft = null; }
+  else if (d.add !== undefined) { if (S.form === 'add') focusSelector('[data-add]'); S.form = S.form === 'add' ? null : 'add'; S.error = ''; S.formDraft = null; }
+  else if (d.cancelForm !== undefined) { focusSelector(S.form === 'edit' ? '[data-edit]' : '[data-add]'); S.form = null; S.error = ''; S.formDraft = null; }
   else if (d.toggleClosed !== undefined) S.showClosed = !S.showClosed;
   else if (d.searchClear !== undefined) { S.query = ''; S.hits = null; render(); document.querySelector<HTMLInputElement>('[data-search]')?.focus(); return; }
   else if (d.stage !== undefined && S.sel !== null) { await moveTo(S.sel, Number(d.stage)); return; }
   else if (d.close && S.sel !== null) { const j = await guard(() => api.close(S.sel!, d.close!)); if (j) { setDetail(j); toast('Moved off your board.'); } await reload(); return; }
   else if (d.reopen !== undefined && S.sel !== null) { const j = await guard(() => api.reopen(S.sel!)); if (j) { setDetail(j); toast('Back on your board.'); } await reload(); return; }
-  else if (d.edit !== undefined) { S.form = 'edit'; S.error = ''; }
+  else if (d.edit !== undefined) { S.form = 'edit'; S.error = ''; S.formDraft = null; }
   else if (d.delete !== undefined) S.confirmDelete = true;
   else if (d.deleteNo !== undefined) S.confirmDelete = false;
   else if (d.deleteYes !== undefined && S.sel !== null) {
@@ -684,12 +723,18 @@ document.addEventListener('submit', async (ev) => {
     await reload();
     return;
   }
+  // Issue #72: capture the user's input first, so a failed save keeps the form open with what
+  // they typed (not a blank re-render of the panel) and shows the error inline as well as a toast.
   if (f.dataset.form === 'add') {
-    const j = await guard(() => api.add(formData(f)));
-    if (j) { S.form = null; toast('Job added.'); await open(j.id); await guard(refresh); render(); } else render();
+    const draft = formData(f);
+    const j = await guard(() => api.add(draft));
+    if (j) { S.form = null; S.formDraft = null; toast('Job added.'); await open(j.id); await guard(refresh); render(); }
+    else { S.formDraft = draft; render(); }
   } else if (f.dataset.form === 'edit' && S.sel !== null) {
-    const j = await guard(() => api.update(S.sel!, formData(f)));
-    if (j) { setDetail(j); S.form = null; toast('Saved.'); focusSelector('[data-edit]'); await reload(); } else render();
+    const draft = formData(f);
+    const j = await guard(() => api.update(S.sel!, draft));
+    if (j) { setDetail(j); S.form = null; S.formDraft = null; toast('Saved.'); focusSelector('[data-edit]'); await reload(); }
+    else { S.formDraft = draft; render(); }
   }
 });
 
