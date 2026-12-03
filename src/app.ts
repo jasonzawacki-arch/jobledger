@@ -1,5 +1,5 @@
 import { api, ApiError, getAiKey, getToken, setAiKey, setToken } from './api';
-import { FREE_JOB_CAP, isPro } from './pro';
+import { FREE_JOB_CAP, isPro, restoreGateMessage } from './pro';
 import { CLOSED_LABEL, Job, Match, Pulse, Rewrite, SOURCES, STAGES } from './types';
 import { checkForUpdate, snoozeVersion, ReleaseInfo } from './update';
 import { calLink, esc, haptic, userTimeZone, isoDay, plural, safeUrl, shortDate, tile, whenLocal } from './util';
@@ -455,6 +455,10 @@ function syncPanel(): string {
 function dataView(): string {
   const theme = (() => { try { return localStorage.getItem('jobledger.theme') || 'system'; } catch { return 'system'; } })();
   const pr = S.pendingRestore;
+  // Issue #172: a restore of the user's own backup is never blocked. On the Play build, when that
+  // backup already holds more jobs than the free tier allows, the confirm step says so first: every
+  // job in it is kept, and only adding new jobs afterwards needs Pro.
+  const restoreGate = pr ? restoreGateMessage(BUILD, isPro(), pr.jobs.length) : null;
   return `<div class="two">${syncPanel()}${BUILD === 'phone' ? wherePanel() : ''}
     <section class="panel"><h3>Your data</h3>
       <p class="hint" style="margin:0">${MODE === 'server' ? (REMOTE ? `Everything lives on your JobLedger server at ${esc(REMOTE)}.` : 'Everything lives in a SQLite file on the machine running the server. Nothing is sent anywhere.')
@@ -472,7 +476,7 @@ function dataView(): string {
       <h3>Restore from a backup</h3>
       <p class="hint" style="margin:0">Restoring replaces all current jobs and history with the file's contents.</p>
       <label class="f"><span class="sr">Backup file</span><input type="file" accept="application/json,.json" data-restore-file></label>
-      ${pr ? `<div class="confirm" role="alert"><span>Replace everything with this backup (${pr.jobs.length} jobs)?${gsync()?.state.on ? ' <b>Sync is on:</b> the restored file replaces the data on this device only. The next sync reconciles with your Drive copy — newer changes from your other devices win over the restored file, and jobs deleted there stay deleted. Restoring never pushes the backup over newer synced changes.' : ''}</span><button class="btn danger" data-restore-yes>Replace my data</button><button class="btn" data-restore-no>Cancel</button></div>` : ''}
+      ${pr ? `<div class="confirm" role="alert"><span>Replace everything with this backup (${pr.jobs.length} jobs)?${gsync()?.state.on ? ' <b>Sync is on:</b> the restored file replaces the data on this device only. The next sync reconciles with your Drive copy — newer changes from your other devices win over the restored file, and jobs deleted there stay deleted. Restoring never pushes the backup over newer synced changes.' : ''}${restoreGate ? ' ' + esc(restoreGate) : ''}</span><button class="btn danger" data-restore-yes>Replace my data</button><button class="btn" data-restore-no>Cancel</button></div>` : ''}
       ${S.error ? `<p class="err" role="alert">${esc(S.error)}</p>` : ''}
     </section>
     <form class="panel" data-resume-form><h3>Your resume</h3>

@@ -2,7 +2,7 @@
 server-connect / install-instructions / API-key / sync panels are hidden (N-5, Req. 6), and the
 free-tier Pro gate fires at addJob in the Play build only (Req. 5). Skipped when Playwright or
 the built files are missing."""
-import functools, http.server, threading, unittest
+import functools, http.server, json, threading, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -73,6 +73,18 @@ def backup_counts(pg):
 
 def csv_of(n, prefix="Imp"):
     return "company,title\n" + "".join(f"{prefix} Co {i},Role {i}\n" for i in range(n))
+
+
+def backup_of(n, prefix="Bak"):
+    """A valid JobLedger backup holding n jobs, shaped like the one the Data tab's restore picker reads."""
+    jobs = [{
+        "id": i + 1, "company": f"{prefix} Co {i}", "title": f"Role {i}",
+        "location": "", "pay": "", "url": "", "posted_on": "", "description": "",
+        "stage": 0, "max_stage": 0, "closed_reason": None, "follow_up_on": None,
+        "stage_changed_at": 1.0, "created_at": 1.0, "updated_at": 1.0,
+    } for i in range(n)]
+    return {"app": "jobledger", "version": 1, "jobs": jobs, "events": [],
+            "contacts": [], "prep": [], "interviews": [], "resume": ""}
 
 
 @unittest.skipUnless(sync_playwright and (PLAY / "index.html").exists(), "needs playwright and `npm run build`")
@@ -209,6 +221,36 @@ class Play(unittest.TestCase):
         counts = backup_counts(pg)
         self.assertEqual((counts["jobs"], counts["events"]), (2, 2))
         self.assertFalse(any(c == "Good Co" for c in counts["companies"]))
+        self.assertFalse(self.errors, self.errors)
+
+    def test_restore_over_cap_warns_but_keeps_every_job(self):
+        # Issue #172: a free user on the Play build can restore a backup over the cap. The confirm
+        # step names the count and says adding new jobs then needs Pro; the restore itself keeps
+        # every job, and only a new add is refused.
+        pg = self.open()
+        pg.click("[data-view=data]")
+        pg.wait_for_selector("text=Restore from a backup")
+        pg.set_input_files("[data-restore-file]", files=[{
+            "name": "backup.json", "mimeType": "application/json",
+            "buffer": json.dumps(backup_of(25)).encode("utf-8"),
+        }])
+        pg.wait_for_selector(".confirm")
+        confirm = " ".join(pg.evaluate("document.querySelector('.confirm').innerText").lower().split())
+        self.assertIn("25", confirm, "the confirm step must name the backup's job count")
+        self.assertIn("free tier", confirm)
+        self.assertIn("adding new jobs needs pro", confirm)
+        pg.click("[data-restore-yes]")
+        pg.wait_for_function("() => fetch('/api/jobs?closed=1').then(r => r.json()).then(j => j.length === 25)")
+        counts = backup_counts(pg)
+        self.assertEqual(counts["jobs"], 25, "the restore keeps every job in the backup")
+        self.assertEqual(len(counts["companies"]), 25)
+        self.assertTrue(all(c.startswith("Bak") for c in counts["companies"]))
+        denied = pg.evaluate("""fetch('/api/jobs', {method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({company: 'Sneaky', title: 'Role'})})
+          .then(r => r.json().then(j => ({status: r.status, error: j.error})))""")
+        self.assertEqual(denied["status"], 400)
+        self.assertIn("free tier", denied["error"].lower())
         self.assertFalse(self.errors, self.errors)
 
     def test_csv_import_unrestricted_in_phone_build(self):

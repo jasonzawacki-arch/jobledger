@@ -580,7 +580,10 @@ export class Engine {
     return JSON.parse(JSON.stringify({ ...this.d, app: 'jobledger', version: 1, exported_at: this.now(),
       prep: this.d.prep.map((p) => ({ ...p, done: p.done ? 1 : 0 })) }));
   }
-  /** Replaces everything with a backup (from the phone or the server). Validated first; all or nothing. */
+  /** Replaces everything with a backup (from the phone or the server). Validated first; all or nothing.
+   *  Issue #172: a restore is never blocked by the free-tier cap — the user's own data is kept even when
+   *  the backup holds more than FREE_JOB_CAP jobs. On the Play build the confirm step says so before
+   *  replacing anything (restoreGateMessage in ../pro); only adding new jobs is then refused. */
   restore(data: unknown): { jobs: number; events: number } {
     const o = data as Partial<Data> | null;
     if (!o || typeof o !== 'object' || o.app !== 'jobledger' || o.version !== 1) throw new Bad('That file is not a JobLedger backup');
