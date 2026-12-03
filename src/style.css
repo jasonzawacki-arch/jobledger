@@ -162,6 +162,12 @@ mark { background: var(--accent-soft); color: var(--ink); border-radius: 4px; pa
 .fu:first-of-type { border-top: 0; }
 .toast { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom, 0px)); transform: translate(-50%, 20px); background: var(--ink); color: var(--bg); padding: 9px 16px; border-radius: 10px; font-size: 14px; opacity: 0; pointer-events: none; transition: opacity 0.2s, transform 0.2s; max-width: calc(100% - 32px); }
 .toast.on { opacity: 1; transform: translate(-50%, 0); }
+/* Issue #237: a toast carrying an action (the out-of-space save failure's backup) takes the tap a
+   plain toast lets through, and lays its button beside the message. The button reads as a control
+   on the toast's inverted surface, so it re-inks itself rather than inheriting the toast's colour. */
+.toast.has-act { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; justify-content: center; pointer-events: auto; }
+.toast-act { flex: none; background: var(--bg); border-color: var(--bg); color: var(--ink); }
+.toast-act:hover { border-color: var(--accent); }
 @media (max-width: 560px) { .strip div { flex-direction: column-reverse; align-items: flex-start; gap: 0; padding: 6px 7px 7px; } .hero h2 { font-size: 23px; }
   /* Req. 12 (U-1) + Issue #67: every primary control reaches the 48px phone floor for both
      height AND width at phone widths only — desktop/server UI above 560px is untouched.
@@ -307,6 +313,7 @@ a.btn:not(.job-link) { color: var(--ink); } a.btn { display: inline-flex; align-
   .strip div { border: 2px solid var(--ink); border-top: 3px solid var(--c); box-shadow: none; }
   .btn, input, select, textarea { border: 2px solid var(--ink); }
   .btn.pri { border-color: var(--ink); }
+  .toast-act { border-color: var(--ink); }
   .step, .pill, .tabcount { border: 1px solid currentColor; }
   /* Same selectors as the base ring, so this replaces the accent outline rather than
      losing to it on specificity; ink is the strongest non-color cue the palette has. */
