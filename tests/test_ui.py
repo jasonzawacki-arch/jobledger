@@ -980,21 +980,48 @@ class UI(unittest.TestCase):
         self.assertLess(seen.index(""), seen.index("Resume saved."), "cleared before the text went back in")
         self.assertEqual(self.errors, [])
 
-    def test_toast_timer_is_not_shortened_by_an_earlier_message(self):
-        # Issue #112: each call arms its own dismiss timer, and an earlier one must not cut the
-        # newer message short. 'Resume saved.' stays up 2200ms, so a second one 1200ms later
-        # keeps the toast on past the first call's deadline.
+    def test_an_empty_toast_is_never_shown(self):
+        # Review of #133: toast() added .on before the frame that set the text, so the padded box
+        # showed empty for a frame (and a '.toast.on' wait returned before the text arrived, which
+        # failed test_play in CI). The observer runs before the next frame, so any .on with no text
+        # seen here is that empty state.
         pg = self.page()
         pg.click("[data-view=data]")
+        pg.evaluate("""() => {
+          window.__emptyShown = 0;
+          const el = document.getElementById('toast');
+          new MutationObserver(() => {
+            if (el.classList.contains('on') && !el.textContent) window.__emptyShown++;
+          }).observe(el, {attributes: true, childList: true, characterData: true, subtree: true});
+        }""")
         pg.fill("[data-resume-form] textarea", "- Built Python APIs")
         pg.click("[data-resume-form] button")
         self.toast_text(pg, "Resume saved.")
-        self.assertTrue(pg.evaluate("document.getElementById('toast').classList.contains('on')"))
-        pg.wait_for_timeout(1200)
+        self.assertEqual(pg.evaluate("window.__emptyShown"), 0, "the toast was shown with no text in it")
+        self.assertEqual(self.errors, [])
+
+    def test_toast_timer_is_not_shortened_by_an_earlier_message(self):
+        # Issue #112: each call arms its own dismiss timer, and an earlier one must not cut the
+        # newer message short. The first message's deadline is 2200ms after it is shown. The second
+        # arrives after 1000ms of that, so the check at 2300ms after the first is past the first
+        # deadline and before the second's, and it waits on the page clock rather than a fixed sleep.
+        pg = self.page()
+        pg.click("[data-view=data]")
+        pg.evaluate("""() => {
+          window.__shown = 0;
+          const el = document.getElementById('toast');
+          new MutationObserver(() => { if (el.textContent) window.__shown++; })
+            .observe(el, {childList: true, characterData: true, subtree: true});
+        }""")
+        pg.fill("[data-resume-form] textarea", "- Built Python APIs")
+        pg.click("[data-resume-form] button")
+        pg.wait_for_function("() => window.__shown >= 1")
+        first = pg.evaluate("performance.now()")  # at or after the first message was shown
+        pg.wait_for_function("(t) => performance.now() >= t", arg=first + 1000)
         pg.fill("[data-resume-form] textarea", "- Built Python APIs with tests")
         pg.click("[data-resume-form] button")
-        self.toast_text(pg, "Resume saved.")
-        pg.wait_for_timeout(1400)  # 2600ms after the first message, 1400ms after the second
+        pg.wait_for_function("() => window.__shown >= 2")
+        pg.wait_for_function("(t) => performance.now() >= t", arg=first + 2300)
         self.assertTrue(pg.evaluate("document.getElementById('toast').classList.contains('on')"),
                         "an earlier message's timer cut the newer one short")
         self.assertEqual(pg.inner_text("#toast"), "Resume saved.")

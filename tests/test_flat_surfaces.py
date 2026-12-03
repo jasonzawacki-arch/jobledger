@@ -141,6 +141,15 @@ class ToastAnnouncements(unittest.TestCase):
         self.assertGreaterEqual(set_text, 0, "toast() no longer sets the message text")
         self.assertGreater(set_text, frame, "the message has to be set in the frame callback, not straight away")
 
+    def test_the_region_is_shown_only_once_its_text_is_set(self):
+        # Review of #133: adding .on before the frame showed an empty, padded toast box for a frame.
+        body = self.body()
+        frame = body.find("requestAnimationFrame")
+        self.assertGreaterEqual(frame, 0, "toast() no longer defers the text to an animation frame")
+        self.assertNotIn("classList.add('on')", body[:frame], "the toast is shown before its text is set")
+        self.assertIn("classList.remove('on')", body[:frame], "a visible region has to be hidden before it is cleared")
+        self.assertGreater(body.find("classList.add('on')"), frame, "the region is shown in the frame, with its text")
+
     def test_a_new_call_replaces_the_pending_frame_and_the_timer(self):
         body = self.body()
         self.assertIn("clearTimeout(toastTimer)", body, "the dismiss timer has to be reset per call")

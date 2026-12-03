@@ -74,15 +74,18 @@ let toastFrame: number | undefined;
    replaced one still on screen could be swallowed with it. Clear the region now and set the
    text in the next animation frame, so every call is a fresh change a screen reader reads out.
    The pending frame is cancelled per call (a burst shows its last message) and the dismiss
-   timer is cleared before the new one is armed, so no earlier call can cut a message short. */
+   timer is cleared before the new one is armed, so no earlier call can cut a message short.
+   The region is hidden while it is empty and shown in the same frame that sets its text, so
+   a box with no words in it is never painted. */
 function toast(msg: string): void {
   clearTimeout(toastTimer);
   if (toastFrame !== undefined) window.cancelAnimationFrame(toastFrame);
+  toastEl.classList.remove('on');
   toastEl.textContent = '';
-  toastEl.classList.add('on');
   toastFrame = window.requestAnimationFrame(() => {
     toastFrame = undefined;
     toastEl.textContent = msg;
+    toastEl.classList.add('on');
     toastTimer = window.setTimeout(() => toastEl.classList.remove('on'), Math.max(2200, msg.length * 45));
   });
 }
