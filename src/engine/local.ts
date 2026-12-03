@@ -8,7 +8,7 @@ import { gateMessage, importGateMessage, isPro } from '../pro';
 
 export interface JobRow {
   id: number; company: string; title: string; location: string; pay: string; url: string; posted_on: string; description: string; source: string;
-  stage: number; max_stage: number; closed_reason: string | null; follow_up_on: string | null; stage_changed_at: number; created_at: number; updated_at: number;
+  stage: number; max_stage: number; closed_reason: string | null; follow_up_on: string | null; stage_changed_at: number; created_at: number; updated_at: number; sample?: boolean;
 }
 export interface EventRow { id: number; job_id: number; at: number; kind: string; text: string }
 export interface ContactRow { id: number; job_id: number; name: string; role: string; email: string; last_contacted_on: string }
@@ -48,6 +48,13 @@ export const DEFAULT_PREP = [
   'Look up the company and the people you will meet',
   'Write down questions to ask them',
   'Plan how you will say you are returning to work after a break',
+];
+export const FIRST_RUN_SAMPLES = [
+  { company: 'Northstar Analytics', title: 'Data Analyst', stage: 0 },
+  { company: 'Harbor Health', title: 'Product Designer', stage: 1 },
+  { company: 'Cedar Labs', title: 'Frontend Engineer', stage: 2 },
+  { company: 'BrightPath', title: 'Customer Success Manager', stage: 3 },
+  { company: 'Fieldstone Energy', title: 'Operations Associate', stage: 4 },
 ];
 const STAGE_MOVE = /^Moved from (\w+) to (\w+)\.$/;
 /** What a refused stage value says. The Python service (Tracker._check_stage) answers with these same words. */
@@ -300,7 +307,7 @@ export class Engine {
     }
     return {
       id: r.id, company: r.company, title: r.title, location: r.location, pay: r.pay, url: r.url, posted_on: r.posted_on,
-      description: r.description, source: r.source, stage: r.stage, stage_name: STAGES[r.stage], max_stage: r.max_stage,
+      description: r.description, source: r.source, sample: !!r.sample, stage: r.stage, stage_name: STAGES[r.stage], max_stage: r.max_stage,
       closed_reason: r.closed_reason, follow_up_on: r.follow_up_on, reminder_on: remind, reminder_is_nudge: !!remind && !r.follow_up_on,
       next_interview: nxt, days_in_stage: Math.floor((n - r.stage_changed_at) / DAY), idle_days: idle, follow_up_due: due,
       created_at: r.created_at, updated_at: r.updated_at,
@@ -354,7 +361,7 @@ export class Engine {
   addJob(d: unknown) {
     // Pro gate (Req. 5): the free-tier cap applies in the Play build only.
     const mode = typeof window !== 'undefined' ? ((window as unknown as { __JL_MODE__?: string }).__JL_MODE__ || '') : '';
-    const denied = gateMessage(mode, isPro(), this.d.jobs.length);
+    const denied = gateMessage(mode, isPro(), this.d.jobs.filter((j) => !j.sample).length);
     if (denied) throw new Bad(denied);
     if (!d || typeof d !== 'object') throw new Bad('Expected an object');
     const o = d as Record<string, unknown>;
@@ -367,6 +374,25 @@ export class Engine {
     this.d.jobs.push({ ...vals, id, stage, max_stage: stage, closed_reason: null, follow_up_on: follow, stage_changed_at: n, created_at: n, updated_at: n });
     this.event(id, 'created', stage === 0 ? 'Saved the posting.' : 'Applied.');
     return this.getJob(id);
+  }
+  addSampleJobs(): number {
+    if (this.d.jobs.length) throw new Bad('Sample jobs are only available on an empty board');
+    for (const sample of FIRST_RUN_SAMPLES) {
+      const job = this.addJob({ ...sample, sample: true });
+      const row = this.d.jobs.find((j) => j.id === (job as { id: number }).id)!;
+      row.sample = true;
+    }
+    return FIRST_RUN_SAMPLES.length;
+  }
+  clearSampleJobs(): number {
+    const ids = new Set(this.d.jobs.filter((j) => j.sample).map((j) => j.id));
+    if (!ids.size) return 0;
+    this.d.jobs = this.d.jobs.filter((j) => !ids.has(j.id));
+    this.d.events = this.d.events.filter((e) => !ids.has(e.job_id));
+    this.d.contacts = this.d.contacts.filter((c) => !ids.has(c.job_id));
+    this.d.prep = this.d.prep.filter((p) => !ids.has(p.job_id));
+    this.d.interviews = this.d.interviews.filter((i) => !ids.has(i.job_id));
+    return ids.size;
   }
   move(id: number, stage: unknown) {
     const s = Engine.stage(stage);
@@ -654,7 +680,7 @@ export class Engine {
     // had failed. The import is atomic: it fits whole, or nothing is imported. Issue #170: it
     // counts only the rows that will be added, so re-importing a file is never refused for it.
     const mode = typeof window !== 'undefined' ? ((window as unknown as { __JL_MODE__?: string }).__JL_MODE__ || '') : '';
-    const deniedImport = importGateMessage(mode, isPro(), this.d.jobs.length, fresh.length);
+    const deniedImport = importGateMessage(mode, isPro(), this.d.jobs.filter((j) => !j.sample).length, fresh.length);
     if (deniedImport) throw new Bad(deniedImport);
     // Belt and braces: snapshot the dataset and roll back on ANY failure in the mutation
     // loop, so no error path can ever leave a partial import behind.
@@ -802,6 +828,10 @@ export class Engine {
   private async route(method: string, path: string, q: URLSearchParams, body: unknown, headers: Headers): Promise<Reply> {
     const sandbox = (what: string): never => { throw new Bad(`${what} needs the full app. In the preview, try the Google Calendar buttons instead.`); };
     if (path === '/api/health') return { status: 200, json: { ok: true, auth: false, mode: this.demo ? 'demo' : 'phone' } };
+    if (path === '/api/sample-jobs' && !this.demo && typeof window !== 'undefined' && ['phone', 'play'].includes((window as unknown as { __JL_MODE__?: string }).__JL_MODE__ || '')) {
+      if (method === 'POST') return this.changed({ added: this.addSampleJobs() }, 201);
+      if (method === 'DELETE') return this.changed({ removed: this.clearSampleJobs() });
+    }
     if (path === '/api/jobs') return method === 'POST' ? this.changed(this.addJob(body), 201) : { status: 200, json: this.listJobs(q.get('closed') === '1') };
     if (path === '/api/pulse') return { status: 200, json: this.pulse() };
     if (path === '/api/search') return { status: 200, json: { ids: this.search(q.get('q') ?? '') } };

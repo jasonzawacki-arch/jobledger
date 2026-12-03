@@ -182,6 +182,38 @@ class Phone(unittest.TestCase):
         self.assertIn("saved on this device", pg.inner_text("section:has(h3:text('Your data'))"))
         self.assertEqual((self.errors, self.api_calls), ([], []))
 
+    def test_first_run_samples_are_labelled_clearable_and_excluded_from_play_cap(self):
+        pg = self.open()
+        self.assertEqual(pg.locator("[data-start-samples]").count(), 1)
+        pg.evaluate("window.__JL_MODE__ = 'play'")
+        pg.click("[data-start-samples]")
+        pg.wait_for_selector("[data-clear-samples]")
+        samples = pg.evaluate("() => fetch('/api/jobs?closed=1').then(r => r.json())")
+        self.assertEqual(len(samples), 5)
+        self.assertEqual({j['stage'] for j in samples}, {0, 1, 2, 3, 4})
+        self.assertTrue(all(j['sample'] for j in samples))
+        self.assertTrue(all(j['company'] and j['title'] for j in samples))
+        # The sample set is deliberately outside the cap; all twenty real applications remain available.
+        for n in range(20):
+            response = pg.evaluate("n => fetch('/api/jobs', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({company:`Real ${n}`, title:'Application'})}).then(async r => ({status:r.status, body:await r.json()}))", n)
+            self.assertEqual(response['status'], 201, response)
+        last = pg.evaluate("fetch('/api/jobs', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({company:'Over cap', title:'Application'})}).then(r => r.status)")
+        self.assertEqual(last, 400)
+        pg.reload(); pg.wait_for_selector("[data-clear-samples]")
+        pg.click("[data-clear-samples]")
+        pg.wait_for_selector(".card >> text=Real 0")
+        self.assertEqual(pg.locator("[data-clear-samples]").count(), 0)
+        self.assertEqual(pg.locator(".board .card").count(), 20)
+        self.assertEqual(pg.locator(".board .card:has-text('Northstar Analytics')").count(), 0)
+        self.assertEqual((self.errors, self.api_calls), ([], []))
+
+    def test_sample_offer_disappears_once_a_real_job_exists(self):
+        pg = self.open()
+        self.assertEqual(pg.locator("[data-start-samples]").count(), 1)
+        self.add(pg, "Initech", "Analyst")
+        self.assertEqual(pg.locator("[data-first-run]").count(), 0)
+        self.assertEqual(pg.locator("[data-start-samples]").count(), 0)
+
     def test_data_tab_shows_the_date_of_the_last_backup(self):
         # Issue #212: all the data is on the phone, so the Data tab says when the user last made a
         # backup and nudges calmly when there is none or it is stale. A successful download records

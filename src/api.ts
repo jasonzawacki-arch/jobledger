@@ -39,6 +39,8 @@ export const api = {
   jobs: () => json<Job[]>('GET', '/api/jobs?closed=1'),
   job: (id: number) => json<Job>('GET', `/api/jobs/${id}`),
   add: (d: Record<string, unknown>) => json<Job>('POST', '/api/jobs', d),
+  startSamples: () => json<{ added: number }>('POST', '/api/sample-jobs'),
+  clearSamples: () => json<{ removed: number }>('DELETE', '/api/sample-jobs'),
   update: (id: number, d: Record<string, unknown>) => json<Job>('PATCH', `/api/jobs/${id}`, d),
   remove: (id: number) => json<void>('DELETE', `/api/jobs/${id}`),
   note: (id: number, text: string) => json<Job>('POST', `/api/jobs/${id}/notes`, { text }),
