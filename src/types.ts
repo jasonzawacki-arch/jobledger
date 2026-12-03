@@ -7,7 +7,7 @@ export interface Job {
   events?: JobEvent[]; contacts?: Contact[]; prep?: PrepItem[];
 }
 export interface Interview { id: number; starts_at: string; minutes: number; label: string; place: string; past: boolean; calendar_link: string }
-export interface Upcoming { id: number; job_id: number; starts_at: string; minutes: number; label: string; place: string; company: string; title: string; calendar_link: string }
+export interface Upcoming { id: number; job_id: number; starts_at: string; minutes: number; label: string; place: string; company: string; title: string; calendar_link: string; prep_done: number; prep_total: number }
 export interface Contact { id: number; name: string; role: string; email: string; last_contacted_on: string }
 export interface PrepItem { id: number; text: string; done: boolean }
 export interface Rewrite { source: string; ok: boolean; reason: string; suggestion?: string; parts?: [string, boolean][]; unchanged?: boolean }

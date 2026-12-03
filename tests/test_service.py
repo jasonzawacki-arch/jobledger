@@ -289,6 +289,21 @@ class Interviews(unittest.TestCase):
             with self.assertRaises(ValidationError, msg=bad): t.add_interview(j["id"], bad)
         with self.assertRaises(NotFound): t.add_interview(99, {"starts_at": "2027-01-18T14:30"})
 
+    def test_upcoming_carries_the_prep_checklist_count(self):
+        t, _ = make()
+        j = t.add_job({"company": "Acme", "title": "Analyst", "stage": 1})
+        t.add_interview(j["id"], {"starts_at": "2027-01-18T14:30"})
+        def row(): return (t.upcoming_interviews()[0]["prep_done"], t.upcoming_interviews()[0]["prep_total"])
+        self.assertEqual(row(), (0, 0))  # no checklist: the row shows nothing
+        g = t.add_prep(j["id"], "Research the team")
+        t.add_prep(j["id"], "Practise STAR stories")
+        t.add_prep(j["id"], "Prepare questions")
+        self.assertEqual(row(), (0, 3))  # none done
+        t.set_prep_done(j["id"], g["prep"][0]["id"], True)
+        self.assertEqual(row(), (1, 3))  # partial
+        for item in t.get_job(j["id"])["prep"]: t.set_prep_done(j["id"], item["id"], True)
+        self.assertEqual(row(), (3, 3))  # all done
+
     def test_upcoming_interview_pauses_the_nudge(self):
         t, c = make()
         j = t.add_job({"company": "A", "title": "x", "stage": 1})
