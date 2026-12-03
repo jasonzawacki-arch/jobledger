@@ -519,6 +519,43 @@ class Phone(unittest.TestCase):
         manifest = pg.evaluate("fetch('manifest.webmanifest').then(r => r.json())")
         self.assertEqual((manifest["start_url"], manifest["scope"], manifest["display"]), ("./", "./", "standalone"))
         self.assertTrue(all(not i["src"].startswith("/") for i in manifest["icons"]))  # works under any folder
+        # Issue #239: the manifest carries a stable id and language, and an Add job shortcut that
+        # opens ./?add=1 with the existing 192px icon.
+        self.assertEqual(manifest["id"], "./")
+        self.assertEqual(manifest["lang"], "en")
+        self.assertEqual(len(manifest["shortcuts"]), 1)
+        shortcut = manifest["shortcuts"][0]
+        self.assertEqual(shortcut["name"], "Add job")
+        self.assertEqual(shortcut["url"], "./?add=1")
+        self.assertEqual(shortcut["icons"][0]["src"], "icon-192.png")
+
+    def test_add_job_shortcut_opens_the_form_once(self):
+        # Issue #239: the manifest's Add job shortcut lands on ./?add=1. The form opens on load and
+        # the parameter is taken out of the address bar with history.replaceState, so a reload of
+        # the cleaned URL does not reopen it. The phone service worker still serves the app for
+        # that URL, offline included.
+        pg = self.ctx.new_page()
+        pg.on("pageerror", lambda e: self.errors.append(str(e)))
+        pg.goto(self.site.base + "?add=1")
+        pg.wait_for_selector("form[data-form=add]")
+        pg.wait_for_selector(".board")  # the app boots behind the open form
+        self.assertEqual(pg.evaluate("location.search"), "")  # the parameter is gone
+        self.assertEqual(pg.input_value("input[name=company]"), "")
+        # a reload of the cleaned address does not open the form again
+        pg.reload()
+        pg.wait_for_selector(".board")
+        self.assertEqual(pg.locator("form[data-form=add]").count(), 0)
+        # the service worker serves the app for the shortcut URL, even offline
+        pg.evaluate("navigator.serviceWorker.ready")
+        pg.wait_for_function("navigator.serviceWorker.controller !== null || (location.reload(), false)", timeout=10000)
+        pg.wait_for_timeout(300)
+        self.ctx.set_offline(True)
+        pg.goto(self.site.base + "?add=1")
+        pg.wait_for_selector(".board")
+        pg.wait_for_selector("form[data-form=add]")
+        self.ctx.set_offline(False)
+        self.assertEqual(self.api_calls, [])
+        self.assertEqual(self.errors, [])
 
     def test_paste_posting_button_fills_description(self):
         # clipboard needs explicit grants even in a trusted test context

@@ -893,6 +893,18 @@ window.addEventListener('jobledger:sync', () => { if (S.view === 'data') render(
 window.addEventListener('jobledger:data', () => { void reload(); });
 window.addEventListener('jobledger:save-failed', () => toast('This browser would not save your change. Check that it has storage space, then download a backup.'));
 
+/* Issue #239: the Add job shortcut in the web app manifest opens ./?add=1. Open the add-job form
+   once on load, then take the parameter out of the address bar with history.replaceState, so a
+   later reload or a bookmark of the address does not reopen it. Other query params are kept. */
+function takeAddShortcut(): boolean {
+  let url: URL;
+  try { url = new URL(location.href); } catch { return false; }
+  if (url.searchParams.get('add') !== '1') return false;
+  url.searchParams.delete('add');
+  history.replaceState(history.state, '', url.pathname + url.search + url.hash);
+  return true;
+}
+
 /* ---------- start */
 // The Play build registers no service worker (Req. 1); Capacitor serves the bundle itself.
 if (MODE !== 'demo' && MODE !== 'play' && 'serviceWorker' in navigator && (location.protocol === 'https:' || ['localhost', '127.0.0.1'].includes(location.hostname))) {
@@ -900,6 +912,7 @@ if (MODE !== 'demo' && MODE !== 'play' && 'serviceWorker' in navigator && (locat
 }
 (async () => {
   try { applyTheme(localStorage.getItem('jobledger.theme') || 'system'); } catch { /* ignore */ }
+  if (takeAddShortcut()) S.form = 'add';
   render();
   void checkUpdateAtBoot(); // Issue #26: at most daily, fail-silent; never blocks first paint
   await guard(refresh);
