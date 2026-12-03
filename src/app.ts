@@ -1,4 +1,5 @@
 import { api, ApiError, getAiKey, getToken, setAiKey, setToken } from './api';
+import { dataKept } from './engine/store';
 import { FREE_JOB_CAP, isPro, restoreGateMessage } from './pro';
 import { CLOSED_LABEL, Job, Match, Pulse, Rewrite, SOURCES, STAGES } from './types';
 import { checkForUpdate, snoozeVersion, ReleaseInfo } from './update';
@@ -574,6 +575,7 @@ function dataView(): string {
         : MODE === 'play' ? 'Everything is saved in the app on this device. Nothing is sent anywhere. Download a backup now and then: it is your copy if the phone is lost or the app data is cleared.'
         : 'This is a preview with sample data. Changes stay on this page until you reload, and nothing is saved.'}</p>
       ${backupWhen}${backupNudge}
+      ${MODE === 'phone' || MODE === 'play' ? `<p class="hint keep-hint">${dataKept() ? 'Your data is protected from automatic clean-up.' : 'Your browser may clear this data if the phone runs low on space. Export a backup now and then.'}</p>` : ''}
       <div class="btns"><button class="btn" data-export-csv>Export CSV</button><button class="btn" data-backup>Download backup (JSON)</button></div>
       <h3>Follow-up reminders</h3>
       <p class="hint" style="margin:0">One calendar file with a 9:00 AM event and alert for every open job's follow-up (your date, or the day its idle nudge fires). Import it into Google Calendar on the web, Outlook or Apple Calendar so reminders reach you while JobLedger is closed. Importing again updates events in calendars that support it.</p>
@@ -1041,6 +1043,7 @@ document.addEventListener('drop', async (ev) => {
 // Sync: the panel follows its state; data that arrived from another device is shown at once.
 window.addEventListener('jobledger:sync', () => { if (S.view === 'data') render(); });
 window.addEventListener('jobledger:data', () => { void reload(); });
+window.addEventListener('jobledger:persist', () => { if (S.view === 'data') render(); });
 window.addEventListener('jobledger:save-failed', () => toast('This browser would not save your change. Check that it has storage space, then download a backup.'));
 
 /* Issue #239: the Add job shortcut in the web app manifest opens ./?add=1. Open the add-job form
