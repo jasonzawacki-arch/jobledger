@@ -147,7 +147,10 @@ class Phone(unittest.TestCase):
         pg.fill("input[name=company]", company); pg.fill("input[name=title]", title)
         pg.select_option("select[name=stage]", label=stage)
         pg.click("form[data-form=add] button[type=submit]")
-        pg.wait_for_selector(".hero h2")
+        # Wait for the actual job-view controls this test reads. The app loads the new job,
+        # its matcher result and the refreshed board state asynchronously after submit; a
+        # heading alone is a weak synchronization point for this transition.
+        pg.wait_for_selector('form[data-note-form] textarea[name="text"]', state="visible")
         pg.click("[data-go=board]")
 
     def saved_record(self, pg):
@@ -866,7 +869,7 @@ class Phone(unittest.TestCase):
         self.assertEqual(pg.get_attribute(note, "enterkeyhint"), "enter")
         check(pg, "job view")  # note box, follow-up date, interview date-time and length select
         pg.click("[data-view=data]")
-        pg.wait_for_selector("form[data-resume-form]")
+        pg.wait_for_selector('form[data-resume-form] textarea[name="text"]', state="visible")
         resume = "form[data-resume-form] textarea[name=text]"
         self.assertEqual(pg.get_attribute(resume, "autocapitalize"), "none")
         self.assertEqual(pg.get_attribute(resume, "spellcheck"), "false")
