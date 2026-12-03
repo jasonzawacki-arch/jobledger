@@ -103,8 +103,7 @@ Every design or UX decision goes here, dated, with who decided it and where it i
 
 ### Open decisions (needs Jason)
 
-- **Pro gate:** free application cap and whether job-fit matching is Pro or free (`BRIEF.md` open question 2; pricing).
-- **Pro price point** inside $9.99 to $14.99 one-time (`BRIEF.md` open question 3; pricing).
+- **Pro gate:** whether job-fit matching is Pro or free (the free cap is set at 15 to 25 applications, 2026-12-02) (`BRIEF.md` open question 2; pricing).
 
 | Date | Decision | Decided by | Source | Supersedes |
 |---|---|---|---|---|
@@ -118,3 +117,4 @@ Every design or UX decision goes here, dated, with who decided it and where it i
 | 2026-12-02 | Drive sync is not in v1: file-only backup and restore (no Google sign-in, no OAuth verification) | Jason (rec. accepted) | ops-seat chat 2026-12-02 | BRIEF.md open question 1 |
 | 2026-12-02 | Listing name is plain 'JobLedger', subject to a Play Store collision check the seat runs | Jason (rec. accepted) | ops-seat chat 2026-12-02 | BRIEF.md open question 4 |
 | 2026-12-02 | The public name is Roleboard (working name pending Jason's free USPTO check of 'role board' in classes 9, 35 and 42 and a direct Play and App Store search); the repo, package ID and display-name rename wait for that result. FOOTHOLD, CAIRN, FIELDBOOK, RUNGS and HUNTLOG were rejected on collisions | Jason | ops-seat chat 2026-12-02; handover/audits/name-screening-5-2026-12-02.md | the 'JobLedger' name ruling logged earlier today |
+| 2026-12-02 | Price: $9.99 launch, $12.99 list, one-time, no subscription. Free tier tracks a real search (15 to 25 applications) | Jason (rec. accepted) | ops-seat chat 2026-12-02; handover/audits/pricing-audit-portfolio-2026-12-02.md | the open price-point item ($9.99 to $14.99) |
