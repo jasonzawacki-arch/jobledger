@@ -4,6 +4,7 @@ from __future__ import annotations
 import csv
 import datetime as dt
 import io
+import math
 import re
 import time
 import zoneinfo
@@ -19,6 +20,9 @@ DAY = 86400
 RESUME_LIMIT = 40000
 IMPORT_MAX_ROWS = 2000
 IMPORT_MAX_BYTES = 2_000_000
+# The furthest a time in a backup may reach: 2100-01-01T00:00:00Z in seconds. The twin of TIME_MAX
+# in src/engine/local.ts; change the two together (Issue #214).
+TIME_MAX = 4102444800
 DEFAULT_PREP = [
     "Re-read the posting and note three requirements to speak to",
     "Prepare a two-minute summary of your background",
@@ -70,6 +74,17 @@ def _date(value: str, field: str) -> dt.date:
         return dt.date.fromisoformat(value)
     except (TypeError, ValueError):
         raise ValidationError(f"{field} must be a date like 2026-10-24") from None
+
+
+def _time_error(field: str, value) -> Optional[str]:
+    """Why a time value from a backup cannot be stored, or None when it can: a finite whole or
+    fractional number of seconds from 0 to TIME_MAX. NaN, Infinity, a negative or a year-3000 value
+    is refused rather than stored, because it later feeds days_in_stage/idle_days in _view and renders
+    as 'Invalid Date' or negative days. The twin of timeError in src/engine/local.ts (Issue #214)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) \
+            or not 0 <= value <= TIME_MAX:
+        return f"{field} in the backup must be a whole or fractional number of seconds from 0 to {TIME_MAX}"
+    return None
 
 
 def _column_message(field: str, error: Exception) -> str:
@@ -740,13 +755,20 @@ class Tracker:
             if j["closed_reason"] is not None and j["closed_reason"] not in CLOSED_REASONS:
                 raise ValidationError("A job in the backup has an invalid status")
             self._follow(j["follow_up_on"])
+            # Issue #214: a hand-edited backup's timestamps used to pass on any number (Infinity, a
+            # negative, a year-3000 value, even NaN), then fed _view's days_in_stage/idle_days and
+            # rendered as 'Invalid Date' or negative days. Each is checked here, named in the message.
             for f in ("stage_changed_at", "created_at", "updated_at"):
-                if not isinstance(j[f], (int, float)):
-                    raise ValidationError("A job in the backup has an invalid date")
+                why = _time_error(f, j[f])
+                if why:
+                    raise ValidationError(why)
         for e in events:
             if not isinstance(e, dict) or e.get("job_id") not in ids or e.get("kind") not in ("created", "stage", "note", "closed", "reopened", "follow_up", "interview") \
-                    or not isinstance(e.get("text"), str) or not isinstance(e.get("at"), (int, float)):
+                    or not isinstance(e.get("text"), str):
                 raise ValidationError("An event in the backup is invalid")
+            why = _time_error("at", e.get("at"))
+            if why:
+                raise ValidationError(why)
         for ct in contacts:
             if not isinstance(ct, dict) or ct.get("job_id") not in ids:
                 raise ValidationError("A contact in the backup is invalid")

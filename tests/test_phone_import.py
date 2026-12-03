@@ -1,4 +1,5 @@
-"""Phone-app tests for skipping CSV rows that are already in the list (Issue #170).
+"""Phone-app tests for skipping CSV rows that are already in the list (Issue #170) and refusing a
+backup whose times are out of range (Issue #214).
 
 The phone engine refuses to add a row whose company, title and url match a job already there, so
 importing the same file twice adds nothing and the toast says how many rows it skipped. The
@@ -125,6 +126,52 @@ class ImportSkip(unittest.TestCase):
         pg.wait_for_selector("[data-import-error]")
         self.assertIn("you only have room for 0 more", pg.inner_text("[data-import-error]"))
         self.assertEqual(len(self.jobs(pg)), 20)
+        self.assertEqual((self.errors, self.api_calls), ([], []))
+
+    def test_restore_refuses_out_of_range_times_and_keeps_data(self):
+        # Issue #214: the phone engine's restore used to accept any number for a job's timestamps or
+        # an event's `at`, so a hand-edited backup carrying null, a negative or a year-3000 value fed
+        # view() and rendered as 'Invalid Date' or negative days. The two twins (here and
+        # jobledger/service.py) now refuse a time outside [0, 4102444800] (2100-01-01), name the
+        # field, and keep the phone's own data untouched. The boundary number itself is accepted.
+        pg = self.open()
+        res = pg.evaluate("""async () => {
+            const call = async (method, path, body) => {
+                const r = await fetch(path, {method, body: body === undefined ? undefined : JSON.stringify(body)});
+                const text = await r.text();
+                return {status: r.status, body: text ? JSON.parse(text) : null};
+            };
+            await call('POST', '/api/jobs', {company: 'Keep', title: 'Me', stage: 1});
+            const good = JSON.parse(await (await fetch('/api/backup')).text());
+            const withJob = (patch) => ({...good, jobs: [{...good.jobs[0], ...patch}]});
+            const withEvent = (patch) => ({...good, events: [{...good.events[0], ...patch}]});
+            const before = (await call('GET', '/api/jobs?closed=1')).body;
+            const atYear3000 = 32503680000;  // 3000-01-01T00:00:00Z
+            const cases = [
+                ['stage_changed_at', withJob({stage_changed_at: null})],
+                ['created_at', withJob({created_at: -1})],
+                ['updated_at', withJob({updated_at: atYear3000})],
+                ['at', withEvent({at: -0.5})],
+                ['at', withEvent({at: atYear3000})],
+            ];
+            const refused = [];
+            for (const [field, bad] of cases) {
+                const r = await call('POST', '/api/restore', bad);
+                const after = (await call('GET', '/api/jobs?closed=1')).body;
+                refused.push({field, status: r.status, error: r.body && r.body.error, unchanged: JSON.stringify(after) === JSON.stringify(before)});
+            }
+            const boundary = {...good, jobs: [{...good.jobs[0], stage_changed_at: 0, created_at: 4102444800, updated_at: 4102444800}],
+                              events: [{...good.events[0], at: 4102444800}]};
+            const ok = await call('POST', '/api/restore', boundary);
+            const after = (await call('GET', '/api/jobs?closed=1')).body;
+            return {refused, okStatus: ok.status, okCreatedAt: after && after[0] && after[0].created_at};
+        }""")
+        for r in res["refused"]:
+            self.assertEqual(r["status"], 400, r)
+            self.assertEqual(r["error"], f"{r['field']} in the backup must be a whole or fractional number of seconds from 0 to 4102444800", r)
+            self.assertTrue(r["unchanged"], r)
+        self.assertEqual(res["okStatus"], 200)
+        self.assertEqual(res["okCreatedAt"], 4102444800)
         self.assertEqual((self.errors, self.api_calls), ([], []))
 
 

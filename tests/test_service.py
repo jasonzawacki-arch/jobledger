@@ -144,6 +144,36 @@ class Rules(unittest.TestCase):
             with self.assertRaises(ValidationError): t.restore(bad)
         self.assertEqual(t.list_jobs()[0]["company"], "keep")
 
+    def test_restore_refuses_out_of_range_times_and_keeps_data(self):
+        # Issue #214: an event `at` or a job timestamp used to pass on any number — the boundary
+        # number, or a year-3000 value, or NaN — and then fed _view's days_in_stage/idle_days and
+        # rendered as 'Invalid Date' or negative days. The two twins (here and src/engine/local.ts)
+        # now refuse a time outside [0, 4102444800] (2100-01-01), name the field, and keep the current
+        # data untouched. 4102444800 itself is the accepted boundary.
+        t, _ = make()
+        t.add_job({"company": "keep", "title": "me"})
+        good = json.loads(json.dumps(t.backup()))
+        before = t.backup()["jobs"]
+        at_year_3000 = int(dt.datetime(3000, 1, 1, tzinfo=dt.timezone.utc).timestamp())
+        cases = [
+            ("stage_changed_at", {**good, "jobs": [{**good["jobs"][0], "stage_changed_at": None}]}),
+            ("created_at", {**good, "jobs": [{**good["jobs"][0], "created_at": -1.0}]}),
+            ("updated_at", {**good, "jobs": [{**good["jobs"][0], "updated_at": at_year_3000}]}),
+            ("at", {**good, "events": [{**good["events"][0], "at": float("nan")}]}),
+            ("at", {**good, "events": [{**good["events"][0], "at": at_year_3000}]}),
+        ]
+        for field, bad in cases:
+            with self.assertRaises(ValidationError, msg=(field, bad.get("jobs") or bad.get("events"))) as cm:
+                t.restore(bad)
+            self.assertEqual(str(cm.exception), f"{field} in the backup must be a whole or fractional number of seconds from 0 to 4102444800")
+        self.assertEqual(t.backup()["jobs"], before)  # nothing was replaced
+        # the boundary is accepted, and so is the low one: 0 seconds and 4102444800 seconds
+        ok = {**good, "jobs": [{**good["jobs"][0], "stage_changed_at": 0, "created_at": 4102444800, "updated_at": 4102444800}],
+              "events": [{**good["events"][0], "at": 4102444800}]}
+        t.restore(ok)
+        got = t.backup()["jobs"][0]
+        self.assertEqual((got["stage_changed_at"], got["created_at"], got["updated_at"]), (0, 4102444800, 4102444800))
+
     def test_migrate_refuses_newer_schema(self):
         with Database() as d:
             d.conn.execute("PRAGMA user_version = 99")

@@ -53,6 +53,18 @@ const STAGE_MOVE = /^Moved from (\w+) to (\w+)\.$/;
 /** What a refused stage value says. The Python service (Tracker._check_stage) answers with these same words. */
 export const STAGE_ERROR = 'stage must be a number from 0 to 4';
 
+/** The furthest a time in a backup may reach: 2100-01-01T00:00:00Z in seconds. The twin of TIME_MAX
+ *  in jobledger/service.py; change the two together. */
+const TIME_MAX = 4102444800;
+/** Why a time value from a backup cannot be stored, or null when it can: a finite number of seconds
+ *  from 0 to TIME_MAX. NaN, Infinity, a negative or a year-3000 value is refused rather than stored,
+ *  because it later feeds days_in_stage/idle_days in view() and renders as 'Invalid Date' or negative
+ *  days. The twin of _time_error in jobledger/service.py (Issue #214). */
+function timeError(field: string, v: unknown): string | null {
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= TIME_MAX
+    ? null : `${field} in the backup must be a whole or fractional number of seconds from 0 to ${TIME_MAX}`;
+}
+
 /** Why a stage value is not one of the five stages, or null when it is. The one rule for a stage value,
  *  so every route rejects the same things with the same message — the twin of Tracker._check_stage:
  *  a string, a float, a boolean or a number past either end is refused, on /api/jobs/:id/move and on a PATCH alike. */
@@ -664,7 +676,10 @@ export class Engine {
       if (![0, 1, 2, 3, 4].includes(j.stage as number) || ![0, 1, 2, 3, 4].includes(j.max_stage as number) || (j.max_stage as number) < (j.stage as number)) throw new Bad('A job in the backup has an invalid stage');
       if (j.closed_reason !== null && !CLOSED.includes(j.closed_reason as string)) throw new Bad('A job in the backup has an invalid status');
       this.follow(j.follow_up_on);
-      for (const f of ['stage_changed_at', 'created_at', 'updated_at']) if (typeof j[f] !== 'number') throw new Bad('A job in the backup has an invalid date');
+      for (const f of ['stage_changed_at', 'created_at', 'updated_at']) {
+        const why = timeError(f, j[f]);
+        if (why !== null) throw new Bad(why);
+      }
       const row = {} as Record<string, unknown>;
       for (const c of [...cols, 'source']) row[c] = j[c];
       for (const f of EDITABLE) row[f] = this.clean(f, j[f]);
@@ -680,8 +695,10 @@ export class Engine {
     const childId = (i: number): number => (syncOn ? freshBase + i : i + 1);
     const kinds = ['created', 'stage', 'note', 'closed', 'reopened', 'follow_up', 'interview'];
     const outEvents: EventRow[] = (events as unknown as Record<string, unknown>[]).map((e, i) => {
-      if (!e || typeof e !== 'object' || !ids.has(e.job_id as number) || !kinds.includes(e.kind as string) || typeof e.text !== 'string' || typeof e.at !== 'number') throw new Bad('An event in the backup is invalid');
-      return { id: childId(i), job_id: e.job_id as number, at: e.at, kind: e.kind as string, text: (e.text as string).slice(0, 2000) };
+      if (!e || typeof e !== 'object' || !ids.has(e.job_id as number) || !kinds.includes(e.kind as string) || typeof e.text !== 'string') throw new Bad('An event in the backup is invalid');
+      const why = timeError('at', e.at);
+      if (why !== null) throw new Bad(why);
+      return { id: childId(i), job_id: e.job_id as number, at: e.at as number, kind: e.kind as string, text: (e.text as string).slice(0, 2000) };
     });
     const outContacts: ContactRow[] = (contacts as unknown as Record<string, unknown>[]).map((c, i) => {
       if (!c || typeof c !== 'object' || !ids.has(c.job_id as number)) throw new Bad('A contact in the backup is invalid');
