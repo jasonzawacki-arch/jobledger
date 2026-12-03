@@ -726,7 +726,7 @@ document.addEventListener('click', async (ev) => {
       S.view = 'board'; S.form = null;
       focusNext = () => {
         window.scrollTo(0, restore.scrollY);
-        document.querySelector<HTMLElement>(`.cardbody[data-open="${restore.jobId}"]`)?.focus();
+        document.querySelector<HTMLElement>(`.cardbody[data-open="${restore.jobId}"]`)?.focus({ preventScroll: true });
       };
     } else { focusView(); S.view = d.go as View; S.form = null; }
   }
