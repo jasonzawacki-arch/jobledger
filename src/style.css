@@ -103,6 +103,7 @@ h1, h2, h3 { font-family: var(--display); margin: 0; letter-spacing: -0.015em; t
 .pill.bad { background: var(--bad-soft); color: var(--bad); }
 .empty { color: var(--mute); font-size: 13px; padding: 14px 8px; text-align: center; border: 1px dashed var(--line); border-radius: 10px; }
 .hint { color: var(--mute); font-size: 13px; margin: 0 0 10px; }
+.hint-note { color: var(--mute); display: block; font-size: 13px; }
 
 /* job */
 .back { border: 0; background: transparent; color: var(--accent); font-weight: 600; padding: 4px 0 10px; }
