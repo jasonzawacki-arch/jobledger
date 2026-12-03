@@ -34,13 +34,14 @@ const MODE: 'server' | 'phone' | 'demo' | 'play' = BUILD === 'phone' && REMOTE ?
 type View = 'board' | 'job' | 'pulse' | 'data';
 interface State {
   view: View; jobs: Job[]; sel: number | null; detail: Job | null; pulse: Pulse | null; match: Match | null; resume: string;
+  resumeDraft: boolean;
   showClosed: boolean; form: 'add' | 'edit' | null; confirmDelete: boolean; pendingRestore: any | null; confirmErase: boolean;
   needToken: boolean; error: string; importError: string; loaded: boolean; moveMenu: number | null; boardStage: number | null;
   rewrites: Record<string, Rewrite | 'busy'>; draft: boolean;
   query: string; hits: Set<number> | null; whereError: boolean;
 }
 const S: State = {
-  view: 'board', jobs: [], sel: null, detail: null, pulse: null, match: null, resume: '', showClosed: false, form: null,
+  view: 'board', jobs: [], sel: null, detail: null, pulse: null, match: null, resume: '', resumeDraft: false, showClosed: false, form: null,
   confirmDelete: false, pendingRestore: null, confirmErase: false, needToken: false, error: '', importError: '', loaded: false, moveMenu: null, boardStage: null, rewrites: {}, draft: false,
   query: '', hits: null, whereError: false,
 };
@@ -171,7 +172,9 @@ async function guard<T>(fn: () => Promise<T>): Promise<T | undefined> {
 async function refresh(): Promise<void> {
   const q = S.query.trim();
   const [jobs, pulse, resume, hits] = await Promise.all([api.jobs(), api.pulse(), api.resume(), q ? api.search(q) : Promise.resolve(null)]);
-  S.jobs = jobs; S.pulse = pulse; S.resume = resume.text; S.loaded = true;
+  S.jobs = jobs; S.pulse = pulse;
+  if (!S.resumeDraft) S.resume = resume.text;
+  S.loaded = true;
   if (q === S.query.trim()) S.hits = hits ? new Set(hits.ids) : null;
   if (S.sel !== null) {
     if (!jobs.some((j) => j.id === S.sel)) { S.sel = null; S.detail = null; S.match = null; if (S.view === 'job') S.view = 'board'; }
@@ -585,7 +588,7 @@ function dataView(): string {
     <form class="panel" data-resume-form><h3>Your resume</h3>
       <p class="hint" style="margin:0">Paste your resume, one accomplishment per line (bullets are fine). It is stored only in your database and is used for matching on each job.</p>
       <label class="f"><span class="sr">Resume text</span><textarea name="text" rows="9" maxlength="40000">${esc(S.resume)}</textarea></label>
-      <div class="btns"><button class="btn pri" type="submit">Save resume</button></div></form>
+      <div class="btns"><button class="btn pri" type="submit">Save resume</button>${S.resumeDraft ? '<span class="hint" data-resume-unsaved>Not saved yet</span>' : ''}</div></form>
     ${BUILD === 'play' ? '' : `<form class="panel" data-key-form><h3>Wording suggestions (optional)</h3>
       <p class="hint" style="margin:0">Off by default and free. If you add your own Anthropic API key, a button appears under each matched requirement that asks Claude to reword that one resume line. Each suggestion costs a fraction of a cent on your own account. The key is kept in this browser and sent only with those requests.</p>
       <label class="f">API key<input name="key" type="password" autocomplete="off" placeholder="${getAiKey() ? 'A key is saved in this browser' : 'sk-ant-…'}"></label>
@@ -860,8 +863,9 @@ document.addEventListener('submit', async (ev) => {
     setAiKey(k); S.error = ''; toast('Key saved in this browser.'); render(); return;
   }
   if (f.matches('[data-resume-form]')) {
-    const r = await guard(() => api.saveResume(String(new FormData(f).get('text') || '')));
-    if (r) { S.resume = r.text; toast('Resume saved.'); }
+    const text = String(new FormData(f).get('text') || '');
+    const r = await guard(() => api.saveResume(text));
+    if (r) { S.resume = r.text; S.resumeDraft = false; toast('Resume saved.'); }
     await reload();
     return;
   }
@@ -972,6 +976,13 @@ async function runSearch(): Promise<void> {
 }
 document.addEventListener('input', (ev) => {
   const t = ev.target as HTMLInputElement;
+  if (t.matches('[data-resume-form] textarea')) {
+    S.resume = t.value;
+    S.resumeDraft = true;
+    const note = document.querySelector<HTMLElement>('[data-resume-unsaved]');
+    if (!note) render();
+    return;
+  }
   if (!t.matches('[data-search]')) return;
   S.query = t.value;
   clearTimeout(searchTimer);
