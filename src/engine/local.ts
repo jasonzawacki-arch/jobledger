@@ -176,6 +176,13 @@ function columnError(field: string, message: string): string {
   const rest = message.startsWith(field + ' ') ? message.slice(field.length + 1) : message;
   return `${label} ${rest}`;
 }
+/** One CSV row, checked and ready to add: the values exactly as addJob takes them. */
+type ImportRow = { vals: Record<Editable, string>; follow: string | null; stage: number; status: string };
+/** What makes two jobs the same one for an import (Issue #170): company, title and url, trimmed and
+ *  case-insensitive. JSON keeps the three apart whatever characters a company or a title holds. */
+function jobKey(v: { company: string; title: string; url: string }): string {
+  return JSON.stringify([v.company, v.title, v.url].map((s) => s.trim().toLowerCase()));
+}
 
 export class Engine {
   d: Data;
@@ -546,7 +553,7 @@ export class Engine {
     }
     return rows.map((r) => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
   }
-  importCsv(text: unknown): { imported: number } {
+  importCsv(text: unknown): { imported: number; skipped: number } {
     if (typeof text !== 'string' || !text.trim()) throw new Bad('The file is empty');
     if (new TextEncoder().encode(text).length > IMPORT_MAX_BYTES) throw new Bad('The file is too large');
     const table = parseCsv(text.replace(/^\ufeff/, ''));
@@ -554,7 +561,7 @@ export class Engine {
     if (!header || !header.some((h) => h)) throw new Bad('The file has no header row');
     const norm = header.map((h) => h.trim().toLowerCase().replace(/ /g, '_'));
     if (!norm.includes('company') || !norm.includes('title')) throw new Bad('The first row must include company and title columns');
-    const rows: { vals: Record<Editable, string>; follow: string | null; stage: number; status: string }[] = [];
+    const rows: ImportRow[] = [];
     let n = 1;
     for (const raw of table) {
       n++;
@@ -586,18 +593,36 @@ export class Engine {
       }
     }
     if (!rows.length) throw new Bad('No jobs found in the file');
+    // Issue #170: importing the same file twice (an easy mistake after a failed-looking import)
+    // used to double every job, and on the Play build the doubled rows used up the free tier.
+    // A row whose company, title and url match a job already in the list — compared trimmed and
+    // case-insensitive — is skipped and counted in the reply instead of being added again. A row
+    // that repeats an earlier row of the same file is skipped too: by then the first one is in.
+    const seen = new Set(this.d.jobs.map((j) => jobKey(j)));
+    const fresh: ImportRow[] = [];
+    let skipped = 0;
+    for (const row of rows) {
+      const key = jobKey(row.vals);
+      if (seen.has(key)) { skipped++; continue; }
+      seen.add(key);
+      fresh.push(row);
+    }
+    // Nothing new: never refused and never touched, even when the list already holds more jobs
+    // than the free tier allows (a restored backup, Issue #172).
+    if (!fresh.length) return { imported: 0, skipped };
     // Issue #24: capacity preflight BEFORE any mutation. Without it, addJob's free-tier gate
     // threw part-way through the loop below on the Play build, leaving the rows added so far
     // in memory — a later successful save then persisted a partial import the user was told
-    // had failed. The import is atomic: it fits whole, or nothing is imported.
+    // had failed. The import is atomic: it fits whole, or nothing is imported. Issue #170: it
+    // counts only the rows that will be added, so re-importing a file is never refused for it.
     const mode = typeof window !== 'undefined' ? ((window as unknown as { __JL_MODE__?: string }).__JL_MODE__ || '') : '';
-    const deniedImport = importGateMessage(mode, isPro(), this.d.jobs.length, rows.length);
+    const deniedImport = importGateMessage(mode, isPro(), this.d.jobs.length, fresh.length);
     if (deniedImport) throw new Bad(deniedImport);
     // Belt and braces: snapshot the dataset and roll back on ANY failure in the mutation
     // loop, so no error path can ever leave a partial import behind.
     const before = JSON.parse(JSON.stringify(this.d)) as Data;
     try {
-      for (const { vals, follow, stage, status } of rows) {
+      for (const { vals, follow, stage, status } of fresh) {
         const j = this.addJob({ ...vals, stage: Math.min(stage, 1), follow_up_on: follow });
         if (stage > 1) this.move(j.id, stage);
         if (status !== 'active') this.close(j.id, status);
@@ -606,7 +631,7 @@ export class Engine {
       this.d = before;
       throw e;
     }
-    return { imported: rows.length };
+    return { imported: fresh.length, skipped };
   }
   backup(): Data {
     return JSON.parse(JSON.stringify({ ...this.d, app: 'jobledger', version: 1, exported_at: this.now(),

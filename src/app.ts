@@ -779,8 +779,13 @@ document.addEventListener('change', async (ev) => {
     // Issue #139: a rejected import says which row and which column to fix, and that line stays
     // on screen next to the file picker — the toast alone is gone before a reader with a 40-row
     // sheet has found the cell it names.
-    if (r) { toast(`Imported ${plural(r.imported, 'job')}.`); await reload(); }
-    else { S.importError = S.error; S.error = ''; render(); }
+    if (r) {
+      // Issue #170: a row already in the list is skipped, and the toast says how many were, so a
+      // second import of the same file reads as "nothing new" instead of a fresh import.
+      const skipped = r.skipped ? `, skipped ${r.skipped} already in your list` : '';
+      toast(`Imported ${plural(r.imported, 'job')}${skipped}.`);
+      await reload();
+    } else { S.importError = S.error; S.error = ''; render(); }
   } else if (t.matches('[data-restore-file]') && t.files?.[0]) {
     // Issue #110: hold the File before clearing the input. Browsers do not fire change on a file
     // input whose value has not changed, so re-picking the same backup used to do nothing. Clear
