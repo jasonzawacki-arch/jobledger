@@ -406,6 +406,12 @@ const shortDay = (iso: string): string => { const [y, m, d] = iso.split('-').map
 function pulseView(): string {
   const p = S.pulse;
   if (!p) return '';
+  // Issue #215: a brand-new user gets one sentence and the way to add the first job, not
+  // analytics full of dashes and zeros. DESIGN.md section 2: an empty state names the next action.
+  if (S.jobs.length === 0) {
+    return `<div class="empty firstrun pulse-empty" data-pulse-empty><p>Pulse starts counting once a job is on your board.</p>`
+      + `<button class="btn pri" data-pulse-add style="min-height:44px;padding-inline:20px">Add your first job</button></div>`;
+  }
   const max = Math.max(...p.reached, 1);
   const closedTotal = p.closed.rejected + p.closed.withdrawn + p.closed.ghosted;
   const due = p.follow_ups_due.map((d) => `<div class="fu"><span><b>${esc(d.company)}</b><br><small class="mute">${esc(d.title)} · ${esc(d.stage_name)} · ${d.follow_up_on ? 'follow-up ' + esc(isoDay(d.follow_up_on)) : plural(d.idle_days, 'day') + ' quiet'}</small></span><button class="btn" data-open="${d.id}">Open</button></div>`).join('');
@@ -413,10 +419,18 @@ function pulseView(): string {
   const wmax = Math.max(...p.weekly_applied.map((w) => w.applied), 1);
   const weeks = p.weekly_applied.map((w, i) => `<div class="wk" title="Week of ${esc(isoDay(w.week_of))}: ${plural(w.applied, 'application')}"><b>${w.applied || ''}</b><span style="height:calc((100% - 40px) * ${(w.applied / wmax).toFixed(3)})"></span><small>${i === p.weekly_applied.length - 1 ? 'Now' : esc(shortDay(w.week_of))}</small></div>`).join('');
   const src = p.by_source.map((r) => `<tr><td>${esc(r.source)}</td><td class="num">${r.applied}</td><td class="num">${r.heard_back}</td><td class="num">${Math.round((r.heard_back / r.applied) * 100)}%</td></tr>`).join('');
+  // Issue #215: before the first application, the two reply metrics say in words that they
+  // have nothing to report yet, instead of painting 0% or a dash that reads as a broken number.
+  const noApps = p.applied_total === 0;
+  const replyWait = '<p style="color:var(--mute);font-size:13px;margin:4px 0 0">Shows up after your first application</p>';
+  const heardTile = noApps ? replyWait
+    : `<div class="v">${p.response_rate_pct === null ? '–' : p.response_rate_pct + '%'}</div><small>${p.heard_back} of ${plural(p.applied_total, 'application')}</small>`;
+  const medianTile = noApps ? replyWait
+    : `<div class="v">${p.median_days_to_reply ?? '–'}</div><small>median, applied to first answer</small>`;
   return `<div class="tiles">
     <div class="tile"><div class="mono mute">Active</div><div class="v">${p.active}</div><small>${plural(p.in_flight, 'application')} in flight</small></div>
-    <div class="tile"><div class="mono mute">Heard back</div><div class="v">${p.response_rate_pct === null ? '–' : p.response_rate_pct + '%'}</div><small>${p.heard_back} of ${plural(p.applied_total, 'application')}</small></div>
-    <div class="tile"><div class="mono mute">Days to a reply</div><div class="v">${p.median_days_to_reply ?? '–'}</div><small>median, applied to first answer</small></div>
+    <div class="tile"><div class="mono mute">Heard back</div>${heardTile}</div>
+    <div class="tile"><div class="mono mute">Days to a reply</div>${medianTile}</div>
     <div class="tile"><div class="mono mute">Follow-ups due</div><div class="v">${p.follow_ups_due.length}</div><small>waiting ${p.stale_days}+ days or past your date</small></div></div>
   <div class="two">
     <section class="panel"><h3>Coming up</h3>${soon || '<div class="empty">No interviews in the next two weeks.</div>'}</section>
@@ -565,7 +579,7 @@ function formData(f: HTMLFormElement): Record<string, unknown> {
 }
 
 document.addEventListener('click', async (ev) => {
-  const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-view],[data-open],[data-go],[data-add],[data-cancel-form],[data-toggle-closed],[data-stage],[data-advance],[data-close],[data-reopen],[data-edit],[data-delete],[data-delete-yes],[data-delete-no],[data-fu-clear],[data-export-csv],[data-backup],[data-restore-yes],[data-restore-no],[data-signout],[data-contacted],[data-del-contact],[data-del-prep],[data-prep-defaults],[data-draft],[data-draft-close],[data-copy-draft],[data-suggest],[data-copy-suggestion],[data-key-remove],[data-search-clear],[data-ics],[data-ics-all],[data-fill-link],[data-paste-posting],[data-del-interview],[data-use-phone],[data-gs-on],[data-gs-now],[data-gs-off],[data-gs-ch],[data-move],[data-move-to],[data-jump],[data-update-dismiss],[data-card-fu],[data-card-contacted]');
+  const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-view],[data-open],[data-go],[data-add],[data-pulse-add],[data-cancel-form],[data-toggle-closed],[data-stage],[data-advance],[data-close],[data-reopen],[data-edit],[data-delete],[data-delete-yes],[data-delete-no],[data-fu-clear],[data-export-csv],[data-backup],[data-restore-yes],[data-restore-no],[data-signout],[data-contacted],[data-del-contact],[data-del-prep],[data-prep-defaults],[data-draft],[data-draft-close],[data-copy-draft],[data-suggest],[data-copy-suggestion],[data-key-remove],[data-search-clear],[data-ics],[data-ics-all],[data-fill-link],[data-paste-posting],[data-del-interview],[data-use-phone],[data-gs-on],[data-gs-now],[data-gs-off],[data-gs-ch],[data-move],[data-move-to],[data-jump],[data-update-dismiss],[data-card-fu],[data-card-contacted]');
   if (!t) return;
   const d = t.dataset;
   if (d.updateDismiss !== undefined) { // Issue #26: snooze this version; a newer one re-prompts
@@ -614,6 +628,9 @@ document.addEventListener('click', async (ev) => {
     S.view = d.view as View; S.form = null; S.error = ''; S.whereError = false;
     if (S.view === 'job' && !S.detail && S.jobs.length) { await open((active()[0] ?? S.jobs[0]).id); return; }
     if (S.view === 'pulse') await guard(refresh);
+  } else if (d.pulseAdd !== undefined) { // Issue #215: the Pulse empty state opens the Add job form on the board
+    focusView();
+    S.view = 'board'; S.form = 'add'; S.error = '';
   } else if (d.open) { markHintSeen(); await open(Number(d.open)); return; }
   else if (d.go) { focusView(); S.view = d.go as View; S.form = null; }
   else if (d.add !== undefined) { if (S.form === 'add') focusSelector('[data-add]'); S.form = S.form === 'add' ? null : 'add'; S.error = ''; }

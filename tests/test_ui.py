@@ -403,6 +403,47 @@ class UI(unittest.TestCase):
         self.assertEqual(badge().count(), 0)
         self.assertEqual(self.errors, [])
 
+    def test_pulse_guides_an_empty_account(self):
+        # Issue #215 (DESIGN.md section 2: an empty state names the next action). Pulse used to
+        # paint a board of dashes and zeros for a new user; now a brand-new account gets one
+        # sentence and the way to add the first job, and before the first application the two
+        # reply metrics read as a sentence instead of 0% or a dash.
+        pg = self.page()
+        # zero jobs: one short sentence, an Add your first job button of at least 44px that opens
+        # the add form on the Board, and the analytics blocks hidden
+        pg.click("[data-view=pulse]")
+        empty = pg.locator("[data-pulse-empty]")
+        self.assertEqual(empty.count(), 1)
+        self.assertEqual(pg.locator(".tiles").count(), 0)
+        self.assertEqual(pg.locator(".two").count(), 0)
+        box = pg.evaluate(SIZE, "[data-pulse-add]")
+        self.assertIsNotNone(box)
+        self.assertGreaterEqual(box[1], 44, "Pulse add button height")
+        pg.click("[data-pulse-add]")
+        pg.wait_for_selector("form[data-form=add]")
+        self.assertEqual(pg.locator(".board").count(), 1)
+        pg.click("[data-cancel-form]")
+        pg.wait_for_selector("form[data-form=add]", state="detached")
+        # jobs but none applied: the response-rate and median blocks say so in words, not 0% or a dash
+        self.add(pg, "Saved Co", "Analyst", stage="Saved")
+        pg.click("[data-view=pulse]")
+        pg.wait_for_selector(".tiles")
+        self.assertEqual(pg.locator("[data-pulse-empty]").count(), 0)
+        text = pg.inner_text(".tiles")
+        self.assertEqual(text.count("Shows up after your first application"), 2)
+        self.assertNotIn("0%", text)
+        # with data: the two metrics return to numbers/figures, the explanation is gone
+        pg.click("[data-view=board]")
+        pg.click(".card >> text=Saved Co")
+        pg.click("[data-advance]")
+        pg.wait_for_selector("[data-stage='1'][aria-pressed='true']")
+        pg.click("[data-view=pulse]")
+        pg.wait_for_selector(".tiles")
+        text = pg.inner_text(".tiles")
+        self.assertNotIn("Shows up after your first application", text)
+        self.assertIn("%", text)
+        self.assertEqual(self.errors, [])
+
     def test_drag_and_drop(self):
         pg = self.page()
         self.add(pg, "Dragco", "Analyst")
