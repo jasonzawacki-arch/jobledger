@@ -403,6 +403,21 @@ class UI(unittest.TestCase):
         self.assertEqual(badge().count(), 0)
         self.assertEqual(self.errors, [])
 
+    def test_board_columns_lead_with_overdue_follow_ups(self):
+        # Issue #238: the board is ordered by stage_changed_at, so a follow-up three weeks overdue
+        # could sit below fresh cards. Each column now leads with the follow-ups due, most overdue
+        # first, then the rest in the board's own order. Adding three jobs in the wrong date order and
+        # one with no follow-up proves the leading order comes from the due dates, not from the order
+        # the cards happened to be added in.
+        pg = self.page()
+        self.add_with_follow_up(pg, "Newest Due Co", "Analyst", "2020-09-01")
+        self.add_with_follow_up(pg, "Oldest Due Co", "Analyst", "2020-01-01")
+        self.add_with_follow_up(pg, "Middle Due Co", "Analyst", "2020-06-01")
+        self.add(pg, "Fresh Co", "Analyst")  # no follow-up: not due, so it comes after them
+        order = pg.eval_on_selector_all("[data-col='1'] .card b", "els => els.map((e) => e.textContent)")
+        self.assertEqual(order, ["Oldest Due Co", "Middle Due Co", "Newest Due Co", "Fresh Co"])
+        self.assertEqual(self.errors, [])
+
     def test_drag_and_drop(self):
         pg = self.page()
         self.add(pg, "Dragco", "Analyst")
