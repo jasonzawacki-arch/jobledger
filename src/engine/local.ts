@@ -135,7 +135,12 @@ function fold(line: string): string {
   out.push(cur);
   return out.join('\r\n ');
 }
-const csvSafe = (v: string): string => (/^[=+\-@]/.test(v) ? "'" + v : v);
+/** A first character a spreadsheet would run as a formula; export prefixes one quote to stop it. */
+const CSV_FORMULA = /^[=+\-@]/;
+const csvSafe = (v: string): string => (CSV_FORMULA.test(v) ? "'" + v : v);
+/** The formula guard undone: only the quote csvSafe added comes off, so a company named 'Tis Hiring
+ *  keeps its apostrophe (Issue #168). The twin of _csv_unsafe in jobledger/service.py. */
+const csvUnsafe = (v: string): string => (v.startsWith("'") && CSV_FORMULA.test(v.slice(1)) ? v.slice(1) : v);
 const csvCell = (v: string | number): string => { const s = String(v); return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
 
 /** RFC 4180 CSV, as Python's csv module reads it. */
@@ -555,7 +560,7 @@ export class Engine {
       n++;
       if (n - 1 > IMPORT_MAX_ROWS) throw new Bad(`Too many rows (limit ${IMPORT_MAX_ROWS})`);
       const r: Record<string, string> = {};
-      norm.forEach((k, i) => { if (header[i]) r[k] = (raw[i] ?? '').trim().replace(/^'/, ''); });
+      norm.forEach((k, i) => { if (header[i]) r[k] = csvUnsafe((raw[i] ?? '').trim()); });
       if (!Object.values(r).some((v) => v)) continue;
       try {
         // Issue #139: a rejected import names the 1-based row and the column to fix, so a reader

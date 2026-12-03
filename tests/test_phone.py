@@ -50,8 +50,8 @@ class ServiceWorkerSource(unittest.TestCase):
     def test_install_list_is_unchanged(self):
         src = SW.read_text()
         self.assertIn("const FILES = ['./', './index.html', './manifest.webmanifest', './icon-192.png', "
-                      "'./icon-512.png', './icon-maskable-512.png'];"
-                      , src)
+                      "'./icon-512.png', './icon-maskable-512.png'];",
+                      src)
 
 
 @unittest.skipUnless(sync_playwright and (APP / "index.html").exists(), "needs playwright and `npm run build`")
@@ -265,6 +265,35 @@ class Phone(unittest.TestCase):
         self.assertEqual((last["title"], last["follow_up_on"]), ("Analyst", None))
         # a patch that is entirely valid still applies, fields and stage together
         self.assertEqual((res["good"]["status"], res["good"]["body"]["company"], res["good"]["body"]["stage"]), (200, "Changed", 2))
+        self.assertEqual((self.errors, self.api_calls), ([], []))
+
+    def test_csv_import_undoes_only_the_formula_guard(self):
+        # Issue #168: export prefixes a quote only when a cell starts with = + - or @ (the formula
+        # guard), but import took a leading quote off every cell. A company named 'Tis Hiring lost
+        # its apostrophe and a title starting with = or - its first character. Importing a file and
+        # then importing its export must give back exactly the text that was typed.
+        pg = self.open()
+        res = pg.evaluate("""async () => {
+            const send = async (body) => {
+                const r = await fetch('/api/import', {method: 'POST', body: JSON.stringify(body)});
+                return {status: r.status, body: await r.json()};
+            };
+            const first = await send({csv: "company,title\\n'Tis Hiring,=Lead Analyst\\nPlain,-Dash Role\\n"});
+            const jobs = await (await fetch('/api/jobs?closed=1')).json();
+            // the export's own file goes back in, the way a reader re-imports their own CSV
+            const csv = await (await fetch('/api/export.csv')).text();
+            const second = await send({csv});
+            const after = await (await fetch('/api/jobs?closed=1')).json();
+            return {first, jobs, csv, second, after};
+        }""")
+        self.assertEqual((res["first"]["status"], res["first"]["body"]), (201, {"imported": 2}))
+        self.assertEqual(sorted((j["company"], j["title"]) for j in res["jobs"]),
+                         [("'Tis Hiring", "=Lead Analyst"), ("Plain", "-Dash Role")])
+        self.assertIn("'Tis Hiring,'=Lead Analyst", res["csv"])  # not a formula: written as typed
+        self.assertIn("Plain,'-Dash Role", res["csv"])  # guarded on the way out
+        self.assertEqual((res["second"]["status"], res["second"]["body"]), (201, {"imported": 2}))
+        self.assertEqual(sorted((j["company"], j["title"]) for j in res["after"]),
+                         sorted([("'Tis Hiring", "=Lead Analyst"), ("Plain", "-Dash Role")] * 2))
         self.assertEqual((self.errors, self.api_calls), ([], []))
 
     def test_matcher_and_search_run_on_the_phone(self):

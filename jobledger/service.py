@@ -623,7 +623,7 @@ class Tracker:
         for n, raw in enumerate(reader, start=2):
             if n - 1 > IMPORT_MAX_ROWS:
                 raise ValidationError(f"Too many rows (limit {IMPORT_MAX_ROWS})")
-            r = {norm[k]: (v or "").strip().removeprefix("'") for k, v in raw.items() if k in norm}
+            r = {norm[k]: _csv_unsafe((v or "").strip()) for k, v in raw.items() if k in norm}
             if not any(r.values()):
                 continue
             try:
@@ -789,6 +789,16 @@ class Tracker:
         return {"jobs": len(jobs), "events": len(events)}
 
 
+CSV_FORMULA = ("=", "+", "-", "@")  # a first character a spreadsheet would run as a formula
+
+
 def _csv_safe(v: str) -> str:
     """Stops spreadsheet programs from running a cell that starts with = + - or @ as a formula."""
-    return "'" + v if v[:1] in ("=", "+", "-", "@") else v
+    return "'" + v if v[:1] in CSV_FORMULA else v
+
+
+def _csv_unsafe(v: str) -> str:
+    """The formula guard undone (Issue #168): only the quote _csv_safe added comes off, so a company
+    whose name itself starts with an apostrophe ('Tis Hiring) keeps it. The twin of csvUnsafe in
+    src/engine/local.ts; change the two together."""
+    return v[1:] if len(v) > 1 and v[0] == "'" and v[1] in CSV_FORMULA else v

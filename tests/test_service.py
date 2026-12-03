@@ -453,6 +453,26 @@ class Extras(unittest.TestCase):
         with self.assertRaises(ValidationError): t2.import_csv("company,title\nGood,Row\n,Bad\n")
         self.assertEqual(len(t2.list_jobs(include_closed=True)), before)  # all or nothing
 
+    def test_import_undoes_only_the_formula_guard(self):
+        # Issue #168: export prefixes a quote only when a cell starts with = + - or @ (the formula
+        # guard), so import must take off only that quote. A company named 'Tis Hiring used to lose
+        # its apostrophe, and a title starting with = or - its first character, on every round trip.
+        from jobledger.service import _csv_safe, _csv_unsafe
+        for original in ("'Tis Hiring", "=Lead", "-Dash", "+Plus", "@At", "Tis Hiring", ""):
+            self.assertEqual(_csv_unsafe(_csv_safe(original)), original, original)
+        self.assertEqual(_csv_unsafe("'"), "'")  # a lone quote is a value of its own
+        self.assertEqual(_csv_unsafe("' Tis"), "' Tis")  # only the guard's own quote comes off
+        t, _ = make()
+        t.add_job({"company": "'Tis Hiring", "title": "=Lead Analyst", "stage": 1})
+        t.add_job({"company": "Plain", "title": "-Dash Role"})
+        text = t.export_csv()
+        self.assertIn("'Tis Hiring,'=Lead Analyst", text)  # not a formula: written as typed
+        self.assertIn("Plain,'-Dash Role", text)
+        t2, _ = make()
+        self.assertEqual(t2.import_csv(text)["imported"], 2)
+        self.assertEqual(sorted((j["company"], j["title"]) for j in t2.list_jobs(include_closed=True)),
+                         [("'Tis Hiring", "=Lead Analyst"), ("Plain", "-Dash Role")])
+
     def test_import_errors_name_the_row_and_column(self):
         # Issue #139: a rejected import says which 1-based row and which column to fix, so a reader
         # with a 40-row export finds the cell instead of guessing. Nothing is imported either way.
