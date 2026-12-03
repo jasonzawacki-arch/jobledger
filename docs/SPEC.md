@@ -171,3 +171,9 @@ Haptics are a portfolio-wide design standard (Jason, 2026-11-24). This section s
 - Tab switching, scrolling, search typing, and passive reads are untouched (H-4); `tests/test_phone.py::test_haptics_fire_only_on_confirms_and_steppers` pins it by stubbing `navigator.vibrate`.
 
 The H-2/H-3 lists are the checklist for the later call-site audit; the surfaces not yet bound (Contacted today, close, add interview, add prep item, restore, Billing, "+1 week follow-up") still owe a call site per that audit.
+
+## Addendum (2026-12-03) — Phone small-text floor (U-3, Req. 12; item #136)
+
+Section 5's U-3 is now a binding, test-enforced rule, not a suggestion. At 560px and below no visible label may compute under **12px** and no hint under **13px**; desktop widths are unchanged.
+
+Enforced in `src/style.css` by the trailing `@media (max-width: 560px)` block. It sits at the very end of the stylesheet on purpose: a media query carries no extra specificity, so the floor rules placed earlier lost the cascade to base rules declared after them — `.wk small` stayed at 10.5px and `.tl .kind` at 11.5px on the phone while the source read "fixed". Written last, each floor wins over its base rule. `tests/test_flat_surfaces.py` resolves the cascade (specificity, then source order) over that block and fails if any label or hint rule drops below the floor, and `tests/test_phone.py` checks the computed sizes and that nothing clips at 390px in the Pulse week strip and the job timeline.
