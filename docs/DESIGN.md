@@ -1,13 +1,13 @@
 # JobLedger design constraints
 
-Status: DRAFT for Jason's review. Codifies the interface that exists (liquid-glass TypeScript SPA, `src/style.css`) and the UX review already in `docs/SPEC.md`; no new style is introduced.
+Status: DRAFT for Jason's review. Codifies the interface that exists (TypeScript SPA, `src/style.css`; the shipped code still draws liquid glass, which Jason ruled out on 2026-12-02, see Decision log; migration is tracked in jobledger issue #304) and the UX review already in `docs/SPEC.md`; no new style is introduced.
 
 **How to read this file.** It is an index and consolidation of design rules that were already written down. Bracketed references name the source. Anything marked *(inferred, confirm with Jason)* is my synthesis from code or neighbouring documents and is not stated in any source I found. The portfolio standard and the app plans are copied into `docs/design/` so every citation resolves inside this repo (section 6).
 
 ## 1. Visual style
 
-- **Liquid glass over a soft gradient.** Body is a vertical gradient from `--bg-2` to `--bg`; panels, tabs, stage strip tiles, columns, cards, chips and inputs sit on translucent glass (`--glass` 0.55 and `--glass-2` 0.72 white in light, 0.06 and 0.10 in dark) with a `--glass-edge`, `--glass-line` hairline and an inset top highlight `--hi`. Backdrop blur is `blur(22px) saturate(170%)`. Decorative orbs live in `src/index.template.html`.
-- **Graceful degradation is mandatory.** `@supports not (backdrop-filter)` and `prefers-reduced-transparency: reduce` both fall back to flat `--panel` surfaces with no blur (`src/style.css` end of the glass block). `prefers-reduced-motion` removes transitions.
+- **Flat token surfaces (Jason, 2026-12-02: portfolio flat rule).** Target look: body on a plain `--bg`; panels, tabs, stage strip tiles, columns, cards, chips and inputs are flat `--panel` surfaces with one hairline outline, no blur, no gradient, no translucency. The shipped CSS (`--glass`, `--glass-2`, `--glass-edge`, `backdrop-filter`) is the look being retired; do not add new glass.
+- **Reduced motion.** `prefers-reduced-motion` removes transitions. The existing `@supports not (backdrop-filter)` and `prefers-reduced-transparency` flat fallbacks are the target look, so they become the default.
 - **Palette.** Light: bg `#e9edf4`, panel `#fff`, ink `#101828`, muted `#5a667a`, accent `#3b4fe0`, good `#167a4a`, warn `#92600a`, bad `#b0352d`. Dark: bg `#0c111b`, panel `#162033`, ink `#eaf0fa`, accent `#8195ff`, good `#5fd39a`, warn `#f0be5c`, bad `#ff8d84`. Follows the system scheme unless `data-theme` is set.
 - **Stage colours** `--st0..--st4` (Saved, Applied, Screen, Interview, Offer): `#7a869c`, `#3b4fe0`, `#0f8aa6`, `#a55bd6`, `#1c9a5d` (dark variants lighter). A stage is always paired with its name or position, not colour alone.
 - **Type.** Display face `Avenir Next` / `Segoe UI Variable Display` / system sans for headings (negative letter-spacing, balanced wrap); body system sans 15px; `--mono` (`JetBrains Mono` or system mono) 11.5px uppercase for eyebrow labels.
@@ -31,7 +31,7 @@ Status: DRAFT for Jason's review. Codifies the interface that exists (liquid-gla
 | # | Criterion | Check |
 |---|---|---|
 | W1 [BRIEF.md/SPEC.md: tracker slower than a spreadsheet loses; Req. 9 at most 2 taps] | **Faster than a spreadsheet.** Add a job quickly from the Board (proposed target: under 15 seconds); a stage change from the board in at most 2 taps on touch. | Timed run on the Fold cover screen. |
-| W2 [README; style.css fallbacks; SPEC U-4] | **The glass is real and survives its fallbacks.** Depth and blur in light and dark; identical legibility with transparency reduced and without backdrop-filter. | Screenshots in four states: light, dark, reduced-transparency, no-backdrop. |
+| W2 [Decision log 2026-12-02; style.css fallbacks; SPEC U-4] | **Flat and legible.** Flat token surfaces with one hairline outline in light and dark; no new glass, blur or translucency; identical legibility with transparency reduced. | Screenshots in light, dark and reduced-transparency. |
 | W3 [`docs/SPEC.md` section 4: the stage strip "is clear at a glance"; `docs/design/portfolio-design-playbook-2026-11-28/portfolio-design-playbook.md` section 3.1: "The top of the screen is understandable in one to two seconds"] | **The pipeline reads in two seconds:** counts per stage and what needs follow-up today are visible without scrolling on the cover screen. | Glance test. |
 | W4 [SPEC U-2] | **Phone board is not a side-scroll exercise:** one column or stacked stage list at 560 px and below, with the strip as navigation (SPEC U-2). | Cover-screen screenshot. |
 | W5 [SPEC section 4 follow-up tracking] | **Follow-up is the signature moment:** due state shows as a pill on the card and is collected in Pulse with an Open action. | Seed a due follow-up; check card and Pulse. |
@@ -86,7 +86,7 @@ The playbook and app plans were previously only in Maren's workspace; they are n
 *(Synthesised from the sources above: inferred, confirm with Jason)* The reviewer grades the PR against these.
 
 1. Do all colours come from the `:root` tokens (light and dark), with no new hex in the stylesheet or TypeScript?
-2. Does new UI use the glass tokens, and does it fall back to flat `--panel` under `prefers-reduced-transparency` and without `backdrop-filter`?
+2. Does new UI use flat `--panel` token surfaces (no glass, blur or translucency, per the 2026-12-02 ruling)?
 3. Are phone targets at least 44 px and the text at least 12 px (labels) and 13 px (hints), at 560 px width?
 4. Can every drag action also be done by tap (at most 2 taps) on touch?
 5. Does every control have a `:focus-visible` outline, a label and a correct ARIA role or state?
@@ -118,3 +118,4 @@ Every design or UX decision goes here, dated, with who decided it and where it i
 | 2026-12-02 | Listing name is plain 'JobLedger', subject to a Play Store collision check the seat runs | Jason (rec. accepted) | ops-seat chat 2026-12-02 | BRIEF.md open question 4 |
 | 2026-12-02 | The public name is Roleboard (working name pending Jason's free USPTO check of 'role board' in classes 9, 35 and 42 and a direct Play and App Store search); the repo, package ID and display-name rename wait for that result. FOOTHOLD, CAIRN, FIELDBOOK, RUNGS and HUNTLOG were rejected on collisions | Jason | ops-seat chat 2026-12-02; handover/audits/name-screening-5-2026-12-02.md | the 'JobLedger' name ruling logged earlier today |
 | 2026-12-02 | Price: $9.99 launch, $12.99 list, one-time, no subscription. Free tier tracks a real search (15 to 25 applications) | Jason (rec. accepted) | ops-seat chat 2026-12-02; handover/audits/pricing-audit-portfolio-2026-12-02.md | the open price-point item ($9.99 to $14.99) |
+| 2026-12-03 | Design intent for every app: beat the named incumbent on UX and UI, borrowing the best patterns from award-winning apps that excel at each thing (borrow the pattern, name the source in the PR, never copy assets or branding) | Jason | ops-seat chat 2026-12-03 | - |
