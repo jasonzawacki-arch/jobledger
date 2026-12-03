@@ -365,6 +365,20 @@ class UI(unittest.TestCase):
         self.assertIsNone(pg.evaluate("window.__pwned"))
         self.assertIn("<img", pg.inner_text(".card"))
 
+    def test_job_view_escapes_source(self):
+        # Issue #103: the job view's "via" chip must escape the stored source like every other field.
+        pg = self.page()
+        pg.click("[data-add]")
+        pg.fill("input[name=company]", "Src Co"); pg.fill("input[name=title]", "Analyst")
+        pg.fill("input[name=source]", "<img src=x onerror=window.__pwned=1>")
+        pg.click("form[data-form=add] button[type=submit]")
+        pg.wait_for_selector(".hero h2")
+        self.assertIsNone(pg.evaluate("window.__pwned"))
+        self.assertEqual(pg.locator(".hero img").count(), 0)
+        self.assertIn("<img", pg.inner_text(".hero .chips"))
+        self.assertEqual(self.errors, [])
+        pg.context.close()
+
     def test_pulse_and_backup_restore(self):
         pg = self.page()
         self.add(pg, "Alpha", "A"); self.add(pg, "Beta", "B")
@@ -483,6 +497,48 @@ class UI(unittest.TestCase):
         # the card's other affordances still work: the Move menu opens on the same card
         self.assertEqual(pg.locator("[data-move]").count(), 1)
         self.assertEqual(self.errors, [])
+
+    def test_job_view_advance_button_and_stage_labels(self):
+        # Issue #71: the job view offers the next stage in one tap, keeps the stage
+        # buttons' aria-pressed, and never clips a stage name at phone width.
+        pg = self.page(w=390, h=800)
+        self.add(pg, "Advance Co", "Analyst")  # Applied = stage 1
+        pg.click(".card >> text=Advance Co")
+        pg.wait_for_selector(".hero")
+        # the primary button names the stage one step ahead
+        self.assertEqual(pg.locator("[data-advance]").count(), 1)
+        self.assertIn("Move to Screen", pg.inner_text("[data-advance]"))
+        # the stage track keeps aria-pressed on its buttons
+        for i in range(5):
+            self.assertEqual(pg.get_attribute(f"[data-stage='{i}']", "aria-pressed"),
+                             "true" if i == 1 else "false")
+        # at 390px no stage name clips: each step's content fits its box
+        steps = pg.locator(".step")
+        self.assertEqual(steps.count(), 5)
+        for i in range(steps.count()):
+            step = steps.nth(i)
+            name = step.inner_text()
+            self.assertLessEqual(step.evaluate("e => e.scrollWidth"), step.evaluate("e => e.clientWidth"), name)
+        # one tap advances a stage and toasts
+        pg.click("[data-advance]")
+        pg.wait_for_selector("[data-stage='2'][aria-pressed='true']")
+        self.assertIn("Moved to Screen", pg.inner_text(".toast"))
+        self.assertIn("Move to Interview", pg.inner_text("[data-advance]"))
+        # a closed job hides the button entirely, at any stage
+        pg.click("[data-close=ghosted]")
+        pg.wait_for_selector(".banner")
+        self.assertEqual(pg.locator("[data-advance]").count(), 0)
+        pg.click("[data-reopen]")
+        pg.wait_for_selector(".banner", state="detached")
+        self.assertEqual(pg.locator("[data-advance]").count(), 1)
+        # walking to Offer ends the offer to advance (there is no stage beyond it)
+        pg.click("[data-advance]")
+        pg.wait_for_selector("[data-stage='3'][aria-pressed='true']")
+        pg.click("[data-advance]")
+        pg.wait_for_selector("[data-stage='4'][aria-pressed='true']")
+        self.assertEqual(pg.locator("[data-advance]").count(), 0)
+        self.assertEqual(self.errors, [])
+        pg.context.close()
 
     def test_board_move_menu_keyboard_focus(self):
         # Issue #19: render() replaces the board DOM; opening/closing the Move
