@@ -283,7 +283,7 @@ a.btn:not(.job-link) { color: var(--ink); } a.btn { display: inline-flex; align-
 
 /* Issue #212: the Data tab's last-backup line and its calm one-line reminder. The panel's own
    gap spaces them, so neither carries the hint paragraph's bottom margin. */
-.panel .backup-when, .panel .backup-remind { margin: 0; }
+.panel .backup-when, .panel .backup-remind, .panel .saved-status { margin: 0; font-size: max(13px, 0.8125rem); }
 
 /* Issue #67: the prep checklist row is one 48px tap target at phone widths (the label wraps the
    whole row, so a tap anywhere on it toggles the box) with a 24px box inside; above 560px the row

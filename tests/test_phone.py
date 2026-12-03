@@ -251,7 +251,10 @@ class Phone(unittest.TestCase):
         self.add(pg, "Initech", "Analyst")
         pg.click("[data-view=data]")
         pg.wait_for_selector(".backup-remind")
+        pg.wait_for_function("document.querySelector('.saved-status')?.textContent.includes('Saved on this phone:') && !document.querySelector('.saved-status')?.textContent.includes('Saved on this phone: never')")
         self.assertIn("Download a backup", pg.inner_text(".backup-remind"))
+        self.assertIn("Saved on this phone:", pg.inner_text(".saved-status"))
+        self.assertIn("Last backup: never", pg.inner_text(".saved-status"))
         self.assertEqual(pg.locator(".backup-when").count(), 0)  # never backed up
         with pg.expect_download() as dl:
             pg.click("[data-backup]")  # a real backup of the phone's own data
@@ -260,14 +263,14 @@ class Phone(unittest.TestCase):
         self.assertIn("Last backup:", pg.inner_text(".backup-when"))
         self.assertEqual(pg.locator(".backup-remind").count(), 0)  # just backed up
         stored = pg.evaluate("localStorage.getItem('jobledger.lastBackup')")
-        self.assertRegex(stored, r"^\d{4}-\d{2}-\d{2}$")
-        # the stored day survives a relaunch and is what the tab reads
+        self.assertRegex(stored, r"^\d{4}-\d{2}-\d{2}T")
+        # the stored time survives a relaunch and is what the tab reads
         pg.reload(); pg.wait_for_selector("[data-view=data]")
         pg.click("[data-view=data]")
         pg.wait_for_selector(".backup-when")
         stale = pg.evaluate("(() => { const t = new Date(); t.setDate(t.getDate() - 20);"
                             " return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; })()")
-        pg.evaluate("(v) => localStorage.setItem('jobledger.lastBackup', v)", stale)
+        pg.evaluate("(v) => localStorage.setItem('jobledger.lastBackup', v + 'T00:00:00.000Z')", stale)
         pg.click("[data-view=board]"); pg.click("[data-view=data]")
         pg.wait_for_selector(".backup-remind")
         self.assertEqual((self.errors, self.api_calls), ([], []))
@@ -646,12 +649,28 @@ class Phone(unittest.TestCase):
         pg.evaluate("localStorage.setItem('jobledger.lastBackup', '2020-01-01')")
         pg.goto(self.site.base + "demo/"); pg.wait_for_selector(".pv")
         pg.click("[data-view=data]"); pg.wait_for_selector("[data-backup]")
+        self.assertEqual(pg.inner_text(".saved-status"), "Sample data, nothing is saved")
         self.assertEqual(pg.locator(".backup-when").count(), 0)
         self.assertEqual(pg.locator(".backup-remind").count(), 0)
         pg.click("[data-backup]")
         pg.wait_for_selector("#toast >> text=needs the full app")
         self.assertEqual(pg.evaluate("localStorage.getItem('jobledger.lastBackup')"), "2020-01-01")  # untouched
         self.assertEqual(self.api_calls, [])
+
+    def test_play_data_tab_explains_local_save_and_backup_status(self):
+        if not (APP / "play" / "index.html").exists():
+            self.skipTest("run npm run build")
+        pg = self.ctx.new_page()
+        pg.on("pageerror", lambda e: self.errors.append(str(e)))
+        pg.goto(self.site.base + "play/"); pg.wait_for_selector(".board")
+        pg.click("[data-view=data]")
+        self.assertIn("Saved on this phone:", pg.inner_text(".saved-status"))
+        self.assertIn("Last backup: never", pg.inner_text(".saved-status"))
+        pg.click("[data-view=board]")
+        self.add(pg, "Initech", "Analyst")
+        pg.click("[data-view=data]")
+        pg.wait_for_function("document.querySelector('.saved-status')?.textContent.includes('Last backup: never') && !document.querySelector('.saved-status')?.textContent.includes('Saved on this phone: never')")
+        self.assertEqual((self.errors, self.api_calls), ([], []))
 
     def test_install_files(self):
         pg = self.open()

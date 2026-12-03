@@ -6,6 +6,7 @@ import { Data, emptyData } from './local';
 const DB = 'jobledger', STORE = 'state', KEY = 'data', LS = 'jobledger.data';
 /** When each copy was saved: the record's companion key in IndexedDB, and its own localStorage key. */
 const AT = 'saved_at', LS_AT = 'jobledger.data.at';
+const LAST_SAVED = 'jobledger.lastSaved';
 /** Where a saved record that could not be read is kept, untouched, so the next save cannot lose it. */
 const CORRUPT = 'jobledger.data.corrupt';
 
@@ -128,6 +129,10 @@ export async function load(): Promise<Data> {
   } catch { /* nothing readable saved */ }
   const lsAt = localTime();
   lastStamp = Math.max(lastStamp, dbAt, lsAt);
+  const savedAt = Math.max(dbAt, lsAt);
+  if (savedAt) {
+    try { localStorage.setItem(LAST_SAVED, String(savedAt)); } catch { /* status is best effort */ }
+  }
   // A transient IndexedDB failure leaves the fallback holding edits the database record never got:
   // it wins whenever it was saved after that record. An older fallback is not even offered as a copy.
   if (fromLs && (!fromDb || lsAt > dbAt)) { if (keep(bad)) announce(); return fromLs; }
@@ -152,15 +157,23 @@ export function save(d: Data): Promise<void> {
         tx.oncomplete = () => resolve();
         tx.onerror = () => reject(tx.error);
       }));
+      recordSaved(at);
       try { localStorage.removeItem(LS); localStorage.removeItem(LS_AT); } catch { /* nothing to retire */ }
     } catch {
       try {
         localStorage.setItem(LS, JSON.stringify(copy));
-        localStorage.setItem(LS_AT, String(stamp()));
+        const at = stamp();
+        localStorage.setItem(LS_AT, String(at));
+        recordSaved(at);
       } catch { window.dispatchEvent(new CustomEvent('jobledger:save-failed')); }
     }
   });
   return pending;
+}
+
+function recordSaved(at: number): void {
+  try { localStorage.setItem(LAST_SAVED, String(at)); } catch { /* status is best effort */ }
+  window.dispatchEvent(new CustomEvent('jobledger:saved', { detail: at }));
 }
 
 /** Change times per record, for Google Drive sync (a second record next to the data). */

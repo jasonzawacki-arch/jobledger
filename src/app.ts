@@ -143,7 +143,7 @@ function lastBackupOn(): string | null {
 }
 /** Whole days since the stored backup date, or null when there is none or it is not a date we wrote. */
 function backupDaysAgo(iso: string | null): number | null {
-  const m = iso ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso) : null;
+  const m = iso ? /^(\d{4})-(\d{2})-(\d{2})/.exec(iso) : null;
   if (!m) return null;
   const then = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).getTime();
   const now = new Date();
@@ -151,7 +151,22 @@ function backupDaysAgo(iso: string | null): number | null {
   return Math.round((today - then) / 86400000);
 }
 function markBackup(): void {
-  try { localStorage.setItem(BACKUP_KEY, todayIso()); } catch { /* ignore */ }
+  try { localStorage.setItem(BACKUP_KEY, new Date().toISOString()); } catch { /* ignore */ }
+}
+function statusTime(date: Date): string {
+  const day = date.toLocaleDateString([], { day: 'numeric', month: 'short' });
+  const time = date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  return `${day}, ${time}`;
+}
+function savedStatus(): string {
+  if (MODE === 'demo') return 'Sample data, nothing is saved';
+  if (MODE !== 'phone' && MODE !== 'play') return '';
+  let saved: number | null = null;
+  try { const n = Number(localStorage.getItem('jobledger.lastSaved')); if (Number.isFinite(n) && n > 0) saved = n; } catch { /* storage unavailable */ }
+  const savedWhen = saved === null ? 'never' : statusTime(new Date(saved));
+  const rawBackup = lastBackupOn();
+  const backupWhen = rawBackup ? statusTime(new Date(rawBackup.length === 10 ? `${rawBackup}T00:00:00` : rawBackup)) : 'never';
+  return `Saved on this phone: ${savedWhen} · Last backup: ${backupWhen}`;
 }
 function forgetBackup(): void {
   try { localStorage.removeItem(BACKUP_KEY); } catch { /* ignore */ }
@@ -573,7 +588,7 @@ function dataView(): string {
         : MODE === 'phone' ? 'Everything is saved on this device, in this browser. Nothing is sent anywhere. Download a backup now and then: it is your copy if the phone is lost or the browser data is cleared, and the JobLedger server on a computer can restore it too.'
         : MODE === 'play' ? 'Everything is saved in the app on this device. Nothing is sent anywhere. Download a backup now and then: it is your copy if the phone is lost or the app data is cleared.'
         : 'This is a preview with sample data. Changes stay on this page until you reload, and nothing is saved.'}</p>
-      ${backupWhen}${backupNudge}
+      ${MODE === 'phone' || MODE === 'play' || MODE === 'demo' ? `<p class="hint saved-status">${esc(savedStatus())}</p>` : ''}${backupWhen}${backupNudge}
       <div class="btns"><button class="btn" data-export-csv>Export CSV</button><button class="btn" data-backup>Download backup (JSON)</button></div>
       <h3>Follow-up reminders</h3>
       <p class="hint" style="margin:0">One calendar file with a 9:00 AM event and alert for every open job's follow-up (your date, or the day its idle nudge fires). Import it into Google Calendar on the web, Outlook or Apple Calendar so reminders reach you while JobLedger is closed. Importing again updates events in calendars that support it.</p>
@@ -1040,6 +1055,13 @@ document.addEventListener('drop', async (ev) => {
 
 // Sync: the panel follows its state; data that arrived from another device is shown at once.
 window.addEventListener('jobledger:sync', () => { if (S.view === 'data') render(); });
+window.addEventListener('jobledger:saved', (event) => {
+  try { localStorage.setItem('jobledger.lastSaved', String((event as CustomEvent<number>).detail)); } catch { /* status is best effort */ }
+  if (S.view === 'data') {
+    const line = document.querySelector<HTMLElement>('.saved-status');
+    if (line) { line.textContent = savedStatus(); line.setAttribute('role', 'status'); }
+  }
+});
 window.addEventListener('jobledger:data', () => { void reload(); });
 window.addEventListener('jobledger:save-failed', () => toast('This browser would not save your change. Check that it has storage space, then download a backup.'));
 
