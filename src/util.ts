@@ -1,7 +1,15 @@
 const ENT: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 export const esc = (s: unknown): string => String(s ?? '').replace(/[&<>"']/g, (c) => ENT[c]);
-export const shortDate = (epochSeconds: number): string =>
-  new Date(epochSeconds * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+/** A history entry's date: "Dec 3" in the current year, "Dec 3, 2025" in any other, so a search
+ *  that spans New Year reads unambiguously. */
+export const shortDate = (epochSeconds: number): string => {
+  const d = new Date(epochSeconds * 1000);
+  const sameYear = d.getFullYear() === new Date().getFullYear();
+  return d.toLocaleDateString(undefined, sameYear ? { month: 'short', day: 'numeric' } : { month: 'short', day: 'numeric', year: 'numeric' });
+};
+/** The same instant with its year always named — the full date behind a short one (its title). */
+export const fullDate = (epochSeconds: number): string =>
+  new Date(epochSeconds * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 export const isoDay = (iso: string): string => {
   const [y, m, d] = iso.split('-').map(Number);
   return new Date(y, m - 1, d).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });

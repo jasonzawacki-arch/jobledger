@@ -237,6 +237,43 @@ class UI(unittest.TestCase):
         self.assertIn("No response. Marked as ghosted.", [e["text"] for e in json.loads(raw)["events"]])
         self.assertEqual(self.errors, [])
 
+    def test_timeline_dates_name_the_year_outside_the_current_one(self):
+        # Issue #331: a search that spans New Year puts events from two years in one timeline.
+        # An entry from an earlier year names its year so it cannot read as this year's; a
+        # current-year entry keeps "Dec 3" and gains nothing. Every entry carries its full date
+        # on the element's title, so the short text is never the only copy of the date.
+        import datetime as dt
+        pg = self.page()
+        year = dt.date.today().year
+        last_year = dt.datetime(year - 1, 12, 3, 12, tzinfo=dt.timezone.utc)
+        this_year = dt.datetime(year, 1, 5, 12, tzinfo=dt.timezone.utc)
+        stamp = int(this_year.timestamp())
+        job = {"id": 1, "company": "New Year Co", "title": "Analyst", "location": "", "pay": "", "url": "",
+               "posted_on": "", "description": "", "stage": 1, "max_stage": 1, "closed_reason": None,
+               "follow_up_on": None, "stage_changed_at": stamp, "created_at": stamp, "updated_at": stamp, "source": ""}
+        events = [{"id": 1, "job_id": 1, "at": int(last_year.timestamp()), "kind": "created", "text": "Applied last year."},
+                  {"id": 2, "job_id": 1, "at": stamp, "kind": "note", "text": "Checked in this year."}]
+        self.assertEqual(self.s.call("POST", "/api/restore", {"app": "jobledger", "version": 1, "jobs": [job], "events": events})[0], 200)
+        pg.reload(); pg.wait_for_selector(".board")
+        pg.click(".card >> text=New Year Co")
+        pg.wait_for_selector(".tl")
+        rows = pg.eval_on_selector_all(".tl li", """els => els.map((e) => ({
+          date: e.children[0].textContent.trim(),
+          title: e.children[0].getAttribute('title'),
+          text: e.textContent.trim(),
+        }))""")
+        old = next(r for r in rows if "Applied last year." in r["text"])
+        new = next(r for r in rows if "Checked in this year." in r["text"])
+        # the prior year is named in the text; this year's text stays month and day
+        self.assertIn("Dec 3", old["date"])
+        self.assertIn(str(year - 1), old["date"])
+        self.assertIn("Jan 5", new["date"])
+        self.assertNotIn(str(year), new["date"])
+        # both carry the full date on the title, year included
+        self.assertIn(str(year - 1), old["title"])
+        self.assertIn(str(year), new["title"])
+        self.assertEqual(self.errors, [])
+
     def test_resume_match_flow(self):
         pg = self.page()
         pg.click("[data-add]")
