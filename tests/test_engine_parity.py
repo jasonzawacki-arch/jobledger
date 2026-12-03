@@ -5,6 +5,9 @@
   the job's status.
 * The pulse's follow-ups due come out most overdue first: the day each came due (its own follow-up
   date, or the day the idle nudge fired), earliest first. A tie keeps the order the list came in.
+* Issue #248: a note in a job's history can be corrected and removed under the same rule that adds
+  it (non-empty, up to 2000 characters); every other entry is a record of what happened and is
+  refused, and an id that is not this job's note is a 404.
 
 The TypeScript half is skipped when Node is not installed."""
 import json, shutil, subprocess, sys, unittest
@@ -13,7 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))  # the repo root, so `python3 tests/test_engine_parity.py` runs like `unittest discover`
 from jobledger.db import Database  # noqa: E402
-from jobledger.service import Tracker, ValidationError  # noqa: E402
+from jobledger.service import NotFound, Tracker, ValidationError  # noqa: E402
 
 NODE = shutil.which("node")
 MESSAGE = "stage must be a number from 0 to 4"
@@ -160,6 +163,124 @@ class FollowUpsDueOrderParity(unittest.TestCase):
             {"id": 3, "follow_up_on": "2026-01-01", "reminder_on": "2026-01-01"},
         ])
         self.assertEqual(ordered, [3, 2, 1])
+
+
+class NoteEditAndDelete(unittest.TestCase):
+    """Issue #248: a typo in a note can be fixed and a note can be removed; the rest of the history
+    cannot, because it records what happened rather than something the reader wrote."""
+
+    def setUp(self):
+        db = Database()
+        self.addCleanup(db.close)
+        self.t = Tracker(db, lambda: CLOCK)
+        self.j = self.t.add_job({"company": "Acme", "title": "Analyst", "stage": 1})
+        self.t.add_note(self.j["id"], "speek to Dana")
+        self.note = next(e for e in self.t.get_job(self.j["id"])["events"] if e["kind"] == "note")
+
+    def test_a_note_can_be_corrected_in_place(self):
+        got = self.t.edit_note(self.j["id"], self.note["id"], "  Speak to Dana  ")
+        notes = [e for e in got["events"] if e["kind"] == "note"]
+        self.assertEqual([e["text"] for e in notes], ["Speak to Dana"])
+        # It keeps its date and its id, so it stays where it was in the history.
+        self.assertEqual((notes[0]["id"], notes[0]["at"]), (self.note["id"], self.note["at"]))
+
+    def test_a_note_can_be_removed(self):
+        got = self.t.delete_note(self.j["id"], self.note["id"])
+        self.assertEqual([e["kind"] for e in got["events"]], ["created"])
+
+    def test_an_edit_obeys_the_rule_a_note_is_added_by(self):
+        for bad in ("", "   ", "x" * 2001, None):
+            with self.assertRaises(ValidationError, msg=repr(bad)[:20]) as ctx:
+                self.t.edit_note(self.j["id"], self.note["id"], bad)
+            self.assertIn("A note", str(ctx.exception))
+        # A refused edit leaves the note exactly as it was.
+        notes = [e for e in self.t.get_job(self.j["id"])["events"] if e["kind"] == "note"]
+        self.assertEqual([e["text"] for e in notes], ["speek to Dana"])
+        # The far end of the limit is still a note.
+        self.t.edit_note(self.j["id"], self.note["id"], "y" * 2000)
+        notes = [e for e in self.t.get_job(self.j["id"])["events"] if e["kind"] == "note"]
+        self.assertEqual(len(notes[0]["text"]), 2000)
+
+    def test_another_history_entry_is_refused(self):
+        created = next(e for e in self.t.get_job(self.j["id"])["events"] if e["kind"] == "created")
+        with self.assertRaises(ValidationError) as ctx:
+            self.t.edit_note(self.j["id"], created["id"], "Changed.")
+        self.assertEqual(str(ctx.exception), "Only notes can be changed")
+        with self.assertRaises(ValidationError) as ctx:
+            self.t.delete_note(self.j["id"], created["id"])
+        self.assertEqual(str(ctx.exception), "Only notes can be changed")
+        # Both refused whole: the history is exactly as it was.
+        self.assertEqual([e["kind"] for e in self.t.get_job(self.j["id"])["events"]], ["note", "created"])
+
+    def test_an_unknown_note_is_a_404(self):
+        with self.assertRaises(NotFound):
+            self.t.edit_note(self.j["id"], 9999, "x")
+        with self.assertRaises(NotFound):
+            self.t.delete_note(self.j["id"], 9999)
+        # Another job's note is not this job's to change.
+        other = self.t.add_job({"company": "Other", "title": "Dev"})
+        self.t.add_note(other["id"], "theirs")
+        theirs = next(e for e in self.t.get_job(other["id"])["events"] if e["kind"] == "note")
+        with self.assertRaises(NotFound):
+            self.t.edit_note(self.j["id"], theirs["id"], "x")
+        with self.assertRaises(NotFound):
+            self.t.delete_note(self.j["id"], theirs["id"])
+        self.assertEqual([e["text"] for e in self.t.get_job(other["id"])["events"] if e["kind"] == "note"], ["theirs"])
+
+
+@unittest.skipUnless(NODE, "needs node")
+class NoteEditAndDeleteParity(unittest.TestCase):
+    """The phone engine's editNote / deleteNote answer what the Python service answers: the same
+    trimmed text, the same refusals with the same words, and 404 for an id that is not this job's note.
+    src/engine/note_actions.ts runs one of the two and hands back its status, since a thrown error
+    cannot travel back through tools/ts_eval.mjs as a value."""
+
+    def job(self, jid=1):
+        return {"id": jid, "company": "Acme", "title": "Analyst", "location": "", "pay": "", "url": "",
+                "posted_on": "", "description": "", "source": "", "stage": 1, "max_stage": 1,
+                "closed_reason": None, "follow_up_on": None, "stage_changed_at": 0, "created_at": 0, "updated_at": 0}
+
+    def data(self):
+        return {"app": "jobledger", "version": 1, "resume": "", "jobs": [self.job()], "contacts": [], "prep": [],
+                "interviews": [],
+                "events": [{"id": 1, "job_id": 1, "at": 0, "kind": "created", "text": "Applied."},
+                           {"id": 2, "job_id": 1, "at": 5, "kind": "note", "text": "speek to Dana"}]}
+
+    def run_actions(self, calls):
+        out = subprocess.run([NODE, str(ROOT / "tools/ts_eval.mjs"), str(ROOT / "src/engine/note_actions.ts"), "applyNoteAction"],
+                             input=json.dumps(calls), capture_output=True, text=True, timeout=120, cwd=ROOT)
+        if out.returncode:
+            raise AssertionError(out.stderr)
+        return json.loads(out.stdout)
+
+    def test_the_phone_engine_edits_and_deletes_the_same_way(self):
+        edited, deleted = self.run_actions([
+            [self.data(), "edit", 1, 2, "  Speak to Dana  "],
+            [self.data(), "delete", 1, 2],
+        ])
+        self.assertTrue(edited["ok"], edited)
+        notes = [e for e in edited["events"] if e["kind"] == "note"]
+        self.assertEqual([(e["id"], e["at"], e["text"]) for e in notes], [(2, 5, "Speak to Dana")])
+        self.assertTrue(deleted["ok"], deleted)
+        self.assertEqual([e["kind"] for e in deleted["events"]], ["created"])
+
+    def test_the_phone_engine_refuses_what_the_service_refuses(self):
+        refused = self.run_actions([
+            [self.data(), "edit", 1, 2, "   "],                      # the add rule: not empty
+            [self.data(), "edit", 1, 2, "x" * 2001],                  # ... and at most 2000 characters
+            [self.data(), "edit", 1, 1, "Changed."],                   # not a note: a record of what happened
+            [self.data(), "delete", 1, 1],                             # neither of them removable
+            [self.data(), "edit", 1, 9999, "x"],                       # no such note on this job
+            [self.data(), "delete", 1, 9999],
+        ])
+        self.assertEqual([r["ok"] for r in refused], [False] * 6)
+        self.assertEqual([r["status"] for r in refused], [400, 400, 400, 400, 404, 404])
+        self.assertEqual(refused[0]["error"], "A note cannot be empty")
+        self.assertEqual(refused[1]["error"], "A note can be up to 2000 characters")
+        self.assertEqual(refused[2]["error"], "Only notes can be changed")
+        self.assertEqual(refused[3]["error"], "Only notes can be changed")
+        self.assertEqual(refused[4]["error"], "No such note")
+        self.assertEqual(refused[5]["error"], "No such note")
 
 
 if __name__ == "__main__":

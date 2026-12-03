@@ -42,6 +42,9 @@ export const api = {
   update: (id: number, d: Record<string, unknown>) => json<Job>('PATCH', `/api/jobs/${id}`, d),
   remove: (id: number) => json<void>('DELETE', `/api/jobs/${id}`),
   note: (id: number, text: string) => json<Job>('POST', `/api/jobs/${id}/notes`, { text }),
+  // Issue #248: a note already in the history can be corrected or removed; nothing else can.
+  editNote: (id: number, noteId: number, text: string) => json<Job>('PATCH', `/api/jobs/${id}/notes/${noteId}`, { text }),
+  delNote: (id: number, noteId: number) => json<Job>('DELETE', `/api/jobs/${id}/notes/${noteId}`),
   move: (id: number, stage: number) => json<Job>('POST', `/api/jobs/${id}/move`, { stage }),
   close: (id: number, reason: string) => json<Job>('POST', `/api/jobs/${id}/close`, { reason }),
   reopen: (id: number) => json<Job>('POST', `/api/jobs/${id}/reopen`),
