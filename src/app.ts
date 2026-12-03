@@ -483,7 +483,8 @@ function applyTheme(t: string): void {
 }
 async function open(id: number): Promise<void> {
   focusView();
-  S.sel = id; S.confirmDelete = false; S.form = null; S.addDraft = null; S.view = 'job'; S.rewrites = {}; S.draft = false; S.moveMenu = null;
+  // S.addDraft is not touched here: the Add job draft clears only on save or Cancel, so opening a job (or the Job tab) keeps it
+  S.sel = id; S.confirmDelete = false; S.form = null; S.view = 'job'; S.rewrites = {}; S.draft = false; S.moveMenu = null;
   const j = await guard(() => api.job(id));
   if (j) { setDetail(j); S.match = (await guard(() => api.match(id))) ?? null; }
   render();
@@ -571,7 +572,7 @@ document.addEventListener('click', async (ev) => {
     if (S.view === 'job' && !S.detail && S.jobs.length) { await open((active()[0] ?? S.jobs[0]).id); return; }
     if (S.view === 'pulse') await guard(refresh);
   } else if (d.open) { markHintSeen(); await open(Number(d.open)); return; }
-  else if (d.go) { focusView(); S.view = d.go as View; S.form = null; S.addDraft = null; }
+  else if (d.go) { focusView(); S.view = d.go as View; S.form = null; }
   else if (d.add !== undefined) { if (S.form === 'add') { focusSelector('[data-add]'); S.addDraft = null; } S.form = S.form === 'add' ? null : 'add'; S.error = ''; }
   else if (d.cancelForm !== undefined) { focusSelector(S.form === 'edit' ? '[data-edit]' : '[data-add]'); S.form = null; S.addDraft = null; S.error = ''; }
   else if (d.toggleClosed !== undefined) S.showClosed = !S.showClosed;
