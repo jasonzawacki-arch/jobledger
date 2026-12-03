@@ -60,6 +60,14 @@ export function stageError(stage: unknown): string | null {
   return typeof stage === 'number' && Number.isInteger(stage) && stage >= 0 && stage <= 4 ? null : STAGE_ERROR;
 }
 
+/** The "Posting: <url>" line shared by the follow-up and interview calendar details, or null when
+ *  the url is not an http(s) address. The url field accepts any case of the scheme (see clean()), so
+ *  this check is case-insensitive too — the twin of _posting_line in jobledger/reminders.py; change
+ *  the two together. */
+export function postingLine(url: string): string | null {
+  return /^https?:\/\//i.test(url) ? `Posting: ${url}` : null;
+}
+
 class Bad extends Error { status = 400; }
 class Missing extends Error { status = 404; constructor(m = 'Not found') { super(m); } }
 
@@ -302,14 +310,14 @@ export class Engine {
     const lines = [`Stage: ${j.stage_name}.`];
     if (j.reminder_is_nudge) lines.push("No follow-up date was set; this is when JobLedger's idle nudge fires if nothing happens first.");
     for (const c of contacts) lines.push('Contact: ' + [c.name, c.role, c.email].filter(Boolean).join(', ') + '.');
-    if (/^https?:\/\//.test(j.url)) lines.push(`Posting: ${j.url}`);
+    const line = postingLine(j.url); if (line) lines.push(line);
     lines.push('From JobLedger.');
     return lines.join('\n');
   }
   private interviewDetails(i: InterviewRow, url: string): string {
     const lines: string[] = [];
     if (i.place) lines.push(`Where: ${i.place}`);
-    if (/^https?:\/\//.test(url)) lines.push(`Posting: ${url}`);
+    const line = postingLine(url); if (line) lines.push(line);
     lines.push('From JobLedger.');
     return lines.join('\n');
   }
@@ -762,7 +770,7 @@ export class Engine {
       return { status: 502, json: { error: 'Could not reach Anthropic. Check your connection.' } };
     }
     if (res.status === 401 || res.status === 403) return { status: 502, json: { error: 'Anthropic did not accept that API key.' } };
-    if (res.status === 429) return { status: 502, json: { error: 'Anthropic says you are over your rate limit. Try again in a minute.' } };
+    if (res.status === 429) return { status: 502, json: { error: 'Anthropic is over a rate limit. Try again in a minute.' } };
     if (!res.ok) return { status: 502, json: { error: `Anthropic returned an error (${res.status}).` } };
     let suggestion = '';
     try {
