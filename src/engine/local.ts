@@ -36,7 +36,12 @@ export interface Options {
 const DAY = 86400, STALE = 10;
 export const STAGES = ['Saved', 'Applied', 'Screen', 'Interview', 'Offer'];
 const CLOSED = ['rejected', 'withdrawn', 'ghosted'];
-const CLOSED_TEXT: Record<string, string> = { rejected: 'Rejected.', withdrawn: 'Withdrew the application.', ghosted: 'No response. Marked as ghosted.' };
+/** The words a close writes into the job's history. Never the stored key: the timeline is read by the
+ *  person, and the key itself is only written to a CSV status cell. The twin of CLOSED_EVENT_TEXT in
+ *  jobledger/service.py (Issue #294); change the two together. */
+const CLOSED_TEXT: Record<string, string> = { rejected: 'Rejected.', withdrawn: 'Withdrew the application.', ghosted: 'No response.' };
+/** close()'s history line for a reason — exported so tests can compare it with the Python service's. */
+export function closeEventText(reason: string): string { return CLOSED_TEXT[reason]; }
 const LIMITS: Record<string, number> = { company: 120, title: 160, location: 120, pay: 80, url: 500, posted_on: 10, description: 60000, source: 80 };
 const EDITABLE = ['company', 'title', 'location', 'pay', 'url', 'posted_on', 'description', 'source'] as const;
 type Editable = typeof EDITABLE[number];
@@ -58,6 +63,14 @@ export const STAGE_ERROR = 'stage must be a number from 0 to 4';
  *  a string, a float, a boolean or a number past either end is refused, on /api/jobs/:id/move and on a PATCH alike. */
 export function stageError(stage: unknown): string | null {
   return typeof stage === 'number' && Number.isInteger(stage) && stage >= 0 && stage <= 4 ? null : STAGE_ERROR;
+}
+
+/** The "Posting: <url>" line shared by the follow-up and interview calendar details, or null when
+ *  the url is not an http(s) address. The url field accepts any case of the scheme (see clean()), so
+ *  this check is case-insensitive too — the twin of _posting_line in jobledger/reminders.py; change
+ *  the two together. */
+export function postingLine(url: string): string | null {
+  return /^https?:\/\//i.test(url) ? `Posting: ${url}` : null;
 }
 
 class Bad extends Error { status = 400; }
@@ -302,14 +315,14 @@ export class Engine {
     const lines = [`Stage: ${j.stage_name}.`];
     if (j.reminder_is_nudge) lines.push("No follow-up date was set; this is when JobLedger's idle nudge fires if nothing happens first.");
     for (const c of contacts) lines.push('Contact: ' + [c.name, c.role, c.email].filter(Boolean).join(', ') + '.');
-    if (/^https?:\/\//.test(j.url)) lines.push(`Posting: ${j.url}`);
+    const line = postingLine(j.url); if (line) lines.push(line);
     lines.push('From JobLedger.');
     return lines.join('\n');
   }
   private interviewDetails(i: InterviewRow, url: string): string {
     const lines: string[] = [];
     if (i.place) lines.push(`Where: ${i.place}`);
-    if (/^https?:\/\//.test(url)) lines.push(`Posting: ${url}`);
+    const line = postingLine(url); if (line) lines.push(line);
     lines.push('From JobLedger.');
     return lines.join('\n');
   }
@@ -390,7 +403,7 @@ export class Engine {
   close(id: number, reason: unknown) {
     if (typeof reason !== 'string' || !CLOSED.includes(reason)) throw new Bad('reason must be rejected, withdrawn or ghosted');
     const r = this.row(id);
-    if (r.closed_reason !== reason) { r.closed_reason = reason; this.touch(r); this.event(id, 'closed', CLOSED_TEXT[reason]); }
+    if (r.closed_reason !== reason) { r.closed_reason = reason; this.touch(r); this.event(id, 'closed', closeEventText(reason)); }
     return this.getJob(id);
   }
   deleteJob(id: number): void {
@@ -673,6 +686,8 @@ export class Engine {
     }
     return { imported: fresh.length, skipped };
   }
+  /** Empties every record, for Erase everything on this phone. The save that follows writes the empty set. */
+  erase(): void { this.d = emptyData(); }
   backup(): Data {
     return JSON.parse(JSON.stringify({ ...this.d, app: 'jobledger', version: 1, exported_at: this.now(),
       prep: this.d.prep.map((p) => ({ ...p, done: p.done ? 1 : 0 })) }));
@@ -762,7 +777,7 @@ export class Engine {
       return { status: 502, json: { error: 'Could not reach Anthropic. Check your connection.' } };
     }
     if (res.status === 401 || res.status === 403) return { status: 502, json: { error: 'Anthropic did not accept that API key.' } };
-    if (res.status === 429) return { status: 502, json: { error: 'Anthropic says you are over your rate limit. Try again in a minute.' } };
+    if (res.status === 429) return { status: 502, json: { error: 'Anthropic is over a rate limit. Try again in a minute.' } };
     if (!res.ok) return { status: 502, json: { error: `Anthropic returned an error (${res.status}).` } };
     let suggestion = '';
     try {
@@ -810,6 +825,7 @@ export class Engine {
     if (path === '/api/posting') throw new Bad('Fill from link needs the JobLedger server on your computer, because a phone app cannot read other websites. Paste the posting text instead.');
     if (path === '/api/import') { if (this.demo) sandbox('Importing a file'); const t = (body as { csv?: unknown } | null)?.csv; return this.changed(this.importCsv(t), 201); }
     if (path === '/api/restore') { if (this.demo) sandbox('Restoring a backup'); const c = this.restore(body); this.restoredSync = true; return this.changed(c); }
+    if (path === '/api/erase') { if (this.demo) sandbox('Erasing the data'); this.erase(); return this.changed({ jobs: 0, events: 0 }); }
     if (path === '/api/export.csv') { if (this.demo) sandbox('Downloading files'); return { status: 200, text: this.exportCsv(), type: 'text/csv', filename: 'jobledger.csv' }; }
     if (path === '/api/backup') { if (this.demo) sandbox('Downloading files'); return { status: 200, text: JSON.stringify(this.backup()), type: 'application/json', filename: 'jobledger-backup.json' }; }
     if (path === '/api/calendar.ics') { if (this.demo) sandbox('Downloading files'); return { status: 200, text: this.calendar(null), type: 'text/calendar', filename: 'jobledger-follow-ups.ics' }; }
@@ -832,9 +848,11 @@ export class Engine {
       return this.rewrite(id, (headers.get('x-anthropic-key') ?? '').trim(), body);
     }
     if (rest === '/contacts') {
-      const f = this.contactFields(body, false); this.row(id);
+      const f = this.contactFields(body, false), job = this.row(id);
+      const duplicate = f.email ? this.d.contacts.find((c) => c.job_id === id && c.email.trim().toLowerCase() === f.email!.toLowerCase()) : undefined;
+      if (duplicate) return { status: 200, json: { ...this.getJob(id), duplicate_contact: { id: duplicate.id, name: duplicate.name } } };
       this.d.contacts.push({ id: this.nextId(this.d.contacts), job_id: id, name: f.name!, role: f.role ?? '', email: f.email ?? '', last_contacted_on: f.last_contacted_on ?? '' });
-      this.touch(this.row(id));
+      this.touch(job);
       return this.changed(this.getJob(id), 201);
     }
     if ((s = /^\/contacts\/(\d+)$/.exec(rest))) {

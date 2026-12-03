@@ -5,6 +5,11 @@
   the job's status.
 * The pulse's follow-ups due come out most overdue first: the day each came due (its own follow-up
   date, or the day the idle nudge fired), earliest first. A tie keeps the order the list came in.
+* A url field accepts any case of the scheme (clean / _clean), so the calendar details builders
+  must too (postingLine / _posting_line): a lowercase-only check silently drops "Posting:" from
+  every ics and Google Calendar link made from an HTTPS:// job.
+* Closing a job writes the same words into its history in both engines, and those words are what the
+  person reads ("No response.") — never the stored key the CSV status cell keeps (Issue #294).
 
 The TypeScript half is skipped when Node is not installed."""
 import json, shutil, subprocess, sys, unittest
@@ -13,7 +18,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))  # the repo root, so `python3 tests/test_engine_parity.py` runs like `unittest discover`
 from jobledger.db import Database  # noqa: E402
-from jobledger.service import Tracker, ValidationError  # noqa: E402
+from jobledger.reminders import _posting_line  # noqa: E402
+from jobledger.service import CLOSED_EVENT_TEXT, Tracker, ValidationError  # noqa: E402
 
 NODE = shutil.which("node")
 MESSAGE = "stage must be a number from 0 to 4"
@@ -87,6 +93,32 @@ class StageRuleParity(unittest.TestCase):
         if out.returncode:
             raise AssertionError(out.stderr)
         self.assertEqual(json.loads(out.stdout), [MESSAGE] * len(BAD) + [None] * len(GOOD))
+
+
+@unittest.skipUnless(NODE, "needs node")
+class ContactEmailParity(unittest.TestCase):
+    def test_phone_engine_duplicate_email_is_scoped_and_blank_is_allowed(self):
+        script = r'''(async()=>{ const data = {app:'jobledger',version:1,jobs:[
+{id:1,company:'A',title:'x',location:'',pay:'',url:'',posted_on:'',description:'',source:'',stage:0,max_stage:0,closed_reason:null,follow_up_on:null,stage_changed_at:1,created_at:1,updated_at:1},
+{id:2,company:'B',title:'y',location:'',pay:'',url:'',posted_on:'',description:'',source:'',stage:0,max_stage:0,closed_reason:null,follow_up_on:null,stage_changed_at:1,created_at:1,updated_at:1}],events:[],contacts:[],prep:[],interviews:[],resume:''};
+const {Engine} = __engine;
+const e = new Engine(data, {now:()=>1800000000});
+const post = async (id,body) => { const r=await e.handle('POST', `/api/jobs/${id}/contacts`, new URLSearchParams(), body, new Headers()); return r.json || r; };
+const first = await post(1,{name:'Dana Ruiz',email:' Dana@Example.com '});
+const duplicate = await post(1,{name:'Dana',email:'dana@example.COM'});
+const blank1 = await post(1,{name:'No email'});
+const blank2 = await post(1,{name:'Also no email'});
+const other = await post(2,{name:'Other job',email:'dana@example.com'});
+console.log(JSON.stringify({first,duplicate,blank1,blank2,other})); })();'''
+        loader = r'''const vm=require('node:vm'),fs=require('node:fs'),path=require('node:path');
+const ts=require('typescript'),cache=new Map(); function load(p){if(cache.has(p))return cache.get(p).exports;const m={exports:{}};cache.set(p,m);const o=ts.transpileModule(fs.readFileSync(p,'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2020,module:ts.ModuleKind.CommonJS}}).outputText;const req=s=>load(path.resolve(path.dirname(p),s.replace(/\.js$/,'')+'.ts'));vm.runInThisContext('(function(exports,require,module){'+o+String.fromCharCode(10)+'})')(m.exports,req,m);return m.exports;} const __engine=load(process.argv[1]); ''' + script
+        out = subprocess.run([NODE, "-e", loader, str(ROOT / "src/engine/local.ts")], capture_output=True, text=True, timeout=120, cwd=ROOT)
+        if out.returncode: raise AssertionError(out.stderr)
+        got = json.loads(out.stdout)
+        self.assertEqual(got["duplicate"]["duplicate_contact"]["name"], "Dana Ruiz")
+        self.assertEqual(len(got["duplicate"]["contacts"]), 1)
+        self.assertEqual(len(got["blank2"]["contacts"]), 3)
+        self.assertEqual(len(got["other"]["contacts"]), 1)
 
 
 class FollowUpsDueOrder(unittest.TestCase):
@@ -201,6 +233,78 @@ class UpcomingPrepParity(unittest.TestCase):
         # another job's checklist is not this job's, and a job with no checklist shows nothing
         self.assertEqual(self._engine([{"job_id": self.other["id"], "done": 1}], jid), {"prep_done": 0, "prep_total": 0})
         self.assertEqual(self._engine([], jid), {"prep_done": 0, "prep_total": 0})
+
+
+# The same url through both languages, so a mismatch in scheme case or acceptance shows up as
+# a differing string (or None for a non-http url). The uppercase HTTP(S) case is the one Issue
+# #288 fixes: clean() / _clean() already accept it, and the posting line has to follow.
+POSTING_CASES = ["HTTPS://example.com/job", "Http://example.com/job", "http://example.com/job",
+                 "https://example.com/job", "javascript:alert(1)", "ftp://example.com/job", ""]
+
+
+@unittest.skipUnless(NODE, "needs node")
+class PostingLineParity(unittest.TestCase):
+    """Issue #288: followDetails / interviewDetails in local.ts and details / interview_details in
+    reminders.py both build their "Posting: <url>" line with one shared check (postingLine /
+    _posting_line). Proving it here proves the line in the follow-up ics, the interview ics and
+    both Google Calendar links too — the same way StageRuleParity proves what Engine.move throws."""
+
+    def _engine(self, urls):
+        out = subprocess.run([NODE, str(ROOT / "tools/ts_eval.mjs"), str(ROOT / "src/engine/local.ts"), "postingLine"],
+                             input=json.dumps([[u] for u in urls]), capture_output=True, text=True, timeout=120, cwd=ROOT)
+        if out.returncode:
+            raise AssertionError(out.stderr)
+        return json.loads(out.stdout)
+
+    def test_the_phone_engine_builds_the_same_posting_line(self):
+        ts = self._engine(POSTING_CASES)
+        self.assertEqual(ts, [_posting_line(u) for u in POSTING_CASES])
+        # the exact text the follow-up and interview details both push, whatever the scheme's case
+        self.assertEqual(ts[0], "Posting: HTTPS://example.com/job")
+        self.assertEqual(ts[1], "Posting: Http://example.com/job")
+        # a scheme that is not http(s) is left out of both, not rendered as a broken link
+        self.assertIsNone(ts[POSTING_CASES.index("javascript:alert(1)")])
+        self.assertIsNone(ts[POSTING_CASES.index("ftp://example.com/job")])
+        self.assertIsNone(ts[POSTING_CASES.index("")])
+
+
+@unittest.skipUnless(NODE, "needs node")
+class CloseEventTextParity(unittest.TestCase):
+    """Issue #294: closing a job writes the same words into its history in both engines, and those
+    words are the ones the person reads — never the stored key the CSV status cell keeps."""
+
+    REASONS = ["rejected", "withdrawn", "ghosted"]
+
+    def setUp(self):
+        db = Database()
+        self.addCleanup(db.close)
+        self.t = Tracker(db, lambda: CLOCK)
+
+    def _engine_texts(self):
+        out = subprocess.run([NODE, str(ROOT / "tools/ts_eval.mjs"), str(ROOT / "src/engine/local.ts"), "closeEventText"],
+                             input=json.dumps([[r] for r in self.REASONS]), capture_output=True, text=True, timeout=120, cwd=ROOT)
+        if out.returncode:
+            raise AssertionError(out.stderr)
+        return json.loads(out.stdout)
+
+    def test_both_engines_close_a_job_with_the_same_words(self):
+        engine = self._engine_texts()
+        for reason, text in zip(self.REASONS, engine):
+            with self.subTest(reason):
+                jid = self.t.add_job({"company": "Acme", "title": "Analyst", "stage": 1})["id"]
+                self.t.close(jid, reason)
+                stored = [e["text"] for e in self.t.get_job(jid)["events"] if e["kind"] == "closed"]
+                self.assertEqual(stored, [text])  # the service wrote exactly what the engine writes
+                self.assertEqual(text, CLOSED_EVENT_TEXT[reason])
+
+    def test_the_words_never_carry_the_stored_key(self):
+        engine = self._engine_texts()
+        for text in engine:
+            self.assertNotIn("ghost", text.lower())
+        for text in CLOSED_EVENT_TEXT.values():
+            self.assertNotIn("ghost", text.lower())
+        # the button, pill and banner read 'No response'; the timeline entry says the same
+        self.assertEqual(engine[self.REASONS.index("ghosted")], "No response.")
 
 
 if __name__ == "__main__":

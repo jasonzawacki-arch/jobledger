@@ -1,6 +1,7 @@
 """Browser tests for the phone app (dist/app, served as plain static files with no JobLedger server) and the
 demo preview. Skipped when Playwright or the built files are missing."""
 import functools, http.server, json, os, shutil, sys, tempfile, threading, time, unittest
+from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -182,6 +183,61 @@ class Phone(unittest.TestCase):
         self.assertIn("saved on this device", pg.inner_text("section:has(h3:text('Your data'))"))
         self.assertEqual((self.errors, self.api_calls), ([], []))
 
+    def test_add_interview_prefills_the_next_weekday(self):
+        # Issue #311 (DESIGN W1, fewer taps): the add-interview form opens with the next weekday at
+        # 10:00 local and 45 minutes are already selected, so the follow-up after a Screen is one tap on a real date. The
+        # clock is stubbed so the day is fixed: Friday and Saturday land on Monday (the weekend is
+        # skipped), midweek lands on the next day. The day and time stay editable, and submitting the
+        # prefill unchanged saves a real interview whose calendar link still works.
+        cases = [
+            (datetime(2026, 1, 2, tzinfo=timezone.utc), "2026-01-05T10:00"),  # Friday -> Monday
+            (datetime(2026, 1, 3, tzinfo=timezone.utc), "2026-01-05T10:00"),  # Saturday -> Monday
+            (datetime(2026, 1, 7, tzinfo=timezone.utc), "2026-01-08T10:00"),  # Wednesday -> Thursday
+        ]
+        for when, want in cases:
+            with self.subTest(day=when.date().isoformat()):
+                ctx = self.browser.new_context(viewport={"width": 390, "height": 844}, timezone_id="UTC",
+                                               accept_downloads=True, service_workers="allow")
+                ctx.route("**/api/**", lambda route: route.abort())  # engine only, no real server
+                # Freeze the page clock: new Date() (and Date.now()) read the fixed day in UTC, which
+                # is the context's own time zone, so the prefill's local date is the fixed date.
+                ctx.add_init_script(script=(
+                    "(() => { const RealDate = Date; const fixed = %d;"
+                    " class FakeDate extends RealDate {"
+                    " constructor(...a) { if (a.length === 0) { super(fixed); } else { super(...a); } }"
+                    " static now() { return fixed; } }"
+                    " window.Date = FakeDate; })();" % int(when.timestamp() * 1000)
+                ))
+                pg = ctx.new_page()
+                pg.on("pageerror", lambda e: self.errors.append(str(e)))
+                try:
+                    pg.goto(self.site.base); pg.wait_for_selector(".board")
+                    self.add(pg, "Initech", "Analyst")
+                    pg.click(".card >> text=Initech")
+                    pg.wait_for_selector("[data-interview-form]")
+                    field = "[data-interview-form] input[name=starts_at]"
+                    self.assertEqual(pg.get_attribute(field, "type"), "datetime-local")
+                    self.assertEqual(pg.input_value(field), want)
+                    length = "[data-interview-form] select[name=minutes]"
+                    self.assertEqual(pg.input_value(length), "45")
+                    # the person can change both the day and the time before saving
+                    pg.fill(field, "2026-06-01T09:15")
+                    self.assertEqual(pg.input_value(field), "2026-06-01T09:15")
+                    pg.fill(field, want)
+                    # submitting unchanged saves a valid interview with that time
+                    pg.click("[data-interview-form] button[type=submit]")
+                    pg.wait_for_selector("section:has(h3:text('Interviews')) .fu")
+                    saved = pg.evaluate("async () => (await (await fetch('/api/jobs/1')).json()).interviews[0].starts_at")
+                    self.assertEqual(saved, want)
+                    saved_minutes = pg.evaluate("async () => (await (await fetch('/api/jobs/1')).json()).interviews[0].minutes")
+                    self.assertEqual(saved_minutes, 45)
+                    # the calendar link still works for the prefilled, unchanged interview
+                    self.assertGreater(
+                        pg.locator("section:has(h3:text('Interviews')) a:has-text('Add to Google Calendar')").count(), 0)
+                finally:
+                    ctx.close()
+        self.assertEqual(self.errors, [])
+
     def test_data_tab_shows_the_date_of_the_last_backup(self):
         # Issue #212: all the data is on the phone, so the Data tab says when the user last made a
         # backup and nudges calmly when there is none or it is stale. A successful download records
@@ -214,6 +270,39 @@ class Phone(unittest.TestCase):
         pg.evaluate("(v) => localStorage.setItem('jobledger.lastBackup', v)", stale)
         pg.click("[data-view=board]"); pg.click("[data-view=data]")
         pg.wait_for_selector(".backup-remind")
+        self.assertEqual((self.errors, self.api_calls), ([], []))
+
+    def test_erase_everything_on_this_phone(self):
+        # Erase everything on this phone: a two-step confirm that names the job count and offers a backup
+        # first. Cancel (the default focus) changes nothing; Erase empties the board, the saved record and
+        # the last-backup date, and the board falls back to its first-run empty state.
+        pg = self.open()
+        self.add(pg, "Initech", "Analyst"); self.add(pg, "Globex", "Lead")
+        pg.click("[data-view=data]")
+        pg.click("[data-erase]")
+        pg.wait_for_selector("[data-erase-no]")
+        self.assertIn("2 jobs", pg.inner_text(".confirm"))
+        self.assertEqual(pg.evaluate("document.activeElement.getAttribute('data-erase-no')"), "")
+        pg.click("[data-erase-no]")
+        pg.wait_for_selector("[data-erase]")
+        self.assertEqual(pg.locator(".confirm").count(), 0)
+        self.assertEqual(len(self.saved_record(pg)["jobs"]), 2)  # cancel changed nothing
+        pg.click("[data-erase]")
+        with pg.expect_download():
+            pg.click("[data-backup]")  # download a backup first: the confirm stays open
+        pg.wait_for_selector("[data-erase-yes]")
+        self.assertIsNotNone(pg.evaluate("localStorage.getItem('jobledger.lastBackup')"))
+        pg.click("[data-erase-yes]")
+        pg.wait_for_selector("#toast >> text=Everything on this phone is erased.")
+        pg.wait_for_selector("[data-first-run]")
+        pg.wait_for_timeout(300)  # let the save finish
+        record = self.saved_record(pg)
+        for key in ("jobs", "events", "contacts", "prep", "interviews"):
+            self.assertEqual(record[key], [], key)
+        self.assertEqual(record["resume"], "")
+        self.assertIsNone(pg.evaluate("localStorage.getItem('jobledger.lastBackup')"))
+        self.assertIsNone(pg.evaluate("localStorage.getItem('jobledger.data')"))
+        pg.reload(); pg.wait_for_selector("[data-first-run]")  # and it stays erased after a relaunch
         self.assertEqual((self.errors, self.api_calls), ([], []))
 
     def test_unreadable_phone_record_is_kept_and_the_app_boots(self):
@@ -569,15 +658,31 @@ class Phone(unittest.TestCase):
         manifest = pg.evaluate("fetch('manifest.webmanifest').then(r => r.json())")
         self.assertEqual((manifest["start_url"], manifest["scope"], manifest["display"]), ("./", "./", "standalone"))
         self.assertTrue(all(not i["src"].startswith("/") for i in manifest["icons"]))  # works under any folder
-        # Issue #239: the manifest carries a stable id and language, and an Add job shortcut that
-        # opens ./?add=1 with the existing 192px icon.
+        # Issue #239 and #342: manifest shortcuts use the existing 192px icon.
         self.assertEqual(manifest["id"], "./")
         self.assertEqual(manifest["lang"], "en")
-        self.assertEqual(len(manifest["shortcuts"]), 1)
-        shortcut = manifest["shortcuts"][0]
-        self.assertEqual(shortcut["name"], "Add job")
-        self.assertEqual(shortcut["url"], "./?add=1")
-        self.assertEqual(shortcut["icons"][0]["src"], "icon-192.png")
+        self.assertEqual(len(manifest["shortcuts"]), 2)
+        add_shortcut, pulse_shortcut = manifest["shortcuts"]
+        self.assertEqual((add_shortcut["name"], add_shortcut["url"]), ("Add job", "./?add=1"))
+        self.assertEqual((pulse_shortcut["name"], pulse_shortcut["url"]), ("Pulse", "./?tab=pulse"))
+        self.assertEqual(add_shortcut["icons"][0]["src"], "icon-192.png")
+        self.assertEqual(pulse_shortcut["icons"][0]["src"], "icon-192.png")
+
+    def test_due_today_shortcut_opens_pulse_and_cleans_url(self):
+        pg = self.ctx.new_page()
+        pg.on("pageerror", lambda e: self.errors.append(str(e)))
+        pg.goto(self.site.base + "?tab=pulse")
+        pg.wait_for_selector("[data-view=pulse][aria-selected=true]")
+        self.assertEqual(pg.evaluate("location.search"), "")
+        self.assertEqual(self.errors, [])
+
+    def test_unknown_tab_shortcut_opens_board(self):
+        pg = self.ctx.new_page()
+        pg.on("pageerror", lambda e: self.errors.append(str(e)))
+        pg.goto(self.site.base + "?tab=nonsense")
+        pg.wait_for_selector("[data-view=board][aria-selected=true]")
+        self.assertEqual(pg.evaluate("location.search"), "?tab=nonsense")
+        self.assertEqual(self.errors, [])
 
     def test_add_job_shortcut_opens_the_form_once(self):
         # Issue #239: the manifest's Add job shortcut lands on ./?add=1. The form opens on load and

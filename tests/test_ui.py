@@ -1,5 +1,5 @@
 """Browser tests: drive the real UI against a real server. Skipped when Playwright or the built UI is missing."""
-import json, os, sys, tempfile, unittest
+import json, os, re, sys, tempfile, unittest
 from pathlib import Path
 
 # `python3 tests/test_ui.py` puts tests/ (not the repo root) on sys.path; add the root so
@@ -83,6 +83,26 @@ class UI(unittest.TestCase):
         _, raw = self.s.call("GET", "/api/jobs")
         return next(x for x in json.loads(raw) if x["company"] == company)
 
+    def week_name(self, pg, day):
+        """A week's own date as the chart's label writes it: isoDay, in the browser's own locale."""
+        return pg.evaluate("""(iso) => {
+          const [y, m, d] = iso.split('-').map(Number);
+          return new Date(y, m - 1, d).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+        }""", day.isoformat())
+
+    def week_pairs(self, label):
+        """Issue #346: the chart label split into (week, count) pairs, after its 'first to last' span."""
+        span, colon, pairs = label.partition(": ")
+        self.assertTrue(colon, label)
+        self.assertTrue(span.startswith("Applications per week, "), label)
+        self.assertIn(" to ", span, label)
+        out = []
+        for pair in pairs.split("; "):
+            m = re.fullmatch(r"week of (.+), (\d+)", pair)
+            self.assertIsNotNone(m, "not a named week: %r in %r" % (pair, label))
+            out.append((m.group(1), int(m.group(2))))
+        return out
+
     def add(self, pg, company, title, stage="Applied"):
         pg.click("[data-add]")
         pg.fill("input[name=company]", company); pg.fill("input[name=title]", title)
@@ -165,8 +185,8 @@ class UI(unittest.TestCase):
         # Issue #263: closing a job is one tap beside other buttons, easy to hit by mistake on
         # a phone. The toast that follows carries a labelled Undo for ~6 seconds; tapping it
         # runs the ordinary reopen, so the job comes back at the stage it was in and the history
-        # gains only the close and reopen the user would have written by hand. The close today
-        # fires no haptic (RB-1 lists it as still owing one), and the Undo fires none either.
+        # gains only the close and reopen the user would have written by hand. Closing emits its
+        # existing confirm haptic; Undo adds none.
         stub = """
             window.__vibes = [];
             Object.defineProperty(navigator, 'vibrate', { configurable: true,
@@ -184,20 +204,22 @@ class UI(unittest.TestCase):
             pg.click("[data-stage='2']")
             pg.wait_for_selector(".tl >> text=Moved from Applied to Screen")
             # close as rejected; the toast carries the exact words plus an Undo action
+            pg.evaluate("window.__closeStarted = performance.now()")
             pg.click("[data-close=rejected]")
             pg.wait_for_function("document.getElementById('toast').textContent.startsWith('Marked Rejected.')")
+            self.assertIn("Moved off your board.", pg.inner_text("#toast"))
             undo = pg.locator("[data-toast-undo]")
             self.assertTrue(undo.is_visible())
             self.assertEqual(undo.inner_text(), "Undo")
             self.assertIn("Undo", undo.get_attribute("aria-label"))
-            # the close keeps its current behaviour: no haptic fired (nothing to preserve)
-            self.assertEqual(pg.evaluate("window.__vibes.slice()"), [])
+            # closing remains a confirm action, and Undo itself adds no second haptic
+            self.assertEqual(pg.evaluate("window.__vibes.slice()"), ["confirm"])
             closed = self.listed("Undo Co")
             self.assertEqual((closed["closed_reason"], closed["stage"]), ("rejected", 2))
             # tap Undo: the job is back on the board at Screen, the reason is gone
             undo.click()
             pg.wait_for_function("!document.querySelector('[data-toast-undo]')")
-            self.assertEqual(pg.evaluate("window.__vibes.slice()"), [])  # and Undo never fires one
+            self.assertEqual(pg.evaluate("window.__vibes.slice()"), ["confirm"])
             back = self.listed("Undo Co")
             self.assertEqual((back["closed_reason"], back["stage"]), (None, 2))
             pg.wait_for_selector("#toast >> text=Back on your board.")
@@ -230,10 +252,10 @@ class UI(unittest.TestCase):
         pg = self.page()
         self.add(pg, "Expire Co", "Analyst")
         pg.click(".card >> text=Expire Co")
+        start = pg.evaluate("performance.now()")
         pg.click("[data-close=withdrawn]")
         pg.wait_for_function("document.querySelector('[data-toast-undo]')")
-        start = pg.evaluate("performance.now()")
-        # four seconds in, the offer is still there to be tapped
+        # Four seconds after the close starts the timer, the offer is still there to be tapped.
         pg.wait_for_function("(t) => performance.now() - t >= 4000", arg=start)
         self.assertTrue(pg.locator("[data-toast-undo]").is_visible())
         # six seconds in, it is gone without anyone tapping, and the close stands
@@ -241,6 +263,60 @@ class UI(unittest.TestCase):
         elapsed = pg.evaluate("(t) => performance.now() - t", arg=start)
         self.assertGreaterEqual(elapsed, 5500)
         self.assertEqual(self.listed("Expire Co")["closed_reason"], "withdrawn")
+    def test_closed_job_reads_as_no_response_everywhere(self):
+        # Issue #294: the stored key stays 'ghosted' (the data, and the one CSV status cell it is
+        # written to), but every word the person reads — the close button, the card pill, the banner,
+        # the timeline entry, the Pulse line — says 'No response'. Nothing rendered spells the key.
+        # The phone engine writes the same history line (tests/test_engine_parity.py proves it); this
+        # page is the same app over the Python service.
+        pg = self.page()
+        self.add(pg, "Silent Co", "Analyst")
+        pg.click(".card >> text=Silent Co")
+        pg.wait_for_selector("[data-close=ghosted]")
+        self.assertEqual(pg.inner_text("[data-close=ghosted]"), "No response")
+        pg.click("[data-close=ghosted]")
+        pg.wait_for_selector(".banner")
+        self.assertIn("No response. This job is off your board.", pg.inner_text(".banner"))
+        self.assertIn("No response.", pg.inner_text(".tl"))
+        self.assertNotIn("ghost", pg.inner_text("body").lower())
+        pg.click("[data-go=board]")
+        pg.click("[data-toggle-closed]")
+        self.assertEqual(pg.inner_text(".closed-list .card .pill"), "No response")
+        self.assertNotIn("ghost", pg.inner_text("body").lower())
+        pg.click("[data-view=pulse]")
+        pg.wait_for_selector(".tiles")
+        self.assertIn("1 no response", pg.inner_text("section:has(h3:text('How far applications get'))"))
+        self.assertNotIn("ghost", pg.inner_text("body").lower())
+        pg.click("[data-view=data]")
+        self.assertNotIn("ghost", pg.inner_text("body").lower())
+        # the key itself still travels in the one place it is written: the CSV status cell
+        with pg.expect_download() as dl:
+            pg.click("[data-export-csv]")
+        self.assertIn(",ghosted,", Path(dl.value.path()).read_text())
+        self.assertEqual(self.errors, [])
+
+    def test_old_close_events_read_as_no_response(self):
+        # Issue #294: events stored before the copy changed keep the key in their text. The timeline
+        # maps them as it draws, so old history reads like new history — display-time only, nothing
+        # is migrated and the stored event keeps the words it was written with.
+        import datetime as dt
+        pg = self.page()
+        stamp = int(dt.datetime(2026, 11, 1, 12, tzinfo=dt.timezone.utc).timestamp())
+        job = {"id": 1, "company": "Legacy Co", "title": "Analyst", "location": "", "pay": "", "url": "",
+               "posted_on": "", "description": "", "stage": 1, "max_stage": 1, "closed_reason": "ghosted",
+               "follow_up_on": None, "stage_changed_at": stamp, "created_at": stamp, "updated_at": stamp, "source": ""}
+        events = [{"id": 1, "job_id": 1, "at": stamp, "kind": "created", "text": "Applied."},
+                  {"id": 2, "job_id": 1, "at": stamp + 60, "kind": "closed", "text": "No response. Marked as ghosted."}]
+        self.assertEqual(self.s.call("POST", "/api/restore", {"app": "jobledger", "version": 1, "jobs": [job], "events": events})[0], 200)
+        pg.reload(); pg.wait_for_selector(".board")
+        pg.click("[data-toggle-closed]")
+        pg.click(".closed-list .card")
+        pg.wait_for_selector(".tl")
+        self.assertIn("No response.", pg.inner_text(".tl"))
+        self.assertNotIn("ghost", pg.inner_text("body").lower())
+        # display-time only: the stored event still carries the words it was written with
+        _, raw = self.s.call("GET", "/api/jobs/1")
+        self.assertIn("No response. Marked as ghosted.", [e["text"] for e in json.loads(raw)["events"]])
         self.assertEqual(self.errors, [])
 
     def test_resume_match_flow(self):
@@ -283,6 +359,26 @@ class UI(unittest.TestCase):
         self.assertIn("Hi Dana", body); self.assertIn("Peopleco", pg.input_value("[data-draft-subject]"))
         self.assertIn("mailto:dana@example.com", pg.get_attribute("a:has-text('Open in email app')", "href"))
         pg.click("[data-draft-close]")
+        self.assertEqual(self.errors, [])
+
+    def test_duplicate_contact_offers_open_without_saving(self):
+        pg = self.page()
+        self.add(pg, "Duplicateco", "Analyst")
+        pg.click(".card >> text=Duplicateco"); pg.wait_for_selector("[data-contact-form]")
+        pg.fill("[data-contact-form] input[name=name]", "Dana Ruiz")
+        pg.fill("[data-contact-form] input[name=email]", "dana@example.com")
+        pg.click("[data-contact-form] button")
+        pg.wait_for_selector("text=Dana Ruiz")
+        pg.fill("[data-contact-form] input[name=name]", "Dana")
+        pg.fill("[data-contact-form] input[name=email]", "  DANA@EXAMPLE.COM  ")
+        pg.click("[data-contact-form] button")
+        pg.wait_for_selector("text=Already added: Dana Ruiz")
+        self.assertEqual(pg.locator(".contact-duplicate").count(), 1)
+        self.assertEqual(pg.locator("[data-contact-form] button").count(), 1)
+        self.assertEqual(len(self.listed("Duplicateco")["contacts"]), 1)
+        pg.click("[data-contact-open]")
+        self.assertEqual(pg.locator("[data-contact-row]").count(), 1)
+        self.assertEqual(pg.evaluate("document.activeElement.dataset.contactRow"), str(pg.locator("[data-contact-row]").get_attribute("data-contact-row")))
         self.assertEqual(self.errors, [])
 
     def test_csv_import(self):
@@ -433,6 +529,83 @@ class UI(unittest.TestCase):
         pg.click("[data-view=board]"); pg.click(".card >> text=Initech")
         pg.click("[data-del-interview]")
         pg.wait_for_selector("text=No interviews scheduled yet.")
+        self.assertEqual(self.errors, [])
+
+    def test_pulse_weekly_comparison_line(self):
+        import datetime as dt
+        pg = self.page()
+        now = dt.date.today()
+        monday = now - dt.timedelta(days=now.weekday())
+        previous_monday = monday - dt.timedelta(days=7)
+        # Create the jobs with controlled creation timestamps, which seed their Applied events.
+        jobs, events = [], []
+        for i, (company, date) in enumerate((("This Week Co", monday), ("Last Week Co", previous_monday)), 1):
+            stamp = int(dt.datetime.combine(date, dt.time(12), dt.timezone.utc).timestamp())
+            jobs.append({"id": i, "company": company, "title": "Analyst", "location": "", "pay": "", "url": "",
+                         "posted_on": "", "description": "", "stage": 1, "max_stage": 1, "closed_reason": None,
+                         "follow_up_on": None, "stage_changed_at": stamp, "created_at": stamp, "updated_at": stamp, "source": ""})
+            events.append({"id": i, "job_id": i, "at": stamp, "kind": "created", "text": "Applied."})
+        self.s.call("POST", "/api/restore", {"app": "jobledger", "version": 1, "jobs": jobs, "events": events})
+        pg.click("[data-view=pulse]")
+        pg.wait_for_selector(".weeks")
+        self.assertIn("1 application this week, 1 last week.", pg.inner_text("section:has(h3:text('Applications per week'))"))
+        self.assertEqual([n for _, n in self.week_pairs(pg.get_attribute(".weeks", "aria-label"))], [0, 0, 0, 0, 0, 0, 1, 1])
+        # Keep the time phrase fixed when its count is zero or plural.
+        jobs[1]["created_at"] = int(dt.datetime.combine(previous_monday - dt.timedelta(days=7), dt.time(12), dt.timezone.utc).timestamp())
+        jobs[1]["stage_changed_at"] = jobs[1]["created_at"]
+        events[1]["at"] = jobs[1]["created_at"]
+        jobs.append({**jobs[1], "id": 3, "company": "Last Week Co 2"})
+        events.append({**events[1], "id": 3, "job_id": 3})
+        self.s.call("POST", "/api/restore", {"app": "jobledger", "version": 1, "jobs": jobs, "events": events})
+        pg.reload()
+        pg.click("[data-view=pulse]")
+        panel = pg.inner_text("section:has(h3:text('Applications per week'))")
+        self.assertIn("1 application this week, 0 last week.", panel)
+
+        for index, job in enumerate(jobs[1:], 2):
+            job["created_at"] = int(dt.datetime.combine(previous_monday, dt.time(12), dt.timezone.utc).timestamp())
+            job["stage_changed_at"] = job["created_at"]
+            events[index - 1]["at"] = job["created_at"]
+        self.s.call("POST", "/api/restore", {"app": "jobledger", "version": 1, "jobs": jobs, "events": events})
+        pg.reload()
+        pg.click("[data-view=pulse]")
+        self.assertIn("1 application this week, 2 last week.", pg.inner_text("section:has(h3:text('Applications per week'))"))
+        self.assertEqual(self.errors, [])
+
+    def test_pulse_week_chart_names_each_week(self):
+        # Issue #346: the chart is one role=img, so its label has to name every week and its number —
+        # a week with 0 applications included — instead of eight bare numbers. The last entry is the
+        # current week, and the sentence above the chart keeps its wording.
+        import datetime as dt
+        pg = self.page()
+        now = dt.date.today()
+        monday = now - dt.timedelta(days=now.weekday())
+        quiet_monday = monday - dt.timedelta(days=7)
+        three_weeks_back = monday - dt.timedelta(days=21)
+        # one application this week, one three weeks back: last week has 0 and must still be named
+        jobs, events = [], []
+        for i, (company, date) in enumerate((("This Week Co", monday), ("Three Weeks Co", three_weeks_back)), 1):
+            stamp = int(dt.datetime.combine(date, dt.time(12), dt.timezone.utc).timestamp())
+            jobs.append({"id": i, "company": company, "title": "Analyst", "location": "", "pay": "", "url": "",
+                         "posted_on": "", "description": "", "stage": 1, "max_stage": 1, "closed_reason": None,
+                         "follow_up_on": None, "stage_changed_at": stamp, "created_at": stamp, "updated_at": stamp, "source": ""})
+            events.append({"id": i, "job_id": i, "at": stamp, "kind": "created", "text": "Applied."})
+        self.s.call("POST", "/api/restore", {"app": "jobledger", "version": 1, "jobs": jobs, "events": events})
+        pg.reload()
+        pg.click("[data-view=pulse]")
+        pg.wait_for_selector(".weeks")
+        label = pg.get_attribute(".weeks", "aria-label")
+        pairs = self.week_pairs(label)
+        self.assertEqual(len(pairs), 8, label)
+        # the named span runs from the first week in the history to the current one
+        self.assertEqual(pairs[0][0], self.week_name(pg, monday - dt.timedelta(days=7 * 7)), label)
+        self.assertEqual(pairs[-1][0], self.week_name(pg, monday), label)
+        self.assertEqual(pairs[-1][1], 1, label)
+        # a week with no applications is named with its 0, not skipped
+        self.assertEqual(pairs[-2], (self.week_name(pg, quiet_monday), 0), label)
+        self.assertEqual(pairs[-4], (self.week_name(pg, three_weeks_back), 1), label)
+        # the sentence above the chart keeps its wording
+        self.assertIn("1 application this week, 0 last week.", pg.inner_text("section:has(h3:text('Applications per week'))"))
         self.assertEqual(self.errors, [])
 
     def test_past_interview_one_tap_follow_up(self):
@@ -917,6 +1090,32 @@ class UI(unittest.TestCase):
         self.assertTrue(pg.evaluate("document.activeElement.matches('[data-add]')"))
         self.assertEqual(self.errors, [])
 
+    def test_focus_on_job_add_and_restore_confirm(self):
+        # Opening these views replaces #view's contents; focus must remain in the
+        # view or move to a meaningful control instead of falling back to <body>.
+        pg = self.page()
+        self.add(pg, "Focus Co", "Analyst")
+        pg.click("[data-col='1'] .cardbody")
+        pg.wait_for_selector(".hero h2")
+        self.assertFalse(pg.evaluate("document.activeElement === document.body"))
+        self.assertTrue(pg.evaluate("document.getElementById('view').contains(document.activeElement)"))
+
+        pg.click("[data-go=board]")
+        pg.click("[data-add]")
+        pg.wait_for_selector("form[data-form=add]")
+        self.assertFalse(pg.evaluate("document.activeElement === document.body"))
+        self.assertTrue(pg.evaluate("document.getElementById('view').contains(document.activeElement)"))
+
+        pg.click("[data-cancel-form]")
+        pg.click("[data-view=data]")
+        backup = Path(tempfile.mkdtemp()) / "backup.json"
+        backup.write_text(json.dumps({"app": "jobledger", "jobs": [], "events": []}))
+        pg.set_input_files("[data-restore-file]", str(backup))
+        pg.wait_for_selector("[data-restore-yes]")
+        self.assertFalse(pg.evaluate("document.activeElement === document.body"))
+        self.assertTrue(pg.evaluate("document.getElementById('view').contains(document.activeElement)"))
+        self.assertEqual(self.errors, [])
+
     def test_touch_board_hint(self):
         # Req. 9: on touch devices the board hint must not describe drag-and-drop
         ctx = self.browser.new_context(viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
@@ -1219,6 +1418,51 @@ class UI(unittest.TestCase):
             self.assertIn("Move a job here from its Move button", tp.inner_text(f"[data-col='{i}'] .empty"))
         self.assertEqual(self.errors, [])
         ctx.close()
+
+    def test_add_form_remembers_starting_stage_and_source(self):
+        pg = self.page()
+        pg.click("[data-add]")
+        pg.fill("input[name=company]", "First Co")
+        pg.fill("input[name=title]", "Analyst")
+        pg.fill("input[name=source]", "Referral")
+        pg.select_option("select[name=stage]", label="Saved")
+        pg.click("form[data-form=add] button[type=submit]")
+        pg.wait_for_selector(".hero h2")
+        pg.click("[data-go=board]")
+        pg.click("[data-add]")
+        self.assertEqual(pg.input_value("input[name=company]"), "")
+        self.assertEqual(pg.input_value("input[name=title]"), "")
+        self.assertEqual(pg.input_value("input[name=url]"), "")
+        self.assertEqual(pg.input_value("input[name=source]"), "Referral")
+        self.assertEqual(pg.input_value("select[name=stage]"), "0")
+        pg.context.close()
+
+    def test_add_form_remembers_applied_stage(self):
+        # Review of #280: a stage-1 ('Applied') add must be remembered, not fall back to Saved.
+        pg = self.page()
+        pg.click("[data-add]")
+        pg.fill("input[name=company]", "Applied Co")
+        pg.fill("input[name=title]", "Analyst")
+        pg.select_option("select[name=stage]", label="Applied")
+        pg.click("form[data-form=add] button[type=submit]")
+        pg.wait_for_selector(".hero h2")
+        pg.click("[data-go=board]")
+        pg.click("[data-add]")
+        self.assertEqual(pg.input_value("select[name=stage]"), "1")
+        pg.context.close()
+
+    def test_add_form_storage_failure_does_not_block_add(self):
+        pg = self.page()
+        pg.evaluate("Object.defineProperty(Storage.prototype, 'setItem', { configurable: true, value() { throw new Error('storage denied'); } })")
+        pg.click("[data-add]")
+        pg.fill("input[name=company]", "Storage Co")
+        pg.fill("input[name=title]", "Analyst")
+        pg.fill("input[name=source]", "Referral")
+        pg.select_option("select[name=stage]", label="Saved")
+        pg.click("form[data-form=add] button[type=submit]")
+        pg.wait_for_selector(".hero h2")
+        self.assertEqual(self.listed("Storage Co")["stage"], 0)
+        pg.context.close()
 
     def toast_text(self, pg, want):
         """Wait for the toast region to carry exactly want (Issue #112 sets it a frame after the call)."""
