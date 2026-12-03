@@ -1,4 +1,10 @@
-import json, threading, time, unittest, urllib.error, urllib.request
+import json, sys, threading, time, unittest, urllib.error, urllib.request
+from pathlib import Path
+
+# `python3 tests/test_api.py` puts tests/ (not the repo root) on sys.path; add the root so
+# `from jobledger.api import make_app` resolves the same way it does under unittest discover.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
 import uvicorn
 from jobledger.api import make_app
 
@@ -48,6 +54,23 @@ class Api(unittest.TestCase):
         self.assertEqual(j(c("POST", "/api/restore", snap))[0], 200)
         self.assertEqual(c("DELETE", f"/api/jobs/{i}")[0], 204)
         self.assertEqual(c("GET", f"/api/jobs/{i}")[0], 404)
+
+    def test_close_without_note_then_note_travels_in_backup(self):
+        # Issue #269: closing is one call and needs no note. A note added afterwards is an ordinary
+        # note event, so it rides in the backup and comes back with a restore like any other.
+        c = self.s.call
+        i = j(c("POST", "/api/jobs", {"company": "Closed Note Co", "title": "Analyst"}))[1]["id"]
+        st, closed = j(c("POST", f"/api/jobs/{i}/close", {"reason": "ghosted"}))
+        self.assertEqual((st, closed["closed_reason"]), (200, "ghosted"))
+        self.assertNotIn("note", [e["kind"] for e in j(c("GET", f"/api/jobs/{i}"))[1]["events"]])
+        st, noted = j(c("POST", f"/api/jobs/{i}/notes", {"text": "Went with an internal candidate"}))
+        self.assertEqual(st, 201)
+        self.assertIn(("note", "Went with an internal candidate"), [(e["kind"], e["text"]) for e in noted["events"]])
+        snap = j(c("GET", "/api/backup"))[1]
+        self.assertEqual(j(c("POST", "/api/restore", snap))[0], 200)
+        after = j(c("GET", f"/api/jobs/{i}"))[1]
+        self.assertEqual(after["closed_reason"], "ghosted")
+        self.assertIn(("note", "Went with an internal candidate"), [(e["kind"], e["text"]) for e in after["events"]])
 
     def test_resume_and_match(self):
         c = self.s.call

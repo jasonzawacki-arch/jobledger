@@ -83,6 +83,11 @@ class UI(unittest.TestCase):
         _, raw = self.s.call("GET", "/api/jobs")
         return next(x for x in json.loads(raw) if x["company"] == company)
 
+    def events(self, job_id):
+        """The job's events as the API returns them, as (kind, text) pairs."""
+        _, raw = self.s.call("GET", "/api/jobs/%d" % job_id)
+        return [(e["kind"], e["text"]) for e in json.loads(raw)["events"]]
+
     def add(self, pg, company, title, stage="Applied"):
         pg.click("[data-add]")
         pg.fill("input[name=company]", company); pg.fill("input[name=title]", title)
@@ -159,6 +164,74 @@ class UI(unittest.TestCase):
         pg.click("[data-delete]"); pg.click("[data-delete-yes]")
         pg.wait_for_selector(".board")
         self.assertEqual(pg.locator(".card").count(), 0)
+        self.assertEqual(self.errors, [])
+
+    def test_close_is_one_tap_and_the_note_comes_after(self):
+        # Issue #269: closing still takes one tap and asks for no note. The reopen banner then
+        # carries a collapsed "Add a note" link; the note it adds is an ordinary note event.
+        pg = self.page()
+        self.add(pg, "Reject Co", "Analyst")
+        pg.click(".card >> text=Reject Co")
+        pg.wait_for_selector("[data-close=rejected]")
+        self.assertEqual(pg.locator("[data-close-note-form]").count(), 0)  # no form before closing
+        pg.click("[data-close=rejected]")
+        pg.wait_for_selector(".banner >> text=off your board")
+        job = next(x for x in json.loads(self.s.call("GET", "/api/jobs?closed=1")[1]) if x["company"] == "Reject Co")
+        self.assertEqual(job["closed_reason"], "rejected")          # one tap closed it
+        self.assertNotIn("note", [k for k, _ in self.events(job["id"])])  # and no note was asked for
+        self.assertEqual(pg.locator("[data-close-note-form]").count(), 0)  # the note stayed collapsed
+        # cancelling the collapsed link leaves the history without a note
+        pg.click("[data-note-toggle]")
+        pg.wait_for_selector("[data-close-note-form]")
+        pg.click("[data-note-cancel]")
+        pg.wait_for_selector("[data-close-note-form]", state="detached")
+        self.assertNotIn("note", [k for k, _ in self.events(job["id"])])
+        # the note goes on the timeline as a normal note event
+        pg.click("[data-note-toggle]")
+        pg.wait_for_selector("[data-close-note-form]")
+        pg.fill("[data-close-note-form] textarea", "Went with an internal candidate")
+        pg.click("[data-close-note-form] button[type=submit]")
+        pg.wait_for_selector(".tl >> text=Went with an internal candidate")
+        self.assertIn("note", pg.inner_text(".tl"))
+        self.assertEqual(pg.locator("[data-close-note-form]").count(), 0)
+        self.assertIn(("note", "Went with an internal candidate"), self.events(job["id"]))
+        self.assertEqual(self.errors, [])
+
+    def test_close_note_survives_backup_and_restore(self):
+        # Issue #269: the note added after closing is part of the history, so it travels in the
+        # backup and comes back with a restore like any other note.
+        pg = self.page()
+        self.add(pg, "Kept Co", "Analyst")
+        pg.click(".card >> text=Kept Co")
+        pg.click("[data-close=withdrawn]")
+        pg.wait_for_selector(".banner")
+        pg.click("[data-note-toggle]")
+        pg.wait_for_selector("[data-close-note-form]")
+        pg.fill("[data-close-note-form] textarea", "Took another offer")
+        pg.click("[data-close-note-form] button[type=submit]")
+        pg.wait_for_selector(".tl >> text=Took another offer")
+        pg.click("[data-view=data]")
+        with pg.expect_download() as dl:
+            pg.click("[data-backup]")
+        path = dl.value.path()
+        # the backup is the only copy left: delete the job, then restore the file
+        pg.click("[data-view=board]")
+        if pg.locator(".closed-list .card").count() == 0:
+            pg.click("[data-toggle-closed]")
+        pg.click(".closed-list .card >> text=Kept Co")
+        pg.click("[data-delete]"); pg.click("[data-delete-yes]")
+        pg.wait_for_selector(".board")
+        self.assertEqual(pg.locator(".card").count(), 0)
+        pg.click("[data-view=data]")
+        pg.set_input_files("[data-restore-file]", path)
+        pg.click("[data-restore-yes]")
+        pg.wait_for_selector(".toast.on")
+        pg.click("[data-view=board]")
+        if pg.locator(".closed-list .card").count() == 0:
+            pg.click("[data-toggle-closed]")
+        pg.click(".closed-list .card >> text=Kept Co")
+        pg.wait_for_selector(".tl >> text=Took another offer")
+        self.assertEqual(pg.locator(".tl .kind").count(), 1)
         self.assertEqual(self.errors, [])
 
     def test_resume_match_flow(self):
