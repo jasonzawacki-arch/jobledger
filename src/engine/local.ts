@@ -4,6 +4,7 @@
 // backup moves freely between the phone and the server.
 import { match as runMatch } from './matcher';
 import { DEFAULT_MODEL, SYSTEM, diffParts, guard } from './rewrite';
+import { CSV_MAX_BYTES } from '../limits';
 import { gateMessage, importGateMessage, isPro } from '../pro';
 
 export interface JobRow {
@@ -40,7 +41,7 @@ const CLOSED_TEXT: Record<string, string> = { rejected: 'Rejected.', withdrawn: 
 const LIMITS: Record<string, number> = { company: 120, title: 160, location: 120, pay: 80, url: 500, posted_on: 10, description: 60000, source: 80 };
 const EDITABLE = ['company', 'title', 'location', 'pay', 'url', 'posted_on', 'description', 'source'] as const;
 type Editable = typeof EDITABLE[number];
-const RESUME_LIMIT = 40000, IMPORT_MAX_ROWS = 2000, IMPORT_MAX_BYTES = 2_000_000;
+const RESUME_LIMIT = 40000, IMPORT_MAX_ROWS = 2000;
 export const DEFAULT_PREP = [
   'Re-read the posting and note three requirements to speak to',
   'Prepare a two-minute summary of your background',
@@ -516,7 +517,7 @@ export class Engine {
   }
   importCsv(text: unknown): { imported: number } {
     if (typeof text !== 'string' || !text.trim()) throw new Bad('The file is empty');
-    if (new TextEncoder().encode(text).length > IMPORT_MAX_BYTES) throw new Bad('The file is too large');
+    if (new TextEncoder().encode(text).length > CSV_MAX_BYTES) throw new Bad('The file is too large');
     const table = parseCsv(text.replace(/^\ufeff/, ''));
     const header = table.shift();
     if (!header || !header.some((h) => h)) throw new Bad('The file has no header row');
