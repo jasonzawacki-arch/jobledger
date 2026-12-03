@@ -122,7 +122,14 @@ function renderTabs(): void {
 function renderStrip(): void {
   // Req. 12 (U-2): at phone widths the strip doubles as the board's column jumper
   // (data-jump handled in the click/keydown listeners below; .board snap columns in style.css).
-  stripEl.innerHTML = STAGES.map((n, i) => `<div style="--c:${stColor(i)}" data-jump="${i}" role="button" tabindex="0" aria-label="Show the ${n} column"><span>${n}</span><b>${active().filter((j) => j.stage === i).length}</b></div>`).join('');
+  stripEl.innerHTML = STAGES.map((n, i) => `<div style="--c:${stColor(i)}" data-jump="${i}" role="button" tabindex="0" aria-label="Show the ${n} column"><span>${n}</span><b>${active().filter((j) => j.stage === i).length}</b></div>`).join('')
+    // Issue #114 (W3): what needs follow-up today, on the cover screen. Opens Pulse, where the list is.
+    + dueControl();
+}
+function dueControl(): string {
+  const due = active().filter((j) => j.follow_up_due).length;
+  if (!due) return '';
+  return `<button type="button" class="strip-due" data-view="pulse" aria-label="${due} due follow-up${due === 1 ? '' : 's'}, opens Pulse">${due} due</button>`;
 }
 // Req. 12 (U-2): scroll the board's stage column into view; a no-op when the board
 // is not on screen or all columns already fit (wide layouts).

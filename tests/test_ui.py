@@ -326,6 +326,37 @@ class UI(unittest.TestCase):
         pg.wait_for_selector("text=No interviews scheduled yet.")
         self.assertEqual(self.errors, [])
 
+    def test_strip_due_control(self):
+        # Issue #114 (W3): the cover-screen stage strip shows how many open follow-ups are due as a
+        # labelled control that opens Pulse; with none due the control is absent.
+        import datetime as dt
+        pg = self.page(w=390, h=800)
+        self.add(pg, "Due Co", "Analyst")
+        self.add(pg, "Later Co", "Analyst")
+        self.assertEqual(pg.locator("#strip .strip-due").count(), 0)
+        yesterday = (dt.date.today() - dt.timedelta(days=1)).isoformat()
+        pg.click(".card >> text=Due Co")
+        pg.fill("[data-fu]", yesterday)
+        pg.wait_for_selector(".tl >> text=Follow-up set")
+        pg.click("[data-go=board]")
+        due = pg.locator("#strip .strip-due")
+        self.assertEqual(due.count(), 1)
+        self.assertEqual(due.inner_text().strip(), "1 due")
+        self.assertTrue(due.get_attribute("aria-label").startswith("1 due"), due.get_attribute("aria-label"))
+        self.assertGreaterEqual(due.evaluate("el => el.getBoundingClientRect().height"), 48, "phone target")
+        due.click()
+        pg.wait_for_selector("text=Applications per week")
+        self.assertEqual(pg.get_attribute("#tab-pulse", "aria-selected"), "true")
+        self.assertIn("Due Co", pg.inner_text("section:has(h3:text('Follow-ups due'))"))
+        self.assertNotIn("Later Co", pg.inner_text("section:has(h3:text('Follow-ups due'))"))
+        # clearing the date takes the control away again
+        pg.click("[data-view=board]")
+        pg.click(".card >> text=Due Co"); pg.click("[data-fu-clear]")
+        pg.wait_for_selector("#strip .strip-due", state="detached")
+        pg.click("[data-go=board]")
+        self.assertEqual(pg.locator("#strip .strip-due").count(), 0)
+        self.assertEqual(self.errors, [])
+
     def test_drag_and_drop(self):
         pg = self.page()
         self.add(pg, "Dragco", "Analyst")
