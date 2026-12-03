@@ -372,6 +372,26 @@ class UI(unittest.TestCase):
         pg.wait_for_selector(".weeks")
         self.assertIn("1 application this week, 1 last week.", pg.inner_text("section:has(h3:text('Applications per week'))"))
         self.assertEqual(pg.get_attribute(".weeks", "aria-label"), "Applications per week, last 8 weeks: 0, 0, 0, 0, 0, 0, 1, 1")
+        # Keep the time phrase fixed when its count is zero or plural.
+        jobs[1]["created_at"] = int(dt.datetime.combine(previous_monday - dt.timedelta(days=7), dt.time(12), dt.timezone.utc).timestamp())
+        jobs[1]["stage_changed_at"] = jobs[1]["created_at"]
+        events[1]["at"] = jobs[1]["created_at"]
+        jobs.append({**jobs[1], "id": 3, "company": "Last Week Co 2"})
+        events.append({**events[1], "id": 3, "job_id": 3})
+        self.s.call("POST", "/api/restore", {"app": "jobledger", "version": 1, "jobs": jobs, "events": events})
+        pg.reload()
+        pg.click("[data-view=pulse]")
+        panel = pg.inner_text("section:has(h3:text('Applications per week'))")
+        self.assertIn("1 application this week, 0 last week.", panel)
+
+        for index, job in enumerate(jobs[1:], 2):
+            job["created_at"] = int(dt.datetime.combine(previous_monday, dt.time(12), dt.timezone.utc).timestamp())
+            job["stage_changed_at"] = job["created_at"]
+            events[index - 1]["at"] = job["created_at"]
+        self.s.call("POST", "/api/restore", {"app": "jobledger", "version": 1, "jobs": jobs, "events": events})
+        pg.reload()
+        pg.click("[data-view=pulse]")
+        self.assertIn("1 application this week, 2 last week.", pg.inner_text("section:has(h3:text('Applications per week'))"))
         self.assertEqual(self.errors, [])
 
     def test_past_interview_one_tap_follow_up(self):
