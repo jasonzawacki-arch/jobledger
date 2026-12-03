@@ -123,6 +123,13 @@ class SearchHint(unittest.TestCase):
         never appeared on the typing path. Source check, like tests/test_move_guards.py: the hint lives in
         the browser bundle, which these unit tests do not run."""
         src = (ROOT / "src/app.ts").read_text()
+        # The count comes from S.hits, which carries the ids from /api/search — closed jobs included (the
+        # engines do not filter on closed_reason, proven by test_contact_interview_and_note_text… above).
+        self.assertIn("${S.hits!.size ?", src)
+        # The hint is emitted only when at least one *closed* job is in the result set. `c` must be the
+        # closed list filtered by the same `shown` predicate the board uses, so a rewrite to the open
+        # list (or to [] ) would keep the hint string but drop the closed match — and fail this.
+        self.assertIn("const c = closed().filter(shown);", src)
         self.assertIn("${c.length ? ', including closed ones' : ''}", src)
         self.assertNotIn("!S.showClosed ? ', including closed ones'", src)
 

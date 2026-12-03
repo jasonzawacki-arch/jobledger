@@ -34,7 +34,7 @@ const MODE: 'server' | 'phone' | 'demo' | 'play' = BUILD === 'phone' && REMOTE ?
 type View = 'board' | 'job' | 'pulse' | 'data';
 /** Issue #293: the shared fields a duplicate carries into the add form. Title, notes, contacts,
     interviews and any follow-up stay with the original; nothing is saved until the user submits. */
-type AddPrefill = Pick<Job, 'company' | 'location' | 'source' | 'pay' | 'url'>;
+type AddPrefill = Pick<Job, 'company' | 'location' | 'source' | 'pay' | 'url' | 'description'>;
 interface State {
   view: View; jobs: Job[]; sel: number | null; detail: Job | null; pulse: Pulse | null; match: Match | null; resume: string;
   showClosed: boolean; form: 'add' | 'edit' | null; prefill: AddPrefill | null; confirmDelete: boolean; pendingRestore: any | null;
@@ -478,6 +478,10 @@ function pulseView(): string {
   const due = p.follow_ups_due.map((d) => `<div class="fu"><span><b>${esc(d.company)}</b><br><small class="mute">${esc(d.title)} · ${esc(d.stage_name)} · ${d.follow_up_on ? 'follow-up ' + esc(isoDay(d.follow_up_on)) : plural(d.idle_days, 'day') + ' quiet'}</small></span><button class="btn" data-open="${d.id}">Open</button></div>`).join('');
   const soon = p.upcoming_interviews.map((u) => `<div class="fu"><span><b>${esc(whenLocal(u.starts_at))}</b><br><small class="mute">${esc(u.label || 'Interview')} · ${esc(u.company)} · ${esc(u.title)}${u.prep_total ? ` · Prep ${u.prep_done} of ${u.prep_total}` : ''}</small></span><span class="btns">${calLink(u.calendar_link) ? `<a class="btn" href="${esc(calLink(u.calendar_link))}" target="_blank" rel="noopener noreferrer">Add to calendar</a>` : ''}<button class="btn" data-open="${u.job_id}">Open</button></span></div>`).join('');
   const wmax = Math.max(...p.weekly_applied.map((w) => w.applied), 1);
+  const weeklyHistory = p.weekly_applied.slice(-2);
+  const weeklySummary = p.weekly_applied.some((w) => w.applied > 0)
+    ? `<p class="hint" style="margin:0 0 8px">${plural(weeklyHistory[weeklyHistory.length - 1]?.applied ?? 0, 'application')} this week, ${weeklyHistory[weeklyHistory.length - 2]?.applied ?? 0} last week.</p>`
+    : '';
   const weeks = p.weekly_applied.map((w, i) => `<div class="wk" title="Week of ${esc(isoDay(w.week_of))}: ${plural(w.applied, 'application')}"><b>${w.applied || ''}</b><span style="height:calc((100% - 40px) * ${(w.applied / wmax).toFixed(3)})"></span><small>${i === p.weekly_applied.length - 1 ? 'Now' : esc(shortDay(w.week_of))}</small></div>`).join('');
   const src = p.by_source.map((r) => `<tr><td>${esc(r.source)}</td><td class="num">${r.applied}</td><td class="num">${r.heard_back}</td><td class="num">${Math.round((r.heard_back / r.applied) * 100)}%</td></tr>`).join('');
   return `<div class="tiles">
@@ -488,7 +492,7 @@ function pulseView(): string {
   <div class="two">
     <section class="panel"><h3>Coming up</h3>${soon || '<div class="empty">No interviews in the next two weeks.</div>'}</section>
     <section class="panel"><h3>Follow-ups due</h3>${due || '<div class="empty">Nothing is waiting. Nice.</div>'}</section>
-    <section class="panel"><h3>Applications per week</h3><div class="weeks" role="img" aria-label="Applications per week, last 8 weeks: ${p.weekly_applied.map((w) => w.applied).join(', ')}">${weeks}</div></section>
+    <section class="panel"><h3>Applications per week</h3>${weeklySummary}<div class="weeks" role="img" aria-label="Applications per week, last 8 weeks: ${p.weekly_applied.map((w) => w.applied).join(', ')}">${weeks}</div></section>
     <section class="panel"><h3>How far applications get</h3><div class="mono mute">Jobs that ever reached this stage</div>
       ${STAGES.map((n, i) => `<div class="bar"><span>${n}</span><span class="trk"><i style="--c:${stColor(i)};width:${(p.reached[i] / max) * 100}%"></i></span><b>${p.reached[i]}</b></div>`).join('')}
       <p class="hint" style="margin:0">${closedTotal ? `Closed: ${p.closed.rejected} rejected, ${p.closed.ghosted} no response, ${p.closed.withdrawn} withdrawn.` : 'Nothing closed yet.'}</p>
@@ -676,7 +680,7 @@ document.addEventListener('click', async (ev) => {
     const id = Number(d.cardFu);
     const when = plusDaysIso(7);
     const j = await guard(() => api.update(id, { follow_up_on: when }));
-    if (j) toast(`Follow-up set for ${isoDay(when)}.`);
+    if (j) { toast(`Follow-up set for ${isoDay(when)}.`); haptic('tick'); } // H-3: the "+1 week follow-up" is a stepper
     await reload(); return;
   }
   if (d.cardContacted !== undefined) { // Issue #46 (A-6): board shortcut — stamp the first contact
@@ -685,6 +689,7 @@ document.addEventListener('click', async (ev) => {
     if (j) {
       const c = (j.contacts ?? []).find((x) => x.id === cid);
       toast(c ? `Marked ${c.name} contacted today.` : 'Marked contacted today.');
+      haptic('confirm'); // H-2: "Contacted today"
     }
     await reload(); return;
   }
@@ -699,7 +704,7 @@ document.addEventListener('click', async (ev) => {
     if (S.view === 'pulse') await guard(refresh);
   } else if (d.open) { markHintSeen(); await open(Number(d.open)); return; }
   else if (d.go) { focusView(); S.view = d.go as View; S.form = null; S.prefill = null; }
-  else if (d.add !== undefined) { if (S.form === 'add') focusSelector('[data-add]'); S.form = S.form === 'add' ? null : 'add'; S.prefill = null; S.error = ''; }
+  else if (d.add !== undefined) { if (S.form === 'add') focusSelector('[data-add]'); else focusView(); S.form = S.form === 'add' ? null : 'add'; S.prefill = null; S.error = ''; }
   else if (d.cancelForm !== undefined) { focusSelector(S.form === 'edit' ? '[data-edit]' : '[data-add]'); S.form = null; S.prefill = null; S.error = ''; }
   else if (d.toggleClosed !== undefined) S.showClosed = !S.showClosed;
   else if (d.searchClear !== undefined) { S.query = ''; S.hits = null; render(); document.querySelector<HTMLInputElement>('[data-search]')?.focus(); return; }
@@ -708,11 +713,11 @@ document.addEventListener('click', async (ev) => {
     if (!S.detail.closed_reason && S.detail.stage < STAGES.length - 1) await moveTo(S.sel, S.detail.stage + 1);
     return;
   }
-  else if (d.close && S.sel !== null) { const j = await guard(() => api.close(S.sel!, d.close!)); if (j) { setDetail(j); toast('Moved off your board.'); } await reload(); return; }
+  else if (d.close && S.sel !== null) { const j = await guard(() => api.close(S.sel!, d.close!)); if (j) { setDetail(j); toast('Moved off your board.'); haptic('confirm'); } await reload(); return; } // H-2: closing a job
   else if (d.reopen !== undefined && S.sel !== null) { const j = await guard(() => api.reopen(S.sel!)); if (j) { setDetail(j); toast('Back on your board.'); } await reload(); return; }
   else if (d.edit !== undefined) { S.form = 'edit'; S.error = ''; }
   else if (d.duplicate !== undefined && S.detail) { // Issue #293: open the add form, prefilled from this job
-    S.prefill = { company: S.detail.company, location: S.detail.location, source: S.detail.source, pay: S.detail.pay, url: S.detail.url };
+    S.prefill = { company: S.detail.company, location: S.detail.location, source: S.detail.source, pay: S.detail.pay, url: S.detail.url, description: S.detail.description };
     S.form = 'add'; S.view = 'board'; S.error = ''; focusView();
   }
   else if (d.delete !== undefined) S.confirmDelete = true;
@@ -723,7 +728,9 @@ document.addEventListener('click', async (ev) => {
     await reload(); return;
   } else if (d.fuClear !== undefined && S.sel !== null) { const j = await guard(() => api.update(S.sel!, { follow_up_on: null })); if (j) setDetail(j); await reload(); return; }
   else if (d.contacted && S.sel !== null) {
-    const j = await guard(() => api.updateContact(S.sel!, Number(d.contacted), { last_contacted_on: todayIso() })); if (j) setDetail(j); await reload(); return;
+    const j = await guard(() => api.updateContact(S.sel!, Number(d.contacted), { last_contacted_on: todayIso() }));
+    if (j) { setDetail(j); toast('Marked contacted today.'); haptic('confirm'); } // H-2: "Contacted today"
+    await reload(); return;
   }
   else if (d.delContact && S.sel !== null) { const j = await guard(() => api.delContact(S.sel!, Number(d.delContact))); if (j) setDetail(j); await reload(); return; }
   else if (d.delPrep && S.sel !== null) { const j = await guard(() => api.delPrep(S.sel!, Number(d.delPrep))); if (j) setDetail(j); render(); return; }
@@ -782,6 +789,7 @@ document.addEventListener('click', async (ev) => {
     if (!r) return;
     S.pendingRestore = null; S.sel = null; S.detail = null;
     toast(`Restored ${plural(r.jobs, 'job')}.`);
+    haptic('confirm'); // H-2: the final confirm of a restore
     await reload(); return;
   } else if (d.signout !== undefined) { setToken(''); S.needToken = true; }
   render();
@@ -805,12 +813,12 @@ document.addEventListener('submit', async (ev) => {
     const fd = new FormData(f);
     const d = { starts_at: String(fd.get('starts_at') || ''), minutes: Number(fd.get('minutes') || 60), label: String(fd.get('label') || ''), place: String(fd.get('place') || '') };
     const j = await guard(() => api.addInterview(S.sel!, d));
-    if (j) { setDetail(j); toast('Interview added.'); } else return;
+    if (j) { setDetail(j); toast('Interview added.'); haptic('confirm'); } else return; // H-2: add interview
     await reload(); return;
   }
   if (f.matches('[data-prep-form]') && S.sel !== null) {
     const j = await guard(() => api.addPrep(S.sel!, String(new FormData(f).get('text') || '')));
-    if (j) setDetail(j);
+    if (j) { setDetail(j); haptic('confirm'); } // H-2: add prep item
     render(); return;
   }
   if (f.matches('[data-where-form]')) {
@@ -891,6 +899,7 @@ document.addEventListener('change', async (ev) => {
     const file = t.files[0];
     const text = await file.text(); // read first, so resetting the input cannot break the read
     t.value = '';
+    focusView();
     try {
       const data = JSON.parse(text);
       if (!data || data.app !== 'jobledger' || !Array.isArray(data.jobs)) throw new Error('That file is not a JobLedger backup.');

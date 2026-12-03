@@ -6,6 +6,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import csv, datetime as dt, io, json, unittest, zoneinfo
 from jobledger.db import Database
 from jobledger.service import DAY, NotFound, Tracker, ValidationError
+from jobledger.reminders import details, interview_details, _posting_line
 
 T0 = 1_800_000_000.0  # fixed start
 
@@ -35,6 +36,8 @@ class Rules(unittest.TestCase):
         with self.assertRaises(ValidationError): t.add_job({"company": "", "title": "x"})
         with self.assertRaises(ValidationError): t.add_job({"company": "A", "title": "x", "url": "javascript:alert(1)"})
         with self.assertRaises(ValidationError): t.add_job({"company": "A", "title": "x", "posted_on": "tomorrow"})
+        # Issue #288: the url rule is case-insensitive, so a job may be saved with an uppercase scheme
+        self.assertEqual(t.add_job({"company": "A", "title": "x", "url": "HTTPS://example.com/job"})["url"], "HTTPS://example.com/job")
 
     def test_stage_moves_log_events_and_track_max(self):
         t, c = make()
@@ -232,9 +235,37 @@ class Reminders(unittest.TestCase):
         unfolded = text.replace("\r\n ", "")
         self.assertIn("SUMMARY:Follow up: Analyst\\; Data \\\\ Ops at Acme\\, Inc.", unfolded)
         self.assertIn("Contact: Zoë Ångström-Nakamura\\, Recruiter\\, Talent\\, z@example.com.", unfolded)
+        self.assertIn("Posting: https://example.com/job", unfolded)  # the posting link is in the details
         self.assertEqual(t.calendar(a["id"]).count("BEGIN:VEVENT"), 1)
         with self.assertRaises(ValidationError): t.calendar(2)  # saved job with no date
         with self.assertRaises(NotFound): t.calendar(99)
+
+    def test_posting_link_survives_any_case_of_the_scheme(self):
+        # Issue #288: the url field accepts any case of the scheme (see _clean), so the calendar
+        # details builders have to as well. HTTPS://example.com/job keeps its Posting line in the
+        # follow-up ics, the interview ics and both Google Calendar links.
+        from urllib.parse import parse_qs, urlsplit
+        t, _ = make()
+        url = "HTTPS://example.com/job"
+        want = f"Posting: {url}"
+        # follow-up ics and its Google link
+        fu = t.add_job({"company": "Fu", "title": "Analyst", "stage": 1, "url": url, "follow_up_on": "2027-02-01"})
+        self.assertIn(want, t.calendar(fu["id"]).replace("\r\n ", ""))
+        self.assertIn(want, parse_qs(urlsplit(t.get_job(fu["id"])["calendar_link"]).query)["details"][0])
+        # interview ics and its Google link
+        iv = t.add_job({"company": "Iv", "title": "Analyst", "stage": 1, "url": url})
+        t.add_interview(iv["id"], {"starts_at": "2027-01-18T14:30"})
+        self.assertIn(want, t.calendar(iv["id"]).replace("\r\n ", ""))
+        self.assertIn(want, parse_qs(urlsplit(t.get_job(iv["id"])["interviews"][0]["calendar_link"]).query)["details"][0])
+
+    def test_a_url_that_is_not_http_or_https_is_still_left_out(self):
+        # Issue #288: only http(s) urls become a Posting line — the same rule the url field enforces
+        # (see _clean). A legacy value that is not http(s) (a restored backup written before the
+        # rule tightened, say) is dropped from both details builders, not shown as a broken link.
+        self.assertIsNone(_posting_line("javascript:alert(1)"))
+        self.assertIsNone(_posting_line(""))
+        self.assertNotIn("Posting:", details({"title": "x", "company": "A", "stage_name": "Applied", "url": "javascript:x"}))
+        self.assertNotIn("Posting:", interview_details({}, {"title": "x", "company": "A", "url": "javascript:x"}))
 
     def test_calendar_uses_the_viewers_zone(self):
         t, _ = make()

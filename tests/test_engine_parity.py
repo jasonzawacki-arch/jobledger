@@ -5,6 +5,9 @@
   the job's status.
 * The pulse's follow-ups due come out most overdue first: the day each came due (its own follow-up
   date, or the day the idle nudge fired), earliest first. A tie keeps the order the list came in.
+* A url field accepts any case of the scheme (clean / _clean), so the calendar details builders
+  must too (postingLine / _posting_line): a lowercase-only check silently drops "Posting:" from
+  every ics and Google Calendar link made from an HTTPS:// job.
 
 The TypeScript half is skipped when Node is not installed."""
 import json, shutil, subprocess, sys, unittest
@@ -13,6 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))  # the repo root, so `python3 tests/test_engine_parity.py` runs like `unittest discover`
 from jobledger.db import Database  # noqa: E402
+from jobledger.reminders import _posting_line  # noqa: E402
 from jobledger.service import Tracker, ValidationError  # noqa: E402
 
 NODE = shutil.which("node")
@@ -201,6 +205,39 @@ class UpcomingPrepParity(unittest.TestCase):
         # another job's checklist is not this job's, and a job with no checklist shows nothing
         self.assertEqual(self._engine([{"job_id": self.other["id"], "done": 1}], jid), {"prep_done": 0, "prep_total": 0})
         self.assertEqual(self._engine([], jid), {"prep_done": 0, "prep_total": 0})
+
+
+# The same url through both languages, so a mismatch in scheme case or acceptance shows up as
+# a differing string (or None for a non-http url). The uppercase HTTP(S) case is the one Issue
+# #288 fixes: clean() / _clean() already accept it, and the posting line has to follow.
+POSTING_CASES = ["HTTPS://example.com/job", "Http://example.com/job", "http://example.com/job",
+                 "https://example.com/job", "javascript:alert(1)", "ftp://example.com/job", ""]
+
+
+@unittest.skipUnless(NODE, "needs node")
+class PostingLineParity(unittest.TestCase):
+    """Issue #288: followDetails / interviewDetails in local.ts and details / interview_details in
+    reminders.py both build their "Posting: <url>" line with one shared check (postingLine /
+    _posting_line). Proving it here proves the line in the follow-up ics, the interview ics and
+    both Google Calendar links too — the same way StageRuleParity proves what Engine.move throws."""
+
+    def _engine(self, urls):
+        out = subprocess.run([NODE, str(ROOT / "tools/ts_eval.mjs"), str(ROOT / "src/engine/local.ts"), "postingLine"],
+                             input=json.dumps([[u] for u in urls]), capture_output=True, text=True, timeout=120, cwd=ROOT)
+        if out.returncode:
+            raise AssertionError(out.stderr)
+        return json.loads(out.stdout)
+
+    def test_the_phone_engine_builds_the_same_posting_line(self):
+        ts = self._engine(POSTING_CASES)
+        self.assertEqual(ts, [_posting_line(u) for u in POSTING_CASES])
+        # the exact text the follow-up and interview details both push, whatever the scheme's case
+        self.assertEqual(ts[0], "Posting: HTTPS://example.com/job")
+        self.assertEqual(ts[1], "Posting: Http://example.com/job")
+        # a scheme that is not http(s) is left out of both, not rendered as a broken link
+        self.assertIsNone(ts[POSTING_CASES.index("javascript:alert(1)")])
+        self.assertIsNone(ts[POSTING_CASES.index("ftp://example.com/job")])
+        self.assertIsNone(ts[POSTING_CASES.index("")])
 
 
 if __name__ == "__main__":

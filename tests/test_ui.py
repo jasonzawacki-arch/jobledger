@@ -353,6 +353,47 @@ class UI(unittest.TestCase):
         pg.wait_for_selector("text=No interviews scheduled yet.")
         self.assertEqual(self.errors, [])
 
+    def test_pulse_weekly_comparison_line(self):
+        import datetime as dt
+        pg = self.page()
+        now = dt.date.today()
+        monday = now - dt.timedelta(days=now.weekday())
+        previous_monday = monday - dt.timedelta(days=7)
+        # Create the jobs with controlled creation timestamps, which seed their Applied events.
+        jobs, events = [], []
+        for i, (company, date) in enumerate((("This Week Co", monday), ("Last Week Co", previous_monday)), 1):
+            stamp = int(dt.datetime.combine(date, dt.time(12), dt.timezone.utc).timestamp())
+            jobs.append({"id": i, "company": company, "title": "Analyst", "location": "", "pay": "", "url": "",
+                         "posted_on": "", "description": "", "stage": 1, "max_stage": 1, "closed_reason": None,
+                         "follow_up_on": None, "stage_changed_at": stamp, "created_at": stamp, "updated_at": stamp, "source": ""})
+            events.append({"id": i, "job_id": i, "at": stamp, "kind": "created", "text": "Applied."})
+        self.s.call("POST", "/api/restore", {"app": "jobledger", "version": 1, "jobs": jobs, "events": events})
+        pg.click("[data-view=pulse]")
+        pg.wait_for_selector(".weeks")
+        self.assertIn("1 application this week, 1 last week.", pg.inner_text("section:has(h3:text('Applications per week'))"))
+        self.assertEqual(pg.get_attribute(".weeks", "aria-label"), "Applications per week, last 8 weeks: 0, 0, 0, 0, 0, 0, 1, 1")
+        # Keep the time phrase fixed when its count is zero or plural.
+        jobs[1]["created_at"] = int(dt.datetime.combine(previous_monday - dt.timedelta(days=7), dt.time(12), dt.timezone.utc).timestamp())
+        jobs[1]["stage_changed_at"] = jobs[1]["created_at"]
+        events[1]["at"] = jobs[1]["created_at"]
+        jobs.append({**jobs[1], "id": 3, "company": "Last Week Co 2"})
+        events.append({**events[1], "id": 3, "job_id": 3})
+        self.s.call("POST", "/api/restore", {"app": "jobledger", "version": 1, "jobs": jobs, "events": events})
+        pg.reload()
+        pg.click("[data-view=pulse]")
+        panel = pg.inner_text("section:has(h3:text('Applications per week'))")
+        self.assertIn("1 application this week, 0 last week.", panel)
+
+        for index, job in enumerate(jobs[1:], 2):
+            job["created_at"] = int(dt.datetime.combine(previous_monday, dt.time(12), dt.timezone.utc).timestamp())
+            job["stage_changed_at"] = job["created_at"]
+            events[index - 1]["at"] = job["created_at"]
+        self.s.call("POST", "/api/restore", {"app": "jobledger", "version": 1, "jobs": jobs, "events": events})
+        pg.reload()
+        pg.click("[data-view=pulse]")
+        self.assertIn("1 application this week, 2 last week.", pg.inner_text("section:has(h3:text('Applications per week'))"))
+        self.assertEqual(self.errors, [])
+
     def test_past_interview_one_tap_follow_up(self):
         import datetime as dt
         pg = self.page(w=390, h=844)
@@ -835,6 +876,32 @@ class UI(unittest.TestCase):
         self.assertTrue(pg.evaluate("document.activeElement.matches('[data-add]')"))
         self.assertEqual(self.errors, [])
 
+    def test_focus_on_job_add_and_restore_confirm(self):
+        # Opening these views replaces #view's contents; focus must remain in the
+        # view or move to a meaningful control instead of falling back to <body>.
+        pg = self.page()
+        self.add(pg, "Focus Co", "Analyst")
+        pg.click("[data-col='1'] .cardbody")
+        pg.wait_for_selector(".hero h2")
+        self.assertFalse(pg.evaluate("document.activeElement === document.body"))
+        self.assertTrue(pg.evaluate("document.getElementById('view').contains(document.activeElement)"))
+
+        pg.click("[data-go=board]")
+        pg.click("[data-add]")
+        pg.wait_for_selector("form[data-form=add]")
+        self.assertFalse(pg.evaluate("document.activeElement === document.body"))
+        self.assertTrue(pg.evaluate("document.getElementById('view').contains(document.activeElement)"))
+
+        pg.click("[data-cancel-form]")
+        pg.click("[data-view=data]")
+        backup = Path(tempfile.mkdtemp()) / "backup.json"
+        backup.write_text(json.dumps({"app": "jobledger", "jobs": [], "events": []}))
+        pg.set_input_files("[data-restore-file]", str(backup))
+        pg.wait_for_selector("[data-restore-yes]")
+        self.assertFalse(pg.evaluate("document.activeElement === document.body"))
+        self.assertTrue(pg.evaluate("document.getElementById('view').contains(document.activeElement)"))
+        self.assertEqual(self.errors, [])
+
     def test_touch_board_hint(self):
         # Req. 9: on touch devices the board hint must not describe drag-and-drop
         ctx = self.browser.new_context(viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
@@ -1185,7 +1252,7 @@ class UI(unittest.TestCase):
 
     def test_duplicate_opens_add_form_prefilled(self):
         # Issue #293: applying to a second role at the same company should not retype the
-        # company, location, source, pay or posting link. Duplicate opens the add form
+        # company, location, source, pay, posting link or posting text. Duplicate opens the add form
         # prefilled through the same v() path, leaves the title empty, copies no history and
         # saves nothing until the person submits; the new job lands in Saved with its own
         # timeline and the original is untouched. On a phone the action is a 48px target.
@@ -1197,6 +1264,7 @@ class UI(unittest.TestCase):
         pg.fill("input[name=pay]", "$100k")
         pg.fill("input[name=source]", "Referral")
         pg.fill("input[name=url]", "https://example.com/first")
+        pg.fill("textarea[name=description]", "Build useful tools for customers.")
         pg.click("form[data-form=add] button[type=submit]")
         pg.wait_for_selector(".hero h2")
         # the original gets a follow-up, a note and a person so a stray copy would show
@@ -1221,6 +1289,7 @@ class UI(unittest.TestCase):
         self.assertEqual(pg.input_value("input[name=pay]"), "$100k")
         self.assertEqual(pg.input_value("input[name=source]"), "Referral")
         self.assertEqual(pg.input_value("input[name=url]"), "https://example.com/first")
+        self.assertEqual(pg.input_value("textarea[name=description]"), "Build useful tools for customers.")
         self.assertEqual(pg.input_value("select[name=stage]"), "0")  # lands in Saved
         self.assertEqual(len(json.loads(self.s.call("GET", "/api/jobs")[1])), 1)  # nothing saved yet
         # cancel closes it without adding a job
@@ -1229,6 +1298,7 @@ class UI(unittest.TestCase):
         self.assertEqual(len(json.loads(self.s.call("GET", "/api/jobs")[1])), 1)
 
         # submit creates a second job in Saved by default, with its own empty timeline
+        pg.click("[data-go=board]")
         pg.click(".card >> text=Dupe Co")
         pg.wait_for_selector("[data-duplicate]")
         pg.click("[data-duplicate]")
@@ -1245,6 +1315,7 @@ class UI(unittest.TestCase):
         self.assertEqual(new["pay"], "$100k")
         self.assertEqual(new["source"], "Referral")
         self.assertEqual(new["url"], "https://example.com/first")
+        self.assertEqual(new["description"], "Build useful tools for customers.")
         _, raw = self.s.call("GET", f"/api/jobs/{new['id']}")
         detail = json.loads(raw)
         self.assertIsNone(detail["follow_up_on"])
@@ -1263,6 +1334,7 @@ class UI(unittest.TestCase):
         # phone: the Duplicate action is a 48px target, named for a screen reader
         pp = self.page(w=390, h=800)
         self.add(pp, "Phone Dupe Co", "Role One")
+        pp.click(".card >> text=Phone Dupe Co")
         pp.click(".cardbody")
         pp.wait_for_selector("[data-duplicate]")
         tbtn = pp.locator("[data-duplicate]")
