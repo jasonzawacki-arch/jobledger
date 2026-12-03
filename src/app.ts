@@ -149,6 +149,17 @@ function backupDaysAgo(iso: string | null): number | null {
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
   return Math.round((today - then) / 86400000);
 }
+/** Issue #368: the Data tab label shows a dot when a backup is due, so a reader who never opens the
+    tab is still told. Only the on-device builds (phone and Play) keep data nobody else holds; the server
+    keeps its own file and the demo stores nothing. Due: 14 days since the last backup, or never backed
+    up once there are 5 jobs. A stale backup with no jobs is not nagged about (matches the Data tab nudge). */
+const BACKUP_DUE_MIN_JOBS = 5;
+function backupDue(): boolean {
+  if (MODE !== 'phone' && MODE !== 'play') return false;
+  const age = backupDaysAgo(lastBackupOn());
+  if (age === null) return S.jobs.length >= BACKUP_DUE_MIN_JOBS;
+  return age >= BACKUP_REMINDER_DAYS && S.jobs.length > 0;
+}
 function markBackup(): void {
   try { localStorage.setItem(BACKUP_KEY, todayIso()); } catch { /* ignore */ }
 }
@@ -193,7 +204,10 @@ function renderTabs(): void {
     const counted = v === 'pulse' && due > 0;
     const label = counted ? ` aria-label="Pulse, ${plural(due, 'follow-up')} due"` : '';
     const badge = counted ? ` <span class="tabcount" aria-hidden="true">${due}</span>` : '';
-    return `<button class="tab" id="tab-${v}" role="tab" aria-controls="view" data-view="${v}" aria-selected="${S.view === v}" tabindex="${S.view === v ? 0 : -1}"${label}>${n}${badge}</button>`;
+    // Issue #368: a dot on Data when a backup is due; the name it adds is visually hidden, so the
+    // tab reads "Data (backup due)" to a screen reader and nothing extra shows on screen.
+    const dot = v === 'data' && backupDue() ? ' <span class="tabdot" aria-hidden="true"></span><span class="sr"> (backup due)</span>' : '';
+    return `<button class="tab" id="tab-${v}" role="tab" aria-controls="view" data-view="${v}" aria-selected="${S.view === v}" tabindex="${S.view === v ? 0 : -1}"${label}>${n}${dot}${badge}</button>`;
   }).join('');
   viewEl.setAttribute('aria-labelledby', `tab-${S.view}`);
 }

@@ -1,5 +1,6 @@
 """Browser tests: drive the real UI against a real server. Skipped when Playwright or the built UI is missing."""
 import json, os, sys, tempfile, unittest
+from datetime import datetime, timezone
 from pathlib import Path
 
 # `python3 tests/test_ui.py` puts tests/ (not the repo root) on sys.path; add the root so
@@ -661,6 +662,87 @@ class UI(unittest.TestCase):
         pg.wait_for_selector(".backup-remind")
         self.assertEqual(pg.locator(".backup-when").count(), 0)
         self.assertEqual(self.errors, [])
+
+    def test_backup_due_dot_on_data_tab(self):
+        # Issue #368: the Data tab label gets a dot when a backup is due, so someone who never opens
+        # the tab is told. Phone and Play builds only (they hold the only copy of the data); the server
+        # and demo builds never show it. Clock is stubbed to 2026-12-03 noon UTC.
+        from tests.test_phone import Static
+        now = datetime(2026, 12, 3, 12, 0, tzinfo=timezone.utc)
+        site = Static(DIST.parent / "app")
+        ctx = self.browser.new_context(viewport={"width": 390, "height": 844}, accept_downloads=True)
+        ctx.route("**/api/**", lambda route: route.abort())  # the phone build never calls a server
+        pg = ctx.new_page()
+        pg.on("pageerror", lambda e: self.errors.append(str(e)))
+        pg.clock.set_fixed_time(now.timestamp())
+        pg.goto(site.base)
+        pg.wait_for_selector(".board")
+        dot = pg.locator("#tab-data .tabdot")
+        def backup_days_ago(n):  # the date the app writes, n days before the stubbed today
+            pg.evaluate("(n) => { const t = new Date(); t.setDate(t.getDate() - n);"
+                        " localStorage.setItem('jobledger.lastBackup', `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`); }", n)
+        try:
+            # never backed up, four jobs: nothing to nag about yet
+            for i in range(4):
+                self.add(pg, "Due Co %d" % i, "Analyst")
+            pg.click("[data-view=data]")
+            self.assertEqual(dot.count(), 0)
+            self.assertEqual(pg.locator("#tab-data").inner_text(), "Data")
+            # the fifth job makes a never-backed-up list due
+            pg.click("[data-view=board]")  # [data-add] lives on the board
+            self.add(pg, "Due Co 4", "Analyst")
+            pg.click("[data-view=data]")
+            self.assertEqual(dot.count(), 1)
+            self.assertEqual(pg.get_by_role("tab", name="Data (backup due)").count(), 1)
+            # under 14 days: no dot
+            backup_days_ago(13)
+            pg.click("[data-view=board]"); pg.click("[data-view=data]")
+            self.assertEqual(dot.count(), 0)
+            self.assertEqual(pg.get_by_role("tab", name="Data", exact=True).count(), 1)
+            # 14 days: due again
+            backup_days_ago(14)
+            pg.click("[data-view=board]"); pg.click("[data-view=data]")
+            self.assertEqual(dot.count(), 1)
+            # a download records today and clears the dot
+            with pg.expect_download():
+                pg.click("[data-backup]")
+            pg.wait_for_selector("#toast >> text=Backup downloaded.")
+            pg.click("[data-view=board]"); pg.click("[data-view=data]")
+            self.assertEqual(dot.count(), 0)
+            self.assertEqual(pg.get_by_role("tab", name="Data", exact=True).count(), 1)
+            self.assertEqual(self.errors, [])
+        finally:
+            ctx.close(); site.stop()
+
+    def test_backup_due_dot_never_on_server_or_demo(self):
+        # Issue #368: the server build keeps its own file and the demo stores nothing, so neither
+        # shows the Data tab dot, even when a backup is 20 days old and there are 5 or more jobs.
+        from tests.test_phone import Static
+        pg = self.page()
+        pg.clock.set_fixed_time(datetime(2026, 12, 3, 12, 0, tzinfo=timezone.utc).timestamp())
+        for i in range(5):
+            self.add(pg, "Server Co %d" % i, "Analyst")
+        pg.evaluate("localStorage.setItem('jobledger.lastBackup', '2026-11-13')")
+        pg.click("[data-view=data]")
+        self.assertEqual(pg.locator("#tab-data .tabdot").count(), 0)
+        self.assertEqual(pg.get_by_role("tab", name="Data", exact=True).count(), 1)
+        self.assertEqual(self.errors, [])
+        # the demo build: sample jobs, nothing saved, so it is never due
+        if not (DIST.parent / "app" / "demo" / "index.html").exists():
+            self.skipTest("run python preview/build_preview.py")
+        site = Static(DIST.parent / "app")
+        ctx = self.browser.new_context(viewport={"width": 1280, "height": 900})
+        ctx.route("**/api/**", lambda route: route.abort())
+        demo = ctx.new_page()
+        demo.clock.set_fixed_time(datetime(2026, 12, 3, 12, 0, tzinfo=timezone.utc).timestamp())
+        try:
+            demo.goto(site.base + "demo/")
+            demo.wait_for_selector(".board .card")
+            self.assertGreaterEqual(demo.locator(".card").count(), 5)
+            demo.click("[data-view=data]")
+            self.assertEqual(demo.locator("#tab-data .tabdot").count(), 0)
+        finally:
+            ctx.close(); site.stop()
 
     def test_downloads_toast_their_result(self):
         # Issue #111: on a phone the tap alone gives no feedback, so both download handlers
