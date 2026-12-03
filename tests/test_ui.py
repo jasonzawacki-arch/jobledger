@@ -349,6 +349,20 @@ class UI(unittest.TestCase):
         self.assertIsNone(pg.evaluate("window.__pwned"))
         self.assertIn("<img", pg.inner_text(".card"))
 
+    def test_job_view_escapes_source(self):
+        # Issue #103: the job view's "via" chip must escape the stored source like every other field.
+        pg = self.page()
+        pg.click("[data-add]")
+        pg.fill("input[name=company]", "Src Co"); pg.fill("input[name=title]", "Analyst")
+        pg.fill("input[name=source]", "<img src=x onerror=window.__pwned=1>")
+        pg.click("form[data-form=add] button[type=submit]")
+        pg.wait_for_selector(".hero h2")
+        self.assertIsNone(pg.evaluate("window.__pwned"))
+        self.assertEqual(pg.locator(".hero img").count(), 0)
+        self.assertIn("<img", pg.inner_text(".hero .chips"))
+        self.assertEqual(self.errors, [])
+        pg.context.close()
+
     def test_pulse_and_backup_restore(self):
         pg = self.page()
         self.add(pg, "Alpha", "A"); self.add(pg, "Beta", "B")
