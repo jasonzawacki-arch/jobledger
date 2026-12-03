@@ -8,7 +8,7 @@ A private job application tracker. It needs no account, costs nothing to run and
 | **Server** | in a SQLite file on your computer or a cloud machine | Python 3.11+ and Node 18+ | yes |
 | **[Demo](https://jasonzawacki-arch.github.io/jobledger/demo/)** | nowhere: sample data, reset on reload | a browser | no |
 
-The phone app works on its own. It can also be pointed at your server (on your computer or in the cloud), and a backup file moves your data between them in either direction. A fourth build, `dist/play`, packages the same phone app for Google Play (no service worker, no server/sync/API-key panels, Pro gate); it is a distribution variant of the phone app, not a separate mode.
+The phone app works on its own. It can also be pointed at your server (on your computer or in the cloud), and a backup file moves your data between them in either direction. A fourth build, `dist/play`, packages the same phone app for Google Play (no service worker, no server or API-key panels, Pro gate); it is a distribution variant of the phone app, not a separate mode.
 
 Privacy policy for the Android app: https://jasonzawacki-arch.github.io/jobledger/privacy.html
 
@@ -58,25 +58,7 @@ To use your server from the phone app, open **Data → Where your data is kept**
 
 *Publishing it (once, for whoever owns the repository):* in the repository's **Settings → Pages**, set **Source** to **GitHub Actions**. The `phone app` workflow then builds and publishes the app and the demo on every push to `main`. Any static host works the same way: serve the contents of `dist/app` over https.
 
-### Sync across devices (optional)
-
-The phone app can keep the same jobs on a phone and a computer through your own Google Drive: **Data > Sync with Google Drive**. It is optional; the app and the demo never ask anyone to sign in.
-
-- JobLedger keeps one file in the hidden app folder of your Drive (`jobledger-sync.json`); no JobLedger server is involved. Every job, event, contact, prep item and interview carries its last change time, and the newer change wins record by record. Deletes travel too.
-- With sync on, new records get ids that cannot clash with another device's. The first sync on a device that already has jobs asks whether to combine both (records whose ids clash are renumbered, with their history), use the Drive copy, or replace it.
-- Google access lasts about an hour without a server. While it lasts, changes sync on their own; after that a **Sync** button appears and one tap syncs again.
-
-### Setting up Google sign-in (once, for the person who publishes the app)
-
-Sync stays hidden until the app has a Google OAuth client ID. One ID works for both Daily and JobLedger, because both are published from the same address.
-
-1. Open https://console.cloud.google.com, sign in, and create a project (for example "Daily and JobLedger").
-2. **APIs & Services > Library**: find **Google Drive API** and click **Enable**.
-3. **Google Auth Platform > Get started**: app name, support email, audience **External**, contact email, then **Create**.
-4. **Data Access > Add or remove scopes**: add `https://www.googleapis.com/auth/drive.appdata`, then **Save**. Only this Drive scope is used; it reaches a hidden folder for this app and nothing else in the user's Drive.
-5. **Audience > Test users**: add your own Google account. While the app is in testing, only test users can sign in. To let anyone sign in, click **Publish app**; drive.appdata is a non-sensitive scope, so Google asks only for basic app verification.
-6. **Clients > Create client**: type **Web application**, and under **Authorized JavaScript origins** add `https://jasonzawacki-arch.github.io`. Click **Create** and copy the client ID (it ends in `.apps.googleusercontent.com`).
-7. Put the ID in `GOOGLE_CLIENT_ID` in `src/engine/gsync-config.ts` here and in Daily (`src/gsync-config.ts`), then push. The client ID is not a secret: it names the app to Google.
+**Backup and restore are file-only in v1.** Download a JSON backup (or export a CSV) from the Data tab and restore it on any build. There is no account and no Google sign-in; the app sends nothing anywhere unless you export or share a file.
 
 ## 2. Server (your computer or the cloud)
 
@@ -175,7 +157,7 @@ Rule tests use an injected clock, so "10 idle days" is tested without waiting. B
 
 ## Honest limits
 
-- **Phone app data lives in the browser.** Clearing Chrome's site data or uninstalling the app deletes it, and the phone app does not sync between devices by itself. Keep backups, or connect it to your server.
+- **Phone app data lives in the browser.** Clearing Chrome's site data or uninstalling the app deletes it, and v1 keeps backups as files you move yourself. Keep backups, or connect it to your server.
 - **The server's own page on a phone needs HTTPS** and the computer must be on. `--tailscale` handles the HTTPS part; see above.
 - **Calendar events are copies.** If you change a follow-up date, add it to your calendar again. Re-importing the .ics updates events in calendars that honor event IDs; the Google link always adds a new event.
 - **Single user.** One token at most, no accounts. If you expose it beyond your own machine, put it behind HTTPS and set `JL_TOKEN` (without one, it refuses any host name other than localhost and `JL_HOSTS`). The token is sent as a bearer header and stored in the browser's local storage.
