@@ -91,6 +91,16 @@ class UI(unittest.TestCase):
         pg.wait_for_selector(".hero h2")
         pg.click("[data-go=board]")
 
+    def add_with_follow_up(self, pg, company, title, when):
+        """A board job whose follow-up date is set from the job view, back on the board."""
+        self.add(pg, company, title)
+        pg.click(".card >> text=%s" % company)
+        pg.wait_for_selector("[data-fu]")
+        pg.fill("[data-fu]", when)
+        pg.dispatch_event("[data-fu]", "change")
+        pg.wait_for_selector("#toast >> text=Follow-up date set.")
+        pg.click("[data-go=board]")
+
     def ring(self, pg):
         """The focus ring the focused element actually paints, or None if nothing is focused."""
         return pg.evaluate(FOCUS_RING, FOCUS_SELECTORS)
@@ -340,6 +350,56 @@ class UI(unittest.TestCase):
         pg.click("[data-view=board]"); pg.click(".card >> text=Initech")
         pg.click("[data-del-interview]")
         pg.wait_for_selector("text=No interviews scheduled yet.")
+        self.assertEqual(self.errors, [])
+
+    def test_pulse_tab_counts_due_follow_ups(self):
+        # Issue #144: the Pulse tab carries the engine's own due count as a badge, so a due
+        # follow-up is visible without opening the tab. The count is pulse.follow_ups_due's
+        # length (due today or overdue); a future date never counts, 0 hides the badge, and the
+        # tab's name spells the number out ('Pulse, 2 follow-ups due').
+        pg = self.page()
+        tab = "[data-view=pulse]"
+        def badge():
+            return pg.locator(tab + " .tabcount")
+        # nothing due: no badge, and the tab keeps its plain name
+        self.assertEqual(badge().count(), 0)
+        self.assertIsNone(pg.get_attribute(tab, "aria-label"))
+        today = pg.evaluate("(() => { const t = new Date();"
+                            " return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; })()")
+        future = pg.evaluate("(() => { const t = new Date(); t.setDate(t.getDate() + 30);"
+                             " return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; })()")
+        # a future follow-up is not due: still hidden
+        self.add_with_follow_up(pg, "Future Co", "Analyst", future)
+        self.assertEqual(badge().count(), 0)
+        self.assertIsNone(pg.get_attribute(tab, "aria-label"))
+        # due today: one, spelled out in the label
+        self.add_with_follow_up(pg, "Today Co", "Analyst", today)
+        self.assertEqual(badge().inner_text(), "1")
+        self.assertEqual(pg.get_attribute(tab, "aria-label"), "Pulse, 1 follow-up due")
+        # overdue: two, and the label counts both (the plural form)
+        self.add_with_follow_up(pg, "Overdue Co", "Analyst", "2020-01-01")
+        self.assertEqual(badge().inner_text(), "2")
+        self.assertEqual(pg.get_attribute(tab, "aria-label"), "Pulse, 2 follow-ups due")
+        # the badge is the engine's due list, not a second calculation: /api/pulse and the Pulse
+        # view's Follow-ups due panel both say the same number
+        self.assertEqual(len(json.loads(self.s.call("GET", "/api/pulse")[1])["follow_ups_due"]), 2)
+        pg.click(tab)
+        pg.wait_for_selector("text=Applications per week")
+        self.assertEqual(pg.locator("section:has(h3:text('Follow-ups due')) .fu").count(), 2)
+        # clearing the overdue date drops it from the tab too
+        pg.click("[data-view=board]")
+        pg.click(".card >> text=Overdue Co")
+        pg.wait_for_selector("[data-fu-clear]")
+        pg.click("[data-fu-clear]")
+        pg.wait_for_function("document.querySelector('[data-view=pulse]').getAttribute('aria-label') === 'Pulse, 1 follow-up due'")
+        self.assertEqual(badge().inner_text(), "1")
+        # and clearing the last one hides the badge again
+        pg.click("[data-view=board]")
+        pg.click(".card >> text=Today Co")
+        pg.wait_for_selector("[data-fu-clear]")
+        pg.click("[data-fu-clear]")
+        pg.wait_for_function("!document.querySelector('[data-view=pulse]').hasAttribute('aria-label')")
+        self.assertEqual(badge().count(), 0)
         self.assertEqual(self.errors, [])
 
     def test_drag_and_drop(self):
