@@ -479,8 +479,8 @@ class UI(unittest.TestCase):
             self.assertEqual(status, 201)
         pg.reload(); pg.wait_for_selector(".board")
         pg.click("[data-view=pulse]")
-        pg.wait_for_selector("section:has(h3:text('Coming up')) .fu")
-        rows = pg.locator("section:has(h3:text('Coming up')) .fu")
+        pg.wait_for_selector("section:has(h3:text('Upcoming interviews')) .fu")
+        rows = pg.locator("section:has(h3:text('Upcoming interviews')) .fu")
         self.assertEqual(rows.count(), 3)
         texts = [rows.nth(i).inner_text() for i in range(3)]
         self.assertIn("Today", texts[0])
