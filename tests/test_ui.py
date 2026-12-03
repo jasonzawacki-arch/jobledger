@@ -1065,7 +1065,7 @@ class UI(unittest.TestCase):
         search_rect = pg.evaluate("JSON.parse(JSON.stringify(document.querySelector('.search').getBoundingClientRect()))")
         add_rect = pg.evaluate("JSON.parse(JSON.stringify(document.querySelector('[data-add]').getBoundingClientRect()))")
         self.assertGreaterEqual(add_rect["top"], search_rect["bottom"] - 0.5, "Add button wraps below search")
-        self.assertGreaterEqual(add_rect["height"], 48, "Add job is a 48px target")
+        self.assertGreaterEqual(add_rect["height"], 48, "Add Job is a 48px target")
         self.assertEqual(self.errors, [])
         pg.context.close()
 
@@ -1182,6 +1182,95 @@ class UI(unittest.TestCase):
         pg.wait_for_selector(".hero h2")
         self.assertEqual(self.listed("Storage Co")["stage"], 0)
         pg.context.close()
+
+    def test_duplicate_opens_add_form_prefilled(self):
+        # Issue #293: applying to a second role at the same company should not retype the
+        # company, location, source, pay or posting link. Duplicate opens the add form
+        # prefilled through the same v() path, leaves the title empty, copies no history and
+        # saves nothing until the person submits; the new job lands in Saved with its own
+        # timeline and the original is untouched. On a phone the action is a 48px target.
+        pg = self.page()
+        pg.click("[data-add]")
+        pg.fill("input[name=company]", "Dupe Co")
+        pg.fill("input[name=title]", "First Role")
+        pg.fill("input[name=location]", "Remote")
+        pg.fill("input[name=pay]", "$100k")
+        pg.fill("input[name=source]", "Referral")
+        pg.fill("input[name=url]", "https://example.com/first")
+        pg.click("form[data-form=add] button[type=submit]")
+        pg.wait_for_selector(".hero h2")
+        # the original gets a follow-up, a note and a person so a stray copy would show
+        pg.fill("[data-fu]", "2031-01-02"); pg.dispatch_event("[data-fu]", "change")
+        pg.wait_for_selector("#toast >> text=Follow-up date set.")
+        pg.fill("[data-note-form] textarea", "Spoke to Dana")
+        pg.click("[data-note-form] button")
+        pg.wait_for_selector(".tl >> text=Spoke to Dana")
+        pg.fill("[data-contact-form] input[name=name]", "Dana Lee")
+        pg.click("[data-contact-form] button")
+        pg.wait_for_selector("text=Dana Lee")
+        orig_id = self.listed("Dupe Co")["id"]
+
+        # the Duplicate action carries the shared fields, leaves the title empty, saves nothing
+        btn = pg.locator("[data-duplicate]")
+        self.assertEqual(btn.get_attribute("aria-label"), "Duplicate Dupe Co First Role")
+        btn.click()
+        pg.wait_for_selector("form[data-form=add]")
+        self.assertEqual(pg.input_value("input[name=company]"), "Dupe Co")
+        self.assertEqual(pg.input_value("input[name=title]"), "")
+        self.assertEqual(pg.input_value("input[name=location]"), "Remote")
+        self.assertEqual(pg.input_value("input[name=pay]"), "$100k")
+        self.assertEqual(pg.input_value("input[name=source]"), "Referral")
+        self.assertEqual(pg.input_value("input[name=url]"), "https://example.com/first")
+        self.assertEqual(pg.input_value("select[name=stage]"), "0")  # lands in Saved
+        self.assertEqual(len(json.loads(self.s.call("GET", "/api/jobs")[1])), 1)  # nothing saved yet
+        # cancel closes it without adding a job
+        pg.click("form[data-form=add] [data-cancel-form]")
+        pg.wait_for_selector("form[data-form=add]", state="detached")
+        self.assertEqual(len(json.loads(self.s.call("GET", "/api/jobs")[1])), 1)
+
+        # submit creates a second job in Saved by default, with its own empty timeline
+        pg.click(".card >> text=Dupe Co")
+        pg.wait_for_selector("[data-duplicate]")
+        pg.click("[data-duplicate]")
+        pg.wait_for_selector("form[data-form=add]")
+        pg.fill("input[name=title]", "Second Role")
+        pg.click("form[data-form=add] button[type=submit]")
+        pg.wait_for_selector(".hero h2")
+        self.assertEqual(pg.inner_text(".hero h2"), "Second Role")
+        jobs = json.loads(self.s.call("GET", "/api/jobs")[1])
+        self.assertEqual(len(jobs), 2)
+        new = next(j for j in jobs if j["title"] == "Second Role")
+        self.assertEqual(new["stage"], 0)  # Saved
+        self.assertEqual(new["location"], "Remote")
+        self.assertEqual(new["pay"], "$100k")
+        self.assertEqual(new["source"], "Referral")
+        self.assertEqual(new["url"], "https://example.com/first")
+        _, raw = self.s.call("GET", f"/api/jobs/{new['id']}")
+        detail = json.loads(raw)
+        self.assertIsNone(detail["follow_up_on"])
+        self.assertEqual(detail.get("contacts") or [], [])
+        self.assertEqual(detail.get("interviews") or [], [])
+        self.assertNotIn("Spoke to Dana", [e["text"] for e in detail.get("events") or []])
+        # the original is unchanged
+        _, raw = self.s.call("GET", f"/api/jobs/{orig_id}")
+        orig = json.loads(raw)
+        self.assertEqual(orig["title"], "First Role")
+        self.assertEqual(orig["follow_up_on"], "2031-01-02")
+        self.assertEqual(len(orig.get("contacts") or []), 1)
+        self.assertIn("Spoke to Dana", [e["text"] for e in orig.get("events") or []])
+        self.assertEqual(self.errors, [])
+
+        # phone: the Duplicate action is a 48px target, named for a screen reader
+        pp = self.page(w=390, h=800)
+        self.add(pp, "Phone Dupe Co", "Role One")
+        pp.click(".cardbody")
+        pp.wait_for_selector("[data-duplicate]")
+        tbtn = pp.locator("[data-duplicate]")
+        self.assertEqual(tbtn.get_attribute("aria-label"), "Duplicate Phone Dupe Co Role One")
+        box = tbtn.bounding_box()
+        self.assertGreaterEqual(box["height"], 48, "duplicate button height")
+        self.assertGreaterEqual(box["width"], 48, "duplicate button width")
+        self.assertEqual(self.errors, [])
 
     def toast_text(self, pg, want):
         """Wait for the toast region to carry exactly want (Issue #112 sets it a frame after the call)."""
