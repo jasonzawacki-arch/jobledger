@@ -1,6 +1,6 @@
 """Browser tests for the phone app (dist/app, served as plain static files with no JobLedger server) and the
 demo preview. Skipped when Playwright or the built files are missing."""
-import functools, http.server, json, os, sys, tempfile, threading, unittest
+import functools, http.server, json, os, sys, tempfile, threading, time, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -84,6 +84,82 @@ class Phone(unittest.TestCase):
         self.assertIn("Panel", pg.inner_text("section:has(h3:text('Interviews'))"))
         pg.click("[data-view=data]")
         self.assertIn("saved on this device", pg.inner_text("section:has(h3:text('Your data'))"))
+        self.assertEqual((self.errors, self.api_calls), ([], []))
+
+    def test_unreadable_phone_record_is_kept_and_the_app_boots(self):
+        # Item #109: a partial record (an interrupted write) used to reach local.ts and blank the app,
+        # and the next save overwrote it. It is now refused at load, kept whole, and offered back.
+        pg = self.open()
+        self.add(pg, "Initech", "Analyst")
+        pg.wait_for_timeout(300)
+        bad = {"app": "jobledger", "version": 1}  # no jobs or events: what a half-finished write leaves
+        pg.evaluate("""(bad) => new Promise((resolve, reject) => {
+            const req = indexedDB.open('jobledger', 1);
+            req.onupgradeneeded = () => req.result.createObjectStore('state');
+            req.onsuccess = () => {
+                const db = req.result, tx = db.transaction('state', 'readwrite');
+                tx.objectStore('state').put(bad, 'data');
+                tx.oncomplete = () => { db.close(); resolve(true); };
+                tx.onerror = () => reject(tx.error);
+            };
+            req.onerror = () => reject(req.error);
+        })""", bad)
+        pg.reload()
+        pg.wait_for_selector("#corrupt-banner")  # one line, not a blank page
+        self.assertIn("could not be read", pg.inner_text("#corrupt-banner"))
+        pg.wait_for_selector("[data-first-run]")  # it starts empty rather than guessing
+        # the bad record is still where it was, untouched, and kept under its own key
+        self.assertEqual(pg.evaluate("""() => new Promise((resolve, reject) => {
+            const req = indexedDB.open('jobledger', 1);
+            req.onupgradeneeded = () => req.result.createObjectStore('state');
+            req.onsuccess = () => {
+                const get = req.result.transaction('state', 'readonly').objectStore('state').get('data');
+                get.onsuccess = () => resolve(get.result);
+                get.onerror = () => reject(get.error);
+            };
+            req.onerror = () => reject(req.error);
+        })"""), bad)
+        self.assertEqual(json.loads(pg.evaluate("localStorage.getItem('jobledger.data.corrupt')")), bad)
+        # the page offers the copy back as a download, unchanged
+        with pg.expect_download() as dl:
+            pg.click("[data-corrupt-download]")
+        self.assertEqual(dl.value.suggested_filename, "jobledger-unreadable-data.txt")
+        self.assertEqual(json.loads(Path(dl.value.path()).read_text()), bad)
+        # using the app again saves over the bad record; the kept copy survives that
+        self.add(pg, "Hooli", "PM")
+        pg.wait_for_timeout(300)
+        self.assertEqual(json.loads(pg.evaluate("localStorage.getItem('jobledger.data.corrupt')")), bad)
+        pg.reload(); pg.wait_for_selector(".card >> text=Hooli")
+        self.assertEqual(pg.locator("#corrupt-banner").count(), 0)  # a good record loads quietly
+        self.assertEqual((self.errors, self.api_calls), ([], []))
+
+    def test_a_good_local_storage_copy_is_used_when_the_phone_record_is_bad(self):
+        # load() tries the other store before giving up: a partial IndexedDB record must not hide a
+        # readable localStorage one, and the partial record is still kept and reported.
+        pg = self.open()
+        now = int(time.time())
+        good = {"app": "jobledger", "version": 1, "resume": "", "events": [], "contacts": [], "prep": [], "interviews": [],
+                "jobs": [{"id": 1, "company": "Fallback", "title": "Analyst", "location": "", "pay": "", "url": "",
+                          "posted_on": "", "description": "", "source": "", "stage": 1, "max_stage": 1,
+                          "closed_reason": None, "follow_up_on": None, "stage_changed_at": now,
+                          "created_at": now, "updated_at": now}]}
+        bad = {"app": "jobledger", "version": 1, "jobs": "not a list", "events": []}
+        pg.evaluate("""([good, bad]) => new Promise((resolve, reject) => {
+            localStorage.setItem('jobledger.data', JSON.stringify(good));
+            const req = indexedDB.open('jobledger', 1);
+            req.onupgradeneeded = () => req.result.createObjectStore('state');
+            req.onsuccess = () => {
+                const db = req.result, tx = db.transaction('state', 'readwrite');
+                tx.objectStore('state').put(bad, 'data');
+                tx.oncomplete = () => { db.close(); resolve(true); };
+                tx.onerror = () => reject(tx.error);
+            };
+            req.onerror = () => reject(req.error);
+        })""", [good, bad])
+        pg.reload()
+        pg.wait_for_selector(".card >> text=Fallback")
+        self.assertIn("could not be read", pg.inner_text("#corrupt-banner"))
+        self.assertEqual(json.loads(pg.evaluate("localStorage.getItem('jobledger.data.corrupt')")), bad)
         self.assertEqual((self.errors, self.api_calls), ([], []))
 
     def test_rejected_patch_changes_nothing_in_the_phone_engine(self):

@@ -3,6 +3,8 @@
 import { Data, emptyData } from './local';
 
 const DB = 'jobledger', STORE = 'state', KEY = 'data', LS = 'jobledger.data';
+/** Where a saved record that could not be read is kept, untouched, so the next save cannot lose it. */
+const CORRUPT = 'jobledger.data.corrupt';
 
 function open(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -13,17 +15,75 @@ function open(): Promise<IDBDatabase> {
   });
 }
 
+/** A saved record the engine can use, or undefined when it is partial, from another version, or not a
+ * record at all. Checked at load because a bad one throws later in local.ts and blanks the app. */
+function read(raw: unknown): Data | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const o = raw as Record<string, unknown>;
+  if (o.app !== 'jobledger' || o.version !== 1 || !Array.isArray(o.jobs) || !Array.isArray(o.events)) return undefined;
+  // The backup format treats these as optional (see Engine.restore), so fill them in rather than call
+  // a record that simply predates them unreadable.
+  return {
+    app: 'jobledger', version: 1, exported_at: typeof o.exported_at === 'number' ? o.exported_at : undefined,
+    jobs: o.jobs as Data['jobs'], events: o.events as Data['events'],
+    contacts: Array.isArray(o.contacts) ? (o.contacts as Data['contacts']) : [],
+    prep: Array.isArray(o.prep) ? (o.prep as Data['prep']) : [],
+    interviews: Array.isArray(o.interviews) ? (o.interviews as Data['interviews']) : [],
+    resume: typeof o.resume === 'string' ? o.resume : '',
+  };
+}
+
+/** An unreadable record as text, for the kept copy: '' when it cannot be written out. */
+function textOf(raw: unknown): string {
+  try {
+    const text = JSON.stringify(raw);
+    return typeof text === 'string' ? text : '';
+  } catch { return ''; }
+}
+
+/** Copies an unreadable record under its own key, untouched, and says whether there is now a copy to
+ * offer back. A copy set aside on an earlier load is never replaced: the first one is both the oldest
+ * and the only one that cannot be the empty record the app is about to write. */
+function keep(text: string): boolean {
+  if (!text) return false;
+  try {
+    if (!localStorage.getItem(CORRUPT)) localStorage.setItem(CORRUPT, text);
+    return !!localStorage.getItem(CORRUPT);
+  } catch { return false; }
+}
+
+/** Marks the page for the one-line notice, and tells the listener the phone and Play entries install
+ * (src/engine/data-warning.ts) that the kept copy is there to offer back. */
+function announce(): void {
+  (window as unknown as { __JL_CORRUPT__?: boolean }).__JL_CORRUPT__ = true;
+  window.dispatchEvent(new CustomEvent('jobledger:data-corrupt'));
+}
+
 export async function load(): Promise<Data> {
+  let bad = '';
   try {
     const db = await open();
-    const data = await new Promise<Data | undefined>((resolve, reject) => {
+    const raw = await new Promise<unknown>((resolve, reject) => {
       const req = db.transaction(STORE, 'readonly').objectStore(STORE).get(KEY);
-      req.onsuccess = () => resolve(req.result as Data | undefined);
+      req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
     });
-    if (data) return data;
+    if (raw !== undefined) {
+      const d = read(raw);
+      if (d) return d;
+      bad = textOf(raw);
+    }
   } catch { /* fall through to localStorage */ }
-  try { const raw = localStorage.getItem(LS); if (raw) return JSON.parse(raw) as Data; } catch { /* nothing saved */ }
+  try {
+    const raw = localStorage.getItem(LS);
+    if (raw !== null) {
+      let d: Data | undefined;
+      try { d = read(JSON.parse(raw)); } catch { d = undefined; }
+      if (d) { if (keep(bad)) announce(); return d; }
+      if (!bad) bad = raw;
+    }
+  } catch { /* nothing readable saved */ }
+  if (keep(bad)) announce();
   return emptyData();
 }
 
