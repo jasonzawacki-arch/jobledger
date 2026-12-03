@@ -482,6 +482,10 @@ class Phone(unittest.TestCase):
         self.assertEqual(clipped, [], "timeline text is clipped at 390px")
         pg.click("[data-view=pulse]")
         pg.wait_for_selector(".weeks")
+        # CI's browser job resolves the system font stack to DejaVu Sans, which sets "10/12" wider
+        # than the local Noto Sans does (35px against a 33px cell in the Browser CI run). Pin that
+        # metric so this check reproduces the CI clip on any machine.
+        pg.add_style_tag(content='.wk small { font-family: "DejaVu Sans" !important; }')
         got = sizes(".wk small")
         self.assertTrue(got, ".wk small")
         self.assertGreaterEqual(min(got), 12, ".wk small renders at %gpx at 390px wide" % min(got))
