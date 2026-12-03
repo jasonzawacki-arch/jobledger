@@ -335,6 +335,10 @@ function jobView(): string {
   // Offers have nowhere left to go and closed jobs are off the board, so it is omitted for both.
   const advance = !j.closed_reason && j.stage < STAGES.length - 1
     ? `<div class="btns"><button class="btn pri advance" data-advance>Move to ${STAGES[j.stage + 1]}</button></div>` : '';
+  // Issue #252: the posting link can be shared without long-pressing it, so it gets a Copy link
+  // button beside Open posting. Only a link that is safe to open is offered (safeUrl), so a job
+  // with no link, or one that is not http(s), shows neither.
+  const linkBtns = `<div class="btns"><button class="btn" data-edit>Edit details</button>${url ? `<a class="btn job-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer">Open posting</a><button class="btn" data-copy-link>Copy link</button>` : ''}</div>`;
   return `<button class="back" data-go="board">&larr; Back to board</button>
   ${S.form === 'edit' ? jobForm(j) : ''}
   <section class="hero">
@@ -343,7 +347,7 @@ function jobView(): string {
     ${reopenBar}
     <div class="track" role="group" aria-label="Stage">${STAGES.map((n, i) => `<button class="step ${i < j.stage ? 'done' : ''}" style="--c:${stColor(i)}" data-stage="${i}" aria-pressed="${j.stage === i}"><i></i>${n}</button>`).join('')}</div>
     ${advance}
-    <div class="btns"><button class="btn" data-edit>Edit details</button>${url ? `<a class="btn job-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer">Open posting</a>` : ''}</div>
+    ${linkBtns}
   </section>
   ${matchPanel()}
   <div class="bench">
@@ -565,7 +569,7 @@ function formData(f: HTMLFormElement): Record<string, unknown> {
 }
 
 document.addEventListener('click', async (ev) => {
-  const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-view],[data-open],[data-go],[data-add],[data-cancel-form],[data-toggle-closed],[data-stage],[data-advance],[data-close],[data-reopen],[data-edit],[data-delete],[data-delete-yes],[data-delete-no],[data-fu-clear],[data-export-csv],[data-backup],[data-restore-yes],[data-restore-no],[data-signout],[data-contacted],[data-del-contact],[data-del-prep],[data-prep-defaults],[data-draft],[data-draft-close],[data-copy-draft],[data-suggest],[data-copy-suggestion],[data-key-remove],[data-search-clear],[data-ics],[data-ics-all],[data-fill-link],[data-paste-posting],[data-del-interview],[data-use-phone],[data-gs-on],[data-gs-now],[data-gs-off],[data-gs-ch],[data-move],[data-move-to],[data-jump],[data-update-dismiss],[data-card-fu],[data-card-contacted]');
+  const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-view],[data-open],[data-go],[data-add],[data-cancel-form],[data-toggle-closed],[data-stage],[data-advance],[data-close],[data-reopen],[data-edit],[data-delete],[data-delete-yes],[data-delete-no],[data-fu-clear],[data-export-csv],[data-backup],[data-restore-yes],[data-restore-no],[data-signout],[data-contacted],[data-del-contact],[data-del-prep],[data-prep-defaults],[data-draft],[data-draft-close],[data-copy-draft],[data-suggest],[data-copy-suggestion],[data-key-remove],[data-search-clear],[data-ics],[data-ics-all],[data-fill-link],[data-paste-posting],[data-del-interview],[data-use-phone],[data-gs-on],[data-gs-now],[data-gs-off],[data-gs-ch],[data-move],[data-move-to],[data-jump],[data-update-dismiss],[data-card-fu],[data-card-contacted],[data-copy-link]');
   if (!t) return;
   const d = t.dataset;
   if (d.updateDismiss !== undefined) { // Issue #26: snooze this version; a newer one re-prompts
@@ -646,6 +650,13 @@ document.addEventListener('click', async (ev) => {
   else if (d.copyDraft !== undefined) {
     const text = `${(document.querySelector('[data-draft-subject]') as HTMLInputElement).value}\n\n${(document.querySelector('[data-draft-body]') as HTMLTextAreaElement).value}`;
     try { await navigator.clipboard.writeText(text); toast('Copied.'); } catch { (document.querySelector('[data-draft-body]') as HTMLTextAreaElement).select(); toast('Press Ctrl+C to copy the selected text.'); }
+    return;
+  }
+  else if (d.copyLink !== undefined) { // Issue #252: Copy link beside Open posting, same clipboard rules as Copy email
+    const u = safeUrl(S.detail?.url ?? '');
+    if (!u) { toast('No posting link to copy.'); return; }
+    try { await navigator.clipboard.writeText(u); toast('Copied.'); }
+    catch { toast('Could not copy. Select the link and copy it.'); }
     return;
   }
   else if (d.suggest && S.sel !== null) {
