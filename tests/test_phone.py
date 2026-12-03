@@ -182,6 +182,40 @@ class Phone(unittest.TestCase):
         self.assertIn("saved on this device", pg.inner_text("section:has(h3:text('Your data'))"))
         self.assertEqual((self.errors, self.api_calls), ([], []))
 
+    def test_data_tab_shows_the_date_of_the_last_backup(self):
+        # Issue #212: all the data is on the phone, so the Data tab says when the user last made a
+        # backup and nudges calmly when there is none or it is stale. A successful download records
+        # the day. With no jobs there is nothing to protect, so nothing shows.
+        pg = self.open()
+        pg.click("[data-view=data]")
+        pg.wait_for_selector("[data-backup]")
+        self.assertEqual(pg.locator(".backup-remind").count(), 0)  # no jobs yet
+        self.assertEqual(pg.locator(".backup-when").count(), 0)
+        pg.click("[data-view=board]")  # [data-add] lives on the board, not the Data tab
+        self.add(pg, "Initech", "Analyst")
+        pg.click("[data-view=data]")
+        pg.wait_for_selector(".backup-remind")
+        self.assertIn("Download a backup", pg.inner_text(".backup-remind"))
+        self.assertEqual(pg.locator(".backup-when").count(), 0)  # never backed up
+        with pg.expect_download() as dl:
+            pg.click("[data-backup]")  # a real backup of the phone's own data
+        self.assertTrue(json.loads(Path(dl.value.path()).read_text())["jobs"])
+        pg.wait_for_selector(".backup-when")
+        self.assertIn("Last backup:", pg.inner_text(".backup-when"))
+        self.assertEqual(pg.locator(".backup-remind").count(), 0)  # just backed up
+        stored = pg.evaluate("localStorage.getItem('jobledger.lastBackup')")
+        self.assertRegex(stored, r"^\d{4}-\d{2}-\d{2}$")
+        # the stored day survives a relaunch and is what the tab reads
+        pg.reload(); pg.wait_for_selector("[data-view=data]")
+        pg.click("[data-view=data]")
+        pg.wait_for_selector(".backup-when")
+        stale = pg.evaluate("(() => { const t = new Date(); t.setDate(t.getDate() - 20);"
+                            " return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; })()")
+        pg.evaluate("(v) => localStorage.setItem('jobledger.lastBackup', v)", stale)
+        pg.click("[data-view=board]"); pg.click("[data-view=data]")
+        pg.wait_for_selector(".backup-remind")
+        self.assertEqual((self.errors, self.api_calls), ([], []))
+
     def test_unreadable_phone_record_is_kept_and_the_app_boots(self):
         # Item #109: a partial record (an interrupted write) used to reach local.ts and blank the app,
         # and the next save overwrote it. It is now refused at load, kept whole, and offered back.
@@ -512,6 +546,22 @@ class Phone(unittest.TestCase):
         pg.goto(self.site.base); pg.wait_for_selector(".card >> text=Initech")  # the offline copy is still the app
         self.ctx.set_offline(False)
         self.assertNotIn("Northwind", pg.inner_text(".board"))
+        self.assertEqual(self.api_calls, [])
+
+    def test_demo_shows_no_backup_line_and_stores_nothing(self):
+        # Issue #212: the demo's sample data is not the user's and its backup button cannot download,
+        # so it never records a backup date and never nudges — even with a date left in storage.
+        if not (APP / "demo" / "index.html").exists():
+            self.skipTest("run python preview/build_preview.py")
+        pg = self.open()
+        pg.evaluate("localStorage.setItem('jobledger.lastBackup', '2020-01-01')")
+        pg.goto(self.site.base + "demo/"); pg.wait_for_selector(".pv")
+        pg.click("[data-view=data]"); pg.wait_for_selector("[data-backup]")
+        self.assertEqual(pg.locator(".backup-when").count(), 0)
+        self.assertEqual(pg.locator(".backup-remind").count(), 0)
+        pg.click("[data-backup]")
+        pg.wait_for_selector("#toast >> text=needs the full app")
+        self.assertEqual(pg.evaluate("localStorage.getItem('jobledger.lastBackup')"), "2020-01-01")  # untouched
         self.assertEqual(self.api_calls, [])
 
     def test_install_files(self):

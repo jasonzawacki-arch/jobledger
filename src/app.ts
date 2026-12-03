@@ -101,6 +101,28 @@ const plusDaysIso = (days: number): string => {
   t.setDate(t.getDate() + days);
   return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
 };
+/* ---------- Issue #212: the date of the last backup, so the Data tab can nudge ---------- */
+// All data lives on this device; the user's own backup file is the only protection against a
+// lost phone or cleared storage. The date is kept in localStorage with the same try/catch as the
+// theme key, so private mode or a full quota never blocks the UI. In the demo build nothing is
+// stored: its sample data is not real and its backup button cannot download.
+const BACKUP_KEY = 'jobledger.lastBackup';
+const BACKUP_REMINDER_DAYS = 14;
+function lastBackupOn(): string | null {
+  try { return localStorage.getItem(BACKUP_KEY); } catch { return null; }
+}
+/** Whole days since the stored backup date, or null when there is none or it is not a date we wrote. */
+function backupDaysAgo(iso: string | null): number | null {
+  const m = iso ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso) : null;
+  if (!m) return null;
+  const then = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).getTime();
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  return Math.round((today - then) / 86400000);
+}
+function markBackup(): void {
+  try { localStorage.setItem(BACKUP_KEY, todayIso()); } catch { /* ignore */ }
+}
 
 async function guard<T>(fn: () => Promise<T>): Promise<T | undefined> {
   try {
@@ -481,12 +503,22 @@ function dataView(): string {
   // backup already holds more jobs than the free tier allows, the confirm step says so first: every
   // job in it is kept, and only adding new jobs afterwards needs Pro.
   const restoreGate = pr ? restoreGateMessage(BUILD, isPro(), pr.jobs.length) : null;
+  // Issue #212: when the user last made a backup, and a calm nudge when it is missing or stale. Any
+  // job on the board is worth protecting; with no jobs there is nothing to nag about. The demo
+  // stores nothing and its sample data cannot be backed up, so it shows neither line.
+  const trackBackup = MODE !== 'demo';
+  const lastBackup = trackBackup ? lastBackupOn() : null;
+  const backupAge = backupDaysAgo(lastBackup);
+  const backupWhen = lastBackup && backupAge !== null ? `<p class="hint backup-when">Last backup: ${esc(isoDay(lastBackup))}</p>` : '';
+  const backupNudge = trackBackup && S.jobs.length > 0 && (backupAge === null || backupAge >= BACKUP_REMINDER_DAYS)
+    ? '<p class="hint backup-remind">Download a backup to keep your job search safe if this phone is lost or its data is cleared.</p>' : '';
   return `<div class="two">${syncPanel()}${BUILD === 'phone' ? wherePanel() : ''}
     <section class="panel"><h3>Your data</h3>
       <p class="hint" style="margin:0">${MODE === 'server' ? (REMOTE ? `Everything lives on your JobLedger server at ${esc(REMOTE)}.` : 'Everything lives in a SQLite file on the machine running the server. Nothing is sent anywhere.')
         : MODE === 'phone' ? 'Everything is saved on this device, in this browser. Nothing is sent anywhere. Download a backup now and then: it is your copy if the phone is lost or the browser data is cleared, and the JobLedger server on a computer can restore it too.'
         : MODE === 'play' ? 'Everything is saved in the app on this device. Nothing is sent anywhere. Download a backup now and then: it is your copy if the phone is lost or the app data is cleared.'
         : 'This is a preview with sample data. Changes stay on this page until you reload, and nothing is saved.'}</p>
+      ${backupWhen}${backupNudge}
       <div class="btns"><button class="btn" data-export-csv>Export CSV</button><button class="btn" data-backup>Download backup (JSON)</button></div>
       <h3>Follow-up reminders</h3>
       <p class="hint" style="margin:0">One calendar file with a 9:00 AM event and alert for every open job's follow-up (your date, or the day its idle nudge fires). Import it into Google Calendar on the web, Outlook or Apple Calendar so reminders reach you while JobLedger is closed. Importing again updates events in calendars that support it.</p>
@@ -691,7 +723,15 @@ document.addEventListener('click', async (ev) => {
     if (!S.jobs.some((j) => !j.closed_reason && j.reminder_on)) { toast('No open jobs have a follow-up yet.'); return; }
     if (await guard(async () => { await api.download(`/api/calendar.ics?tz=${encodeURIComponent(userTimeZone())}`, 'jobledger-follow-ups.ics'); return true; })) toast('Calendar file downloaded.'); return;
   }
-  else if (d.backup !== undefined) { if (await guard(async () => { await api.download('/api/backup', 'jobledger-backup.json'); return true; })) toast('Backup downloaded.'); return; }
+  else if (d.backup !== undefined) {
+    // Issue #212: a successful download records today as the last backup, so the Data tab can show
+    // when it was made and stop nudging until it goes stale. The demo build stores nothing.
+    if (await guard(async () => { await api.download('/api/backup', 'jobledger-backup.json'); return true; })) {
+      if (MODE !== 'demo') { markBackup(); render(); }
+      toast('Backup downloaded.');
+    }
+    return;
+  }
   else if (d.restoreNo !== undefined) S.pendingRestore = null;
   else if (d.restoreYes !== undefined && S.pendingRestore) {
     const r = await guard(() => api.restore(S.pendingRestore));
