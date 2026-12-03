@@ -591,6 +591,23 @@ export class Engine {
     }
     return rows.map((r) => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
   }
+  /** Issue #308: the "Copy last 7 days of activity" text, one line per event from the last seven days, oldest
+   *  first: "2026-12-01 Acme, Engineer: Applied". The twin of Tracker.activity_week in jobledger/service.py;
+   *  change the two together. Plain text, so a company named =Acme or -Acme is not guarded. */
+  activityWeek(): string {
+    const since = this.now() - 7 * 86400;
+    const jobs = new Map(this.d.jobs.map((j) => [j.id, j] as const));
+    return this.d.events
+      .filter((e) => e.at >= since && jobs.has(e.job_id))
+      .sort((a, b) => a.at - b.at || a.id - b.id)
+      .map((e) => {
+        const j = jobs.get(e.job_id)!;
+        const text = e.text.replace(/\s*[\r\n]+\s*/g, ' ').replace(/\.$/, '');
+        const label = [j.company, j.title].filter(Boolean).join(', ');
+        return `${isoDate(new Date(e.at * 1000))} ${label}: ${text}`;
+      })
+      .join('\n');
+  }
   importCsv(text: unknown): { imported: number; skipped: number } {
     if (typeof text !== 'string' || !text.trim()) throw new Bad('The file is empty');
     if (new TextEncoder().encode(text).length > IMPORT_MAX_BYTES) throw new Bad('The file is too large');
@@ -819,6 +836,7 @@ export class Engine {
     if (path === '/api/import') { if (this.demo) sandbox('Importing a file'); const t = (body as { csv?: unknown } | null)?.csv; return this.changed(this.importCsv(t), 201); }
     if (path === '/api/restore') { if (this.demo) sandbox('Restoring a backup'); const c = this.restore(body); this.restoredSync = true; return this.changed(c); }
     if (path === '/api/export.csv') { if (this.demo) sandbox('Downloading files'); return { status: 200, text: this.exportCsv(), type: 'text/csv', filename: 'jobledger.csv' }; }
+    if (path === '/api/activity') return { status: 200, json: { text: this.activityWeek() } };
     if (path === '/api/backup') { if (this.demo) sandbox('Downloading files'); return { status: 200, text: JSON.stringify(this.backup()), type: 'application/json', filename: 'jobledger-backup.json' }; }
     if (path === '/api/calendar.ics') { if (this.demo) sandbox('Downloading files'); return { status: 200, text: this.calendar(null), type: 'text/calendar', filename: 'jobledger-follow-ups.ics' }; }
     const m = /^\/api\/jobs\/(\d+)(\/.*)?$/.exec(path);

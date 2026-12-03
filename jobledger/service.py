@@ -702,6 +702,22 @@ class Tracker:
                         j["closed_reason"] or "active", j["follow_up_on"] or "", j["days_in_stage"], dt.datetime.fromtimestamp(j["created_at"], dt.timezone.utc).strftime("%Y-%m-%d %H:%M")])
         return buf.getvalue()
 
+    def activity_week(self) -> str:
+        """Issue #308: one line per event from the last seven days, oldest first, for a weekly job-search
+        log: "2026-12-01 Acme, Engineer: Applied". The twin of Engine.activityWeek in src/engine/local.ts;
+        change the two together. Plain text, so a company named =Acme or -Acme is not guarded."""
+        since = self.clock() - 7 * DAY
+        with self.db.lock:
+            rows = self.db.conn.execute("SELECT e.at, e.text, j.company, j.title FROM events e JOIN jobs j ON j.id = e.job_id "
+                                        "WHERE e.at >= ? ORDER BY e.at, e.id", (since,)).fetchall()
+        lines = []
+        for r in rows:
+            text = re.sub(r"\s*[\r\n]+\s*", " ", r["text"])
+            text = text[:-1] if text.endswith(".") else text
+            label = ", ".join(x for x in (r["company"], r["title"]) if x)
+            lines.append(f"{dt.datetime.fromtimestamp(r['at'], self.tz).date().isoformat()} {label}: {text}")
+        return "\n".join(lines)
+
     def backup(self) -> dict:
         with self.db.lock:
             jobs = [dict(r) for r in self.db.conn.execute("SELECT * FROM jobs ORDER BY id")]

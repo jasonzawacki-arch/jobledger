@@ -10,7 +10,7 @@
   every ics and Google Calendar link made from an HTTPS:// job.
 
 The TypeScript half is skipped when Node is not installed."""
-import json, shutil, subprocess, sys, unittest
+import datetime as dt, json, os, shutil, subprocess, sys, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -238,6 +238,79 @@ class PostingLineParity(unittest.TestCase):
         self.assertIsNone(ts[POSTING_CASES.index("javascript:alert(1)")])
         self.assertIsNone(ts[POSTING_CASES.index("ftp://example.com/job")])
         self.assertIsNone(ts[POSTING_CASES.index("")])
+
+
+# Issue #308: "Copy last 7 days of activity" builds one line per event in the last seven days, oldest
+# first, from the same events in both engines. The clock steps through the week below so each event
+# lands at a known time; the TypeScript run gets TZ=UTC so the day each line names is the same.
+DAY_S = 86400
+WEEK_LINES = [
+    "2027-01-08 +Acme, Inc., Engineer: Boundary",
+    "2027-01-12 +Acme, Inc., Engineer: Moved from Applied to Screen",
+    "2027-01-13 -Initech, LLC, =Analyst: Applied",
+    "2027-01-14 -Initech, LLC, =Analyst: Phone screen went well. Send the thank-you note",
+    "2027-01-14 +Acme, Inc., Engineer: Recruiter called",
+    "2027-01-15 +Acme, Inc., Engineer: Rejected",
+]
+
+
+class ActivityWeekFixture(unittest.TestCase):
+    def setUp(self):
+        db = Database()
+        self.addCleanup(db.close)
+        self.now = CLOCK
+        self.t = Tracker(db, lambda: self.now, tz=dt.timezone.utc)
+
+    def build_week(self):
+        self.now = CLOCK - 10 * DAY_S
+        a = self.t.add_job({"company": "+Acme, Inc.", "title": "Engineer", "stage": 1})["id"]  # outside the week
+        self.now = CLOCK - 7 * DAY_S - 1
+        self.t.add_note(a, "Too early.")  # one second before the window opens
+        self.now = CLOCK - 7 * DAY_S
+        self.t.add_note(a, "Boundary.")  # exactly seven days back: in
+        self.now = CLOCK - 3 * DAY_S
+        self.t.move(a, 2)
+        self.now = CLOCK - 2 * DAY_S
+        b = self.t.add_job({"company": "-Initech, LLC", "title": "=Analyst", "stage": 1})["id"]
+        self.now = CLOCK - DAY_S
+        self.t.add_note(b, "Phone screen went well.\nSend the thank-you note")
+        self.t.add_note(a, "Recruiter called.")  # same second as the note above: listed after it
+        self.now = CLOCK
+        self.t.close(a, "rejected")
+
+
+class ActivityWeek(ActivityWeekFixture):
+    def test_lines_are_dated_oldest_first_and_only_the_last_seven_days_are_copied(self):
+        self.build_week()
+        self.assertEqual(self.t.activity_week(), "\n".join(WEEK_LINES))
+
+    def test_an_empty_week_copies_nothing(self):
+        self.build_week()
+        self.now = CLOCK + 30 * DAY_S  # every event above is more than seven days before this
+        self.assertEqual(self.t.activity_week(), "")
+
+
+@unittest.skipUnless(NODE, "needs node")
+class ActivityWeekParity(ActivityWeekFixture):
+    def engine_week(self, data):
+        env = {**os.environ, "TZ": "UTC"}
+        out = subprocess.run([NODE, str(ROOT / "tools" / "engine_eval.mjs")],
+                             input=json.dumps([{"method": "activityWeek", "data": data}]),
+                             capture_output=True, text=True, timeout=120, cwd=ROOT, env=env)
+        if out.returncode:
+            raise AssertionError(out.stderr)
+        got = json.loads(out.stdout)[0]
+        self.assertNotIn("error", got)
+        return got["result"]
+
+    def test_the_phone_engine_copies_the_same_text(self):
+        self.build_week()
+        self.assertEqual(self.engine_week(self.t.backup()), "\n".join(WEEK_LINES))
+
+    def test_an_empty_week_is_empty_on_both_engines(self):
+        self.now = CLOCK + 30 * DAY_S
+        self.assertEqual(self.t.activity_week(), "")
+        self.assertEqual(self.engine_week(self.t.backup()), "")
 
 
 if __name__ == "__main__":

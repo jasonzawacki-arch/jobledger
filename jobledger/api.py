@@ -188,6 +188,9 @@ def make_app(db_path: str = ":memory:", token: Optional[str] = None, static_dir:
         return PlainTextResponse(tracker.export_csv(), media_type="text/csv",
                                  headers={"Content-Disposition": 'attachment; filename="jobledger.csv"'})
 
+    async def activity(req):
+        return JSONResponse({"text": tracker.activity_week()})
+
     async def backup(req):
         return JSONResponse(tracker.backup(), headers={"Content-Disposition": 'attachment; filename="jobledger-backup.json"'})
 
@@ -298,6 +301,7 @@ def make_app(db_path: str = ":memory:", token: Optional[str] = None, static_dir:
         Route("/api/calendar.ics", api(all_calendar)),
         Route("/api/jobs/{id}/calendar.ics", api(job_calendar)),
         Route("/api/export.csv", api(export_csv)),
+        Route("/api/activity", api(activity)),
         Route("/api/backup", api(backup)),
         Route("/api/restore", api(restore), methods=["POST"]),
     ]
