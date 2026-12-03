@@ -95,6 +95,32 @@ class StageRuleParity(unittest.TestCase):
         self.assertEqual(json.loads(out.stdout), [MESSAGE] * len(BAD) + [None] * len(GOOD))
 
 
+@unittest.skipUnless(NODE, "needs node")
+class ContactEmailParity(unittest.TestCase):
+    def test_phone_engine_duplicate_email_is_scoped_and_blank_is_allowed(self):
+        script = r'''(async()=>{ const data = {app:'jobledger',version:1,jobs:[
+{id:1,company:'A',title:'x',location:'',pay:'',url:'',posted_on:'',description:'',source:'',stage:0,max_stage:0,closed_reason:null,follow_up_on:null,stage_changed_at:1,created_at:1,updated_at:1},
+{id:2,company:'B',title:'y',location:'',pay:'',url:'',posted_on:'',description:'',source:'',stage:0,max_stage:0,closed_reason:null,follow_up_on:null,stage_changed_at:1,created_at:1,updated_at:1}],events:[],contacts:[],prep:[],interviews:[],resume:''};
+const {Engine} = __engine;
+const e = new Engine(data, {now:()=>1800000000});
+const post = async (id,body) => { const r=await e.handle('POST', `/api/jobs/${id}/contacts`, new URLSearchParams(), body, new Headers()); return r.json || r; };
+const first = await post(1,{name:'Dana Ruiz',email:' Dana@Example.com '});
+const duplicate = await post(1,{name:'Dana',email:'dana@example.COM'});
+const blank1 = await post(1,{name:'No email'});
+const blank2 = await post(1,{name:'Also no email'});
+const other = await post(2,{name:'Other job',email:'dana@example.com'});
+console.log(JSON.stringify({first,duplicate,blank1,blank2,other})); })();'''
+        loader = r'''const vm=require('node:vm'),fs=require('node:fs'),path=require('node:path');
+const ts=require('typescript'),cache=new Map(); function load(p){if(cache.has(p))return cache.get(p).exports;const m={exports:{}};cache.set(p,m);const o=ts.transpileModule(fs.readFileSync(p,'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2020,module:ts.ModuleKind.CommonJS}}).outputText;const req=s=>load(path.resolve(path.dirname(p),s.replace(/\.js$/,'')+'.ts'));vm.runInThisContext('(function(exports,require,module){'+o+String.fromCharCode(10)+'})')(m.exports,req,m);return m.exports;} const __engine=load(process.argv[1]); ''' + script
+        out = subprocess.run([NODE, "-e", loader, str(ROOT / "src/engine/local.ts")], capture_output=True, text=True, timeout=120, cwd=ROOT)
+        if out.returncode: raise AssertionError(out.stderr)
+        got = json.loads(out.stdout)
+        self.assertEqual(got["duplicate"]["duplicate_contact"]["name"], "Dana Ruiz")
+        self.assertEqual(len(got["duplicate"]["contacts"]), 1)
+        self.assertEqual(len(got["blank2"]["contacts"]), 3)
+        self.assertEqual(len(got["other"]["contacts"]), 1)
+
+
 class FollowUpsDueOrder(unittest.TestCase):
     """Issue #238: the pulse leads with the oldest overdue, not the freshest card."""
 
