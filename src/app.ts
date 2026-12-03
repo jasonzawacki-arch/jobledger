@@ -69,6 +69,8 @@ const toastEl = document.getElementById('toast') as HTMLElement;
 const stColor = (i: number) => `var(--st${i})`;
 let toastTimer: number | undefined;
 let toastFrame: number | undefined;
+// Issue #244: how many save failures the page has been told about, so a success message is not shown over one.
+let saveFailures = 0;
 /* Issue #112: a role=status live region is announced only when its content changes, so the
    second of two identical messages ('Saved.', 'Saved.') went unspoken, and a message that
    replaced one still on screen could be swallowed with it. Clear the region now and set the
@@ -767,9 +769,11 @@ document.addEventListener('submit', async (ev) => {
     return;
   }
   if (f.dataset.form === 'add') {
+    const failures = saveFailures;
     const j = await guard(() => api.add(formData(f)));
     // Issue #140: the phone board shows one stage, so it follows the new job into its stage.
-    if (j) { S.form = null; S.boardStage = j.stage; toast('Job added.'); haptic('confirm'); await open(j.id); await guard(refresh); render(); } else render(); // H-2: saving a job
+    // Issue #244: a save that failed while the add was in flight already said so; 'Job added.' must not hide it.
+    if (j) { S.form = null; S.boardStage = j.stage; if (saveFailures === failures) toast('Job added.'); haptic('confirm'); await open(j.id); await guard(refresh); render(); } else render(); // H-2: saving a job
   } else if (f.dataset.form === 'edit' && S.sel !== null) {
     const j = await guard(() => api.update(S.sel!, formData(f)));
     if (j) { setDetail(j); S.form = null; toast('Saved.'); haptic('confirm'); focusSelector('[data-edit]'); await reload(); } else render(); // H-2: saving a job
@@ -911,6 +915,7 @@ window.addEventListener('jobledger:data', () => { void reload(); });
 // Issue #237: a full phone (the save store refused for want of space) says so in plain words and puts
 // the backup one tap away; every other save failure keeps the message it always had.
 window.addEventListener('jobledger:save-failed', (ev) => {
+  saveFailures++;
   if ((ev as CustomEvent<{ quota?: boolean } | null>).detail?.quota === true) {
     toast('Your phone is out of space, so this change was not saved. Free some space or export a backup.',
       { label: 'Export backup', run: () => { void downloadBackup(); } });

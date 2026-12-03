@@ -165,7 +165,9 @@ mark { background: var(--accent-soft); color: var(--ink); border-radius: 4px; pa
 /* Issue #237: a toast carrying an action (the out-of-space save failure's backup) takes the tap a
    plain toast lets through, and lays its button beside the message. The button reads as a control
    on the toast's inverted surface, so it re-inks itself rather than inheriting the toast's colour. */
-.toast.has-act { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; justify-content: center; pointer-events: auto; }
+.toast.has-act { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; justify-content: center; }
+/* Issue #244: the tap is taken only while the toast is shown; a faded one stays out of the way of the page. */
+.toast.has-act.on { pointer-events: auto; }
 .toast-act { flex: none; background: var(--bg); border-color: var(--bg); color: var(--ink); }
 .toast-act:hover { border-color: var(--accent); }
 @media (max-width: 560px) { .strip div { flex-direction: column-reverse; align-items: flex-start; gap: 0; padding: 6px 7px 7px; } .hero h2 { font-size: 23px; }

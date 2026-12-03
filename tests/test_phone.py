@@ -304,8 +304,11 @@ class Phone(unittest.TestCase):
         self.add(pg, "Initech", "Analyst")
         pg.wait_for_timeout(300)
         self.assertEqual([j["company"] for j in self.saved_record(pg)["jobs"]], ["Initech"])
-        # a full phone: the IndexedDB commit aborts on quota and the fallback write is refused too
+        # a full phone: the IndexedDB commit aborts on quota and the fallback write is refused too.
+        # The real methods are kept so the stores can be put back as they were (deleting a native
+        # prototype method would remove it for good, and no later save could reach the database).
         pg.evaluate("""() => {
+            window.__realPut = IDBObjectStore.prototype.put; window.__realSetItem = Storage.prototype.setItem;
             IDBObjectStore.prototype.put = function () { throw new DOMException('full', 'QuotaExceededError'); };
             Storage.prototype.setItem = function () { throw new DOMException('full', 'QuotaExceededError'); };
         }""")
@@ -319,6 +322,11 @@ class Phone(unittest.TestCase):
         self.assertEqual(dl.value.suggested_filename, "jobledger-backup.json")
         self.assertEqual({j["company"] for j in json.loads(Path(dl.value.path()).read_text())["jobs"]},
                          {"Initech", "Hooli"})
+        # Issue #244: an action toast nobody taps fades out after ten seconds, and a faded toast must not take taps
+        pg.evaluate("window.dispatchEvent(new CustomEvent('jobledger:save-failed', { detail: { quota: true } }))")
+        pg.wait_for_selector("#toast.on [data-toast-export]")
+        pg.wait_for_function("!document.getElementById('toast').classList.contains('on')", timeout=15000)
+        self.assertEqual(pg.evaluate("getComputedStyle(document.getElementById('toast')).pointerEvents"), "none")
         # a failure that is not about space keeps the message it always had, and offers no action
         pg.evaluate("""() => {
             IDBObjectStore.prototype.put = function () { throw new DOMException('transient failure', 'UnknownError'); };
@@ -328,7 +336,7 @@ class Phone(unittest.TestCase):
         pg.wait_for_selector("#toast >> text=This browser would not save your change")
         self.assertEqual(pg.locator("[data-toast-export]").count(), 0)
         # the stores recover: the next change saves, and it is there after a reload
-        pg.evaluate("""() => { delete IDBObjectStore.prototype.put; delete Storage.prototype.setItem; }""")
+        pg.evaluate("""() => { IDBObjectStore.prototype.put = window.__realPut; Storage.prototype.setItem = window.__realSetItem; }""")
         self.add(pg, "Umbrella", "Analyst")
         pg.wait_for_timeout(300)
         self.assertEqual({j["company"] for j in self.saved_record(pg)["jobs"]},
