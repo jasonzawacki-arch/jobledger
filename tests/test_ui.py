@@ -1197,6 +1197,51 @@ class UI(unittest.TestCase):
         self.assertEqual(self.errors, [])
         ctx.close()
 
+    def test_add_form_remembers_starting_stage_and_source(self):
+        pg = self.page()
+        pg.click("[data-add]")
+        pg.fill("input[name=company]", "First Co")
+        pg.fill("input[name=title]", "Analyst")
+        pg.fill("input[name=source]", "Referral")
+        pg.select_option("select[name=stage]", label="Saved")
+        pg.click("form[data-form=add] button[type=submit]")
+        pg.wait_for_selector(".hero h2")
+        pg.click("[data-go=board]")
+        pg.click("[data-add]")
+        self.assertEqual(pg.input_value("input[name=company]"), "")
+        self.assertEqual(pg.input_value("input[name=title]"), "")
+        self.assertEqual(pg.input_value("input[name=url]"), "")
+        self.assertEqual(pg.input_value("input[name=source]"), "Referral")
+        self.assertEqual(pg.input_value("select[name=stage]"), "0")
+        pg.context.close()
+
+    def test_add_form_remembers_applied_stage(self):
+        # Review of #280: a stage-1 ('Applied') add must be remembered, not fall back to Saved.
+        pg = self.page()
+        pg.click("[data-add]")
+        pg.fill("input[name=company]", "Applied Co")
+        pg.fill("input[name=title]", "Analyst")
+        pg.select_option("select[name=stage]", label="Applied")
+        pg.click("form[data-form=add] button[type=submit]")
+        pg.wait_for_selector(".hero h2")
+        pg.click("[data-go=board]")
+        pg.click("[data-add]")
+        self.assertEqual(pg.input_value("select[name=stage]"), "1")
+        pg.context.close()
+
+    def test_add_form_storage_failure_does_not_block_add(self):
+        pg = self.page()
+        pg.evaluate("Object.defineProperty(Storage.prototype, 'setItem', { configurable: true, value() { throw new Error('storage denied'); } })")
+        pg.click("[data-add]")
+        pg.fill("input[name=company]", "Storage Co")
+        pg.fill("input[name=title]", "Analyst")
+        pg.fill("input[name=source]", "Referral")
+        pg.select_option("select[name=stage]", label="Saved")
+        pg.click("form[data-form=add] button[type=submit]")
+        pg.wait_for_selector(".hero h2")
+        self.assertEqual(self.listed("Storage Co")["stage"], 0)
+        pg.context.close()
+
     def toast_text(self, pg, want):
         """Wait for the toast region to carry exactly want (Issue #112 sets it a frame after the call)."""
         pg.wait_for_function("(w) => document.getElementById('toast').textContent === w", arg=want)
