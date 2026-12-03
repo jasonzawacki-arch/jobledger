@@ -36,7 +36,12 @@ export interface Options {
 const DAY = 86400, STALE = 10;
 export const STAGES = ['Saved', 'Applied', 'Screen', 'Interview', 'Offer'];
 const CLOSED = ['rejected', 'withdrawn', 'ghosted'];
-const CLOSED_TEXT: Record<string, string> = { rejected: 'Rejected.', withdrawn: 'Withdrew the application.', ghosted: 'No response. Marked as ghosted.' };
+/** The words a close writes into the job's history. Never the stored key: the timeline is read by the
+ *  person, and the key itself is only written to a CSV status cell. The twin of CLOSED_EVENT_TEXT in
+ *  jobledger/service.py (Issue #294); change the two together. */
+const CLOSED_TEXT: Record<string, string> = { rejected: 'Rejected.', withdrawn: 'Withdrew the application.', ghosted: 'No response.' };
+/** close()'s history line for a reason — exported so tests can compare it with the Python service's. */
+export function closeEventText(reason: string): string { return CLOSED_TEXT[reason]; }
 const LIMITS: Record<string, number> = { company: 120, title: 160, location: 120, pay: 80, url: 500, posted_on: 10, description: 60000, source: 80 };
 const EDITABLE = ['company', 'title', 'location', 'pay', 'url', 'posted_on', 'description', 'source'] as const;
 type Editable = typeof EDITABLE[number];
@@ -398,7 +403,7 @@ export class Engine {
   close(id: number, reason: unknown) {
     if (typeof reason !== 'string' || !CLOSED.includes(reason)) throw new Bad('reason must be rejected, withdrawn or ghosted');
     const r = this.row(id);
-    if (r.closed_reason !== reason) { r.closed_reason = reason; this.touch(r); this.event(id, 'closed', CLOSED_TEXT[reason]); }
+    if (r.closed_reason !== reason) { r.closed_reason = reason; this.touch(r); this.event(id, 'closed', closeEventText(reason)); }
     return this.getJob(id);
   }
   deleteJob(id: number): void {

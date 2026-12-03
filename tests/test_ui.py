@@ -161,6 +161,62 @@ class UI(unittest.TestCase):
         self.assertEqual(pg.locator(".card").count(), 0)
         self.assertEqual(self.errors, [])
 
+    def test_closed_job_reads_as_no_response_everywhere(self):
+        # Issue #294: the stored key stays 'ghosted' (the data, and the one CSV status cell it is
+        # written to), but every word the person reads — the close button, the card pill, the banner,
+        # the timeline entry, the Pulse line — says 'No response'. Nothing rendered spells the key.
+        # The phone engine writes the same history line (tests/test_engine_parity.py proves it); this
+        # page is the same app over the Python service.
+        pg = self.page()
+        self.add(pg, "Silent Co", "Analyst")
+        pg.click(".card >> text=Silent Co")
+        pg.wait_for_selector("[data-close=ghosted]")
+        self.assertEqual(pg.inner_text("[data-close=ghosted]"), "No response")
+        pg.click("[data-close=ghosted]")
+        pg.wait_for_selector(".banner")
+        self.assertIn("No response. This job is off your board.", pg.inner_text(".banner"))
+        self.assertIn("No response.", pg.inner_text(".tl"))
+        self.assertNotIn("ghost", pg.inner_text("body").lower())
+        pg.click("[data-go=board]")
+        pg.click("[data-toggle-closed]")
+        self.assertEqual(pg.inner_text(".closed-list .card .pill"), "No response")
+        self.assertNotIn("ghost", pg.inner_text("body").lower())
+        pg.click("[data-view=pulse]")
+        pg.wait_for_selector(".tiles")
+        self.assertIn("1 no response", pg.inner_text("section:has(h3:text('How far applications get'))"))
+        self.assertNotIn("ghost", pg.inner_text("body").lower())
+        pg.click("[data-view=data]")
+        self.assertNotIn("ghost", pg.inner_text("body").lower())
+        # the key itself still travels in the one place it is written: the CSV status cell
+        with pg.expect_download() as dl:
+            pg.click("[data-export-csv]")
+        self.assertIn(",ghosted,", Path(dl.value.path()).read_text())
+        self.assertEqual(self.errors, [])
+
+    def test_old_close_events_read_as_no_response(self):
+        # Issue #294: events stored before the copy changed keep the key in their text. The timeline
+        # maps them as it draws, so old history reads like new history — display-time only, nothing
+        # is migrated and the stored event keeps the words it was written with.
+        import datetime as dt
+        pg = self.page()
+        stamp = int(dt.datetime(2026, 11, 1, 12, tzinfo=dt.timezone.utc).timestamp())
+        job = {"id": 1, "company": "Legacy Co", "title": "Analyst", "location": "", "pay": "", "url": "",
+               "posted_on": "", "description": "", "stage": 1, "max_stage": 1, "closed_reason": "ghosted",
+               "follow_up_on": None, "stage_changed_at": stamp, "created_at": stamp, "updated_at": stamp, "source": ""}
+        events = [{"id": 1, "job_id": 1, "at": stamp, "kind": "created", "text": "Applied."},
+                  {"id": 2, "job_id": 1, "at": stamp + 60, "kind": "closed", "text": "No response. Marked as ghosted."}]
+        self.assertEqual(self.s.call("POST", "/api/restore", {"app": "jobledger", "version": 1, "jobs": [job], "events": events})[0], 200)
+        pg.reload(); pg.wait_for_selector(".board")
+        pg.click("[data-toggle-closed]")
+        pg.click(".closed-list .card")
+        pg.wait_for_selector(".tl")
+        self.assertIn("No response.", pg.inner_text(".tl"))
+        self.assertNotIn("ghost", pg.inner_text("body").lower())
+        # display-time only: the stored event still carries the words it was written with
+        _, raw = self.s.call("GET", "/api/jobs/1")
+        self.assertIn("No response. Marked as ghosted.", [e["text"] for e in json.loads(raw)["events"]])
+        self.assertEqual(self.errors, [])
+
     def test_resume_match_flow(self):
         pg = self.page()
         pg.click("[data-add]")
