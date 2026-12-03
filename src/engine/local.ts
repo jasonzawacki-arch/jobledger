@@ -176,8 +176,9 @@ function columnError(field: string, message: string): string {
   const rest = message.startsWith(field + ' ') ? message.slice(field.length + 1) : message;
   return `${label} ${rest}`;
 }
-/** One CSV row, checked and ready to add: the values exactly as addJob takes them. */
-type ImportRow = { vals: Record<Editable, string>; follow: string | null; stage: number; status: string };
+/** One CSV row, checked and ready to add: the values exactly as addJob takes them, the stage the row
+ *  sits at, and the furthest stage it ever reached (the row's max_stage, Issue #183). */
+type ImportRow = { vals: Record<Editable, string>; follow: string | null; stage: number; maxStage: number; status: string };
 /** What makes two jobs the same one for an import (Issue #170): company, title and url, trimmed and
  *  case-insensitive. JSON keeps the three apart whatever characters a company or a title holds. */
 function jobKey(v: { company: string; title: string; url: string }): string {
@@ -545,6 +546,7 @@ export class Engine {
     // Issue #169: the posting text travels with the export. Without it a spreadsheet round trip (or a new
     // phone) dropped every description, and the resume match that runs on it went blank. importCsv reads
     // the column back, and a file exported before this column existed still imports (the cell is blank).
+    // furthest_stage travels too, so importCsv can keep max_stage (Issue #183).
     const rows = [['company', 'title', 'location', 'pay', 'url', 'posted_on', 'source', 'description', 'stage', 'furthest_stage', 'status', 'follow_up_on', 'days_in_stage', 'created_utc']];
     for (const j of this.listJobs(true)) {
       rows.push([csvSafe(j.company), csvSafe(j.title), csvSafe(j.location), csvSafe(j.pay), csvSafe(j.url), j.posted_on, csvSafe(j.source), csvSafe(j.description), j.stage_name,
@@ -582,11 +584,21 @@ export class Engine {
         catch (e) { if (e instanceof Bad) throw new Bad(columnError('follow_up_on', e.message)); throw e; }
         // A blank stage cell means Saved (an export of a Saved job writes one); anything else the
         // app does not recognise is named, never silently filed as Saved.
-        const label = (r.stage || '').trim().toLowerCase(), si = STAGES.map((s) => s.toLowerCase()).indexOf(label);
+        const names = STAGES.map((s) => s.toLowerCase());
+        const label = (r.stage || '').trim().toLowerCase(), si = names.indexOf(label);
         if (label && si < 0) throw new Bad(`Stage is not one of ${STAGES.join(', ')}`);
+        const stage = si < 0 ? 0 : si;
+        // Issue #183: exportCsv writes the furthest stage a job reached, and the import reads it back,
+        // so a job closed at Interview keeps max_stage 3 — and the Pulse funnel keeps counting it —
+        // through a spreadsheet round trip or a move to a new phone. An unknown label is named like the
+        // stage one; a cell below the row's own stage contradicts the row and is ignored, and a blank or
+        // missing column (an export from before it existed) keeps the row's stage as the furthest.
+        const far = (r.furthest_stage || '').trim().toLowerCase(), fi = names.indexOf(far);
+        if (far && fi < 0) throw new Bad(`Furthest stage is not one of ${STAGES.join(', ')}`);
+        const maxStage = Math.max(stage, fi);
         const status = (r.status || 'active').trim().toLowerCase();
         if (status !== 'active' && !CLOSED.includes(status)) throw new Bad('Status must be active, rejected, withdrawn or ghosted');
-        rows.push({ vals, follow, stage: si < 0 ? 0 : si, status });
+        rows.push({ vals, follow, stage, maxStage, status });
       } catch (e) {
         if (e instanceof Bad) throw new Bad(`Row ${n}: ${e.message}`);
         throw e;
@@ -622,9 +634,14 @@ export class Engine {
     // loop, so no error path can ever leave a partial import behind.
     const before = JSON.parse(JSON.stringify(this.d)) as Data;
     try {
-      for (const { vals, follow, stage, status } of fresh) {
+      for (const { vals, follow, stage, maxStage, status } of fresh) {
         const j = this.addJob({ ...vals, stage: Math.min(stage, 1), follow_up_on: follow });
         if (stage > 1) this.move(j.id, stage);
+        // Issue #183: the furthest stage from the file goes straight onto the row, never by moving the
+        // job there and back, so an import writes no stage events the job never had (the response
+        // stats read them). The row is new here, so this only ever raises its max_stage.
+        const row = this.row(j.id);
+        row.max_stage = Math.max(row.max_stage, maxStage);
         if (status !== 'active') this.close(j.id, status);
       }
     } catch (e) {
