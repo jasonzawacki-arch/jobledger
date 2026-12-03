@@ -409,6 +409,37 @@ class UI(unittest.TestCase):
         pg.wait_for_selector("text=No interviews scheduled yet.")
         self.assertEqual(self.errors, [])
 
+    def test_pulse_empty_state_until_first_applied(self):
+        # Issue #369: with no job at Applied, Pulse is one explanatory panel, not empty tiles and panels.
+        # Checked at phone width: the button keeps the 48px target and the panel stays in the viewport.
+        pg = self.page(375, 812)
+        pg.click("[data-view=pulse]")
+        pg.wait_for_selector("text=Pulse fills in after you apply")
+        self.assertEqual(pg.locator(".tiles").count(), 0)
+        self.assertEqual(pg.locator("#view section.panel").count(), 1)
+        self.assertEqual(pg.locator(".weeks").count(), 0)
+        self.assertGreaterEqual(pg.evaluate(SIZE, ".pulse-start .btn.pri")[1], 48)
+        self.assertLessEqual(pg.evaluate("document.documentElement.scrollWidth"), 375)
+        # A job that is only Saved does not count: the panel stays.
+        pg.click("[data-view=board]")
+        self.add(pg, "Initech", "Analyst", stage="Saved")
+        pg.click("[data-view=pulse]")
+        pg.wait_for_selector("text=Pulse fills in after you apply")
+        self.assertEqual(pg.locator(".tiles").count(), 0)
+        # Keyboard: Enter on "Go to the board" switches tab and lands focus on the toolbar's Add job button.
+        pg.focus("[data-go-add]")
+        pg.keyboard.press("Enter")
+        pg.wait_for_selector(".board")
+        self.assertEqual(pg.get_attribute("[data-view=board]", "aria-selected"), "true")
+        self.assertTrue(pg.evaluate("document.activeElement.matches('.toolbar [data-add]')"))
+        self.assertEqual(pg.inner_text(".toolbar [data-add]"), "Add job")
+        # One job reaching Applied brings the tiles and panels back.
+        self.add(pg, "Globex", "Engineer")
+        pg.click("[data-view=pulse]")
+        pg.wait_for_selector(".tiles")
+        self.assertEqual(pg.locator("text=Pulse fills in after you apply").count(), 0)
+        self.assertEqual(self.errors, [])
+
     def test_pulse_weekly_comparison_line(self):
         import datetime as dt
         pg = self.page()
