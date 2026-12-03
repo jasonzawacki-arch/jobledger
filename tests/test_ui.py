@@ -1192,6 +1192,50 @@ class UI(unittest.TestCase):
         self.assertEqual(self.errors, [])
         pg.context.close()
 
+    def test_long_posting_collapses_at_390px(self):
+        # Item #337: a posting longer than 8 lines shows its first lines with a 48px full-posting
+        # button; a short one shows no button; expanded text flows in the page with no inner scroll;
+        # the choice resets when another job opens.
+        long_text = "\n".join("Line %d of the posting: experience with stakeholder reporting." % i for i in range(1, 41))
+        self.s.call("POST", "/api/jobs", {"company": "Short Co", "title": "Role", "description": "Two lines.\nOnly two."})
+        self.s.call("POST", "/api/jobs", {"company": "Long Co", "title": "Role", "description": long_text})
+        pg = self.page(w=390, h=800)
+
+        def open_job(company):
+            pg.click(".card >> text=%s" % company)
+            pg.wait_for_selector(".hero h2")
+
+        open_job("Short Co")
+        self.assertFalse(pg.locator("[data-posting-toggle]").is_visible(), "short posting has no full-posting button")
+
+        pg.click("[data-go=board]")
+        open_job("Long Co")
+        btn = pg.locator("[data-posting-toggle]")
+        self.assertTrue(btn.is_visible(), "long posting shows the full-posting button")
+        self.assertEqual(btn.get_attribute("aria-expanded"), "false")
+        self.assertEqual(btn.inner_text(), "Show full posting")
+        self.assertGreaterEqual(pg.evaluate(SIZE, "[data-posting-toggle]")[1], 48, "full-posting button is 48px tall")
+        self.assertLessEqual(pg.evaluate("document.querySelector('[data-posting]').getBoundingClientRect().height"), 8 * 21 + 1,
+                             "collapsed posting is about 8 lines (14px text, 1.5 line height)")
+        self.assertEqual(pg.evaluate("getComputedStyle(document.querySelector('[data-posting]')).overflowY"), "hidden")
+
+        btn.click()
+        self.assertEqual(pg.locator("[data-posting-toggle]").get_attribute("aria-expanded"), "true")
+        self.assertEqual(pg.locator("[data-posting-toggle]").inner_text(), "Show less")
+        self.assertTrue(pg.evaluate("document.activeElement.hasAttribute('data-posting-toggle')"), "focus stays on the toggle")
+        overflow, scroll_h, box_h = pg.evaluate(
+            "(() => { const d = document.querySelector('[data-posting]'); return [getComputedStyle(d).overflowY, d.scrollHeight, d.getBoundingClientRect().height]; })()")
+        self.assertNotIn(overflow, ("auto", "scroll"), "expanded posting has no inner scroll box")
+        self.assertLessEqual(scroll_h, box_h + 1, "expanded posting is laid out at its full height")
+
+        pg.click("[data-go=board]")
+        open_job("Short Co")
+        pg.click("[data-go=board]")
+        open_job("Long Co")
+        self.assertEqual(pg.locator("[data-posting-toggle]").get_attribute("aria-expanded"), "false", "choice resets when another job opens")
+        self.assertEqual(self.errors, [])
+        pg.context.close()
+
     def test_board_hint_collapses_after_first_open(self):
         # Issue #76: the how-to hint shows until the first card is opened or moved, then
         # collapses; the collapsed state survives a reload via localStorage.
