@@ -286,14 +286,15 @@ class Phone(unittest.TestCase):
             const after = await (await fetch('/api/jobs?closed=1')).json();
             return {first, jobs, csv, second, after};
         }""")
-        self.assertEqual((res["first"]["status"], res["first"]["body"]), (201, {"imported": 2}))
+        self.assertEqual((res["first"]["status"], res["first"]["body"]), (201, {"imported": 2, "skipped": 0}))
         self.assertEqual(sorted((j["company"], j["title"]) for j in res["jobs"]),
                          [("'Tis Hiring", "=Lead Analyst"), ("Plain", "-Dash Role")])
         self.assertIn("'Tis Hiring,'=Lead Analyst", res["csv"])  # not a formula: written as typed
         self.assertIn("Plain,'-Dash Role", res["csv"])  # guarded on the way out
-        self.assertEqual((res["second"]["status"], res["second"]["body"]), (201, {"imported": 2}))
+        # Issue #170: the rows are already in the list, so the re-import skips them rather than doubling
+        self.assertEqual((res["second"]["status"], res["second"]["body"]), (201, {"imported": 0, "skipped": 2}))
         self.assertEqual(sorted((j["company"], j["title"]) for j in res["after"]),
-                         sorted([("'Tis Hiring", "=Lead Analyst"), ("Plain", "-Dash Role")] * 2))
+                         [("'Tis Hiring", "=Lead Analyst"), ("Plain", "-Dash Role")])
         self.assertEqual((self.errors, self.api_calls), ([], []))
 
     def test_matcher_and_search_run_on_the_phone(self):
