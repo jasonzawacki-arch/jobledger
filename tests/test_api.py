@@ -44,6 +44,11 @@ class Api(unittest.TestCase):
         self.assertEqual(j(c("POST", f"/api/jobs/{i}/reopen"))[1]["closed_reason"], None)
         self.assertEqual(j(c("GET", "/api/pulse"))[1]["active"] >= 1, True)
         self.assertEqual(c("GET", "/api/export.csv")[0], 200)
+        # Issue #308: the copied week is one "date company, title: event" line per event, from the server too
+        week = j(c("GET", "/api/activity"))[1]["text"].split("\n")
+        self.assertIn("Acme, Analyst: Applied", [line.split(" ", 1)[1] for line in week])  # the job above, its created event, period dropped
+        self.assertTrue(week[-1].endswith(" Acme, Analyst: Reopened at Screen"), week)  # the newest event comes last
+        self.assertTrue(all(line.startswith("20") and ": " in line for line in week), week)
         snap = j(c("GET", "/api/backup"))[1]
         self.assertEqual(j(c("POST", "/api/restore", snap))[0], 200)
         self.assertEqual(c("DELETE", f"/api/jobs/{i}")[0], 204)

@@ -62,6 +62,7 @@ export const api = {
   importCsv: (csv: string) => json<{ imported: number; skipped?: number }>('POST', '/api/import', { csv }),
   rewrite: (id: number, requirement: string) => json<Rewrite>('POST', `/api/jobs/${id}/rewrite`, { requirement }, { 'X-Anthropic-Key': getAiKey() }),
   pulse: () => json<Pulse>('GET', '/api/pulse'),
+  activity: () => json<{ text: string }>('GET', '/api/activity'),
   posting: (url: string) => json<{ source: 'posting' | 'page'; fields: Record<string, string> }>('POST', '/api/posting', { url }),
   search: (q: string) => json<{ ids: number[] }>('GET', `/api/search?q=${encodeURIComponent(q)}`),
   restore: (data: unknown) => json<{ jobs: number }>('POST', '/api/restore', data),
