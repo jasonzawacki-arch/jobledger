@@ -66,6 +66,19 @@ class Phone(unittest.TestCase):
         pg.wait_for_selector(".hero h2")
         pg.click("[data-go=board]")
 
+    def saved_record(self, pg):
+        """The phone database's data record, read the way the engine does."""
+        return pg.evaluate("""() => new Promise((resolve, reject) => {
+            const req = indexedDB.open('jobledger', 1);
+            req.onupgradeneeded = () => req.result.createObjectStore('state');
+            req.onsuccess = () => {
+                const get = req.result.transaction('state', 'readonly').objectStore('state').get('data');
+                get.onsuccess = () => resolve(get.result);
+                get.onerror = () => reject(get.error);
+            };
+            req.onerror = () => reject(req.error);
+        })""")
+
     def test_data_is_saved_on_the_phone(self):
         pg = self.open()
         pg.wait_for_selector("[data-first-run]")  # the first-run block replaced "Nothing tracked yet" (Issue #73)
@@ -160,6 +173,40 @@ class Phone(unittest.TestCase):
         pg.wait_for_selector(".card >> text=Fallback")
         self.assertIn("could not be read", pg.inner_text("#corrupt-banner"))
         self.assertEqual(json.loads(pg.evaluate("localStorage.getItem('jobledger.data.corrupt')")), bad)
+        self.assertEqual((self.errors, self.api_calls), ([], []))
+
+    def test_newer_fallback_survives_a_transient_idb_failure(self):
+        # Item #108: after an IndexedDB write failure the edits land only in localStorage, but load()
+        # used to return the older IndexedDB record whenever one existed, silently losing them.
+        pg = self.open()
+        self.add(pg, "Initech", "Analyst")
+        pg.wait_for_timeout(300)
+        self.assertEqual([j["company"] for j in self.saved_record(pg)["jobs"]], ["Initech"])
+        self.assertIsNone(pg.evaluate("localStorage.getItem('jobledger.data')"))  # a good save leaves no fallback
+        # the next writes fail at IndexedDB, the way a transient failure does
+        pg.evaluate("""() => {
+            IDBObjectStore.prototype.put = function () { throw new DOMException('transient failure', 'UnknownError'); };
+        }""")
+        self.add(pg, "Hooli", "PM")
+        pg.wait_for_timeout(300)
+        fallback = json.loads(pg.evaluate("localStorage.getItem('jobledger.data')"))
+        self.assertEqual([j["company"] for j in fallback["jobs"]], ["Initech", "Hooli"])
+        self.assertEqual([j["company"] for j in self.saved_record(pg)["jobs"]], ["Initech"])  # phone record is older
+        # a fresh launch loads the newer fallback, not the stale phone record
+        pg.reload(); pg.wait_for_selector(".card >> text=Hooli")
+        board = pg.inner_text(".board")
+        self.assertIn("Initech", board); self.assertIn("Hooli", board)
+        self.assertEqual(pg.locator(".board .card").count(), 2)
+        # and the next successful phone save retires the fallback
+        self.add(pg, "Globex", "QA")
+        pg.wait_for_timeout(300)
+        self.assertEqual([j["company"] for j in self.saved_record(pg)["jobs"]], ["Initech", "Hooli", "Globex"])
+        self.assertIsNone(pg.evaluate("localStorage.getItem('jobledger.data')"))
+        self.assertIsNone(pg.evaluate("localStorage.getItem('jobledger.data.at')"))
+        pg.reload(); pg.wait_for_selector(".card >> text=Globex")
+        board = pg.inner_text(".board")
+        self.assertIn("Initech", board); self.assertIn("Hooli", board)
+        self.assertEqual(pg.locator(".board .card").count(), 3)
         self.assertEqual((self.errors, self.api_calls), ([], []))
 
     def test_rejected_patch_changes_nothing_in_the_phone_engine(self):
