@@ -127,6 +127,18 @@ function parseCsv(text: string): string[][] {
   return rows;
 }
 
+/** Column names as a reader sees them in their spreadsheet, for import errors that name the cell to fix. */
+const CSV_LABELS: Record<string, string> = {
+  company: 'Company', title: 'Title', location: 'Location', pay: 'Pay', url: 'URL', posted_on: 'Posted on',
+  description: 'Description', source: 'Source', stage: 'Stage', status: 'Status', follow_up_on: 'Follow up on',
+};
+/** A row's field error, worded with its column name: "Company is required", not "company is required". */
+function columnError(field: string, message: string): string {
+  const label = CSV_LABELS[field] ?? field;
+  const rest = message.startsWith(field + ' ') ? message.slice(field.length + 1) : message;
+  return `${label} ${rest}`;
+}
+
 export class Engine {
   d: Data;
   private demo: boolean;
@@ -519,12 +531,22 @@ export class Engine {
       norm.forEach((k, i) => { if (header[i]) r[k] = (raw[i] ?? '').trim().replace(/^'/, ''); });
       if (!Object.values(r).some((v) => v)) continue;
       try {
+        // Issue #139: a rejected import names the 1-based row and the column to fix, so a reader
+        // with a 40-row export can find the one cell at fault instead of guessing.
         const vals = {} as Record<Editable, string>;
-        for (const f of EDITABLE) vals[f] = this.clean(f, r[f] ?? '');
-        const follow = this.follow(r.follow_up_on || null);
+        for (const f of EDITABLE) {
+          try { vals[f] = this.clean(f, r[f] ?? ''); }
+          catch (e) { if (e instanceof Bad) throw new Bad(columnError(f, e.message)); throw e; }
+        }
+        let follow: string | null = null;
+        try { follow = this.follow(r.follow_up_on || null); }
+        catch (e) { if (e instanceof Bad) throw new Bad(columnError('follow_up_on', e.message)); throw e; }
+        // A blank stage cell means Saved (an export of a Saved job writes one); anything else the
+        // app does not recognise is named, never silently filed as Saved.
         const label = (r.stage || '').trim().toLowerCase(), si = STAGES.map((s) => s.toLowerCase()).indexOf(label);
+        if (label && si < 0) throw new Bad(`Stage is not one of ${STAGES.join(', ')}`);
         const status = (r.status || 'active').trim().toLowerCase();
-        if (status !== 'active' && !CLOSED.includes(status)) throw new Bad('status must be active, rejected, withdrawn or ghosted');
+        if (status !== 'active' && !CLOSED.includes(status)) throw new Bad('Status must be active, rejected, withdrawn or ghosted');
         rows.push({ vals, follow, stage: si < 0 ? 0 : si, status });
       } catch (e) {
         if (e instanceof Bad) throw new Bad(`Row ${n}: ${e.message}`);
