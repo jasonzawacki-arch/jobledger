@@ -202,6 +202,65 @@ class UI(unittest.TestCase):
         self.assertEqual(pg.locator("[data-col='2'] .card >> text=Csvco").count(), 1)
         self.assertEqual(pg.locator("[data-col='0'] .card >> text=Other Inc").count(), 1)
 
+    def test_oversize_files_are_rejected_before_reading(self):
+        # Issue #138: the CSV import and the restore picker reject a file over their size limit on
+        # File.size alone, before File.text() pulls it into the page — a mistaken pick of a huge file
+        # on a phone froze the tab before the engine's row limits could answer. The inline message
+        # names the limit, nothing is imported or replaced, and the input is cleared for a re-pick.
+        pg = self.page()
+        d = Path(tempfile.mkdtemp())
+        big_csv = d / "big.csv"
+        big_csv.write_text("company,title\n" + "Over Limit Co,Analyst\n" * 120_000)
+        self.assertGreater(big_csv.stat().st_size, 2_000_000)
+        pg.click("[data-view=data]")
+        pg.evaluate("""() => {
+          window.__fileReads = 0;
+          const proto = Object.prototype.hasOwnProperty.call(File.prototype, 'text') ? File.prototype : Blob.prototype;
+          const orig = proto.text;
+          proto.text = function () { window.__fileReads++; return orig.call(this); };
+          document.querySelector('[data-import-file]')
+            .addEventListener('change', () => { window.__importChanges = (window.__importChanges || 0) + 1; });
+        }""")
+        pg.set_input_files("[data-import-file]", str(big_csv))
+        pg.wait_for_selector(".err")
+        self.assertIn("2 MB", pg.inner_text(".err"))
+        self.assertEqual(pg.evaluate("window.__fileReads"), 0, "the oversize CSV was read into the page")
+        self.assertEqual(pg.evaluate("document.querySelector('[data-import-file]').value"), "")
+        # the cleared input means picking the very same file again fires change: it is rejected the
+        # same way, still without being read
+        pg.set_input_files("[data-import-file]", str(big_csv))
+        pg.wait_for_function("() => window.__importChanges === 2")
+        self.assertIn("2 MB", pg.inner_text(".err"))
+        self.assertEqual(pg.evaluate("window.__fileReads"), 0)
+        # a normal CSV is unaffected: it is read once, imported, and the input is cleared again
+        ok_csv = d / "jobs.csv"
+        ok_csv.write_text("company,title\nCsvco,Analyst\n")
+        pg.set_input_files("[data-import-file]", str(ok_csv))
+        self.toast_text(pg, "Imported 1 job.")
+        self.assertEqual(pg.evaluate("window.__fileReads"), 1)
+        self.assertEqual(pg.evaluate("document.querySelector('[data-import-file]').value"), "")
+        # the restore picker has its own, larger limit and the same reject-before-read rule
+        big_json = d / "big.json"
+        big_json.write_text('{"app": "jobledger", "version": 1, "jobs": [], "events": []}' + " " * 10_000_000)
+        self.assertGreater(big_json.stat().st_size, 10_000_000)
+        pg.set_input_files("[data-restore-file]", str(big_json))
+        pg.wait_for_selector(".err")
+        self.assertIn("10 MB", pg.inner_text(".err"))
+        self.assertEqual(pg.locator("[data-restore-yes]").count(), 0)
+        self.assertEqual(pg.evaluate("window.__fileReads"), 1, "the oversize backup was read into the page")
+        self.assertEqual(pg.evaluate("document.querySelector('[data-restore-file]').value"), "")
+        # a real backup is read and restored as before
+        with pg.expect_download() as dl:
+            pg.click("[data-backup]")
+        pg.set_input_files("[data-restore-file]", dl.value.path())
+        pg.wait_for_selector("[data-restore-yes]")
+        self.assertEqual(pg.evaluate("window.__fileReads"), 2)
+        pg.click("[data-restore-yes]")
+        self.toast_text(pg, "Restored 1 job.")
+        pg.click("[data-view=board]")
+        self.assertEqual(pg.locator(".board .card >> text=Csvco").count(), 1)
+        self.assertEqual(self.errors, [])
+
     def test_suggest_wording_with_user_key(self):
         self.s.stop()
         seen = []

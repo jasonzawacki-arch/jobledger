@@ -1,4 +1,5 @@
 import { api, ApiError, getAiKey, getToken, setAiKey, setToken } from './api';
+import { CSV_MAX_BYTES, RESTORE_MAX_BYTES, inMb } from './limits';
 import { FREE_JOB_CAP, isPro } from './pro';
 import { CLOSED_LABEL, Job, Match, Pulse, Rewrite, SOURCES, STAGES } from './types';
 import { checkForUpdate, snoozeVersion, ReleaseInfo } from './update';
@@ -759,17 +760,36 @@ document.addEventListener('change', async (ev) => {
     if (j) setDetail(j);
     render();
   } else if (t.matches('[data-import-file]') && t.files?.[0]) {
-    const text = await t.files[0].text();
+    // Issue #138: the file is checked by its size before File.text() reads it into the page, so a
+    // mistaken pick of a huge file on a phone cannot freeze the tab before the engine's own limits
+    // answer. The input is cleared (as the restore input is, Issue #110) so the same file can be
+    // picked again after it is fixed.
+    const file = t.files[0];
+    t.value = '';
+    if (file.size > CSV_MAX_BYTES) {
+      S.error = `That CSV is too large for the import (limit ${inMb(CSV_MAX_BYTES)}). Nothing was imported.`;
+      render();
+      return;
+    }
+    const text = await file.text(); // the File stays readable after the input is reset
     const r = await guard(() => api.importCsv(text));
     if (r) { toast(`Imported ${plural(r.imported, 'job')}.`); await reload(); } else render();
   } else if (t.matches('[data-restore-file]') && t.files?.[0]) {
-    // Issue #110: hold the File before clearing the input. Browsers do not fire change on a file
-    // input whose value has not changed, so re-picking the same backup used to do nothing. Clear
-    // it once the file has been read; the confirm step (pendingRestore) then survives a failed
+    // Issue #110: hold the File, then clear the input. Browsers do not fire change on a file input
+    // whose value has not changed, so re-picking the same backup used to do nothing. The held File
+    // stays readable after the reset; the confirm step (pendingRestore) then survives a failed
     // restore below, so the user can press Replace again with the same file still in hand.
+    // Issue #138: the size is checked before File.text(), so a file over the limit is refused on
+    // its size alone — never pulled into the page — with a message that names the limit.
     const file = t.files[0];
-    const text = await file.text(); // read first, so resetting the input cannot break the read
     t.value = '';
+    if (file.size > RESTORE_MAX_BYTES) {
+      S.pendingRestore = null;
+      S.error = `That backup is too large to restore (limit ${inMb(RESTORE_MAX_BYTES)}). Nothing was replaced.`;
+      render();
+      return;
+    }
+    const text = await file.text(); // the File stays readable after the input is reset
     try {
       const data = JSON.parse(text);
       if (!data || data.app !== 'jobledger' || !Array.isArray(data.jobs)) throw new Error('That file is not a JobLedger backup.');
