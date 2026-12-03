@@ -276,7 +276,39 @@ class UI(unittest.TestCase):
         body = pg.input_value("[data-draft-body]")
         self.assertIn("Hi Dana", body); self.assertIn("Peopleco", pg.input_value("[data-draft-subject]"))
         self.assertIn("mailto:dana@example.com", pg.get_attribute("a:has-text('Open in email app')", "href"))
+        self.assertEqual(pg.locator("[data-draft-to]").count(), 0)  # Issue #412: one person, no To select
         pg.click("[data-draft-close]")
+        self.assertEqual(self.errors, [])
+
+    def test_draft_to_picks_between_two_contacts(self):
+        # Issue #412: two people on one job, the first added has no email. The draft defaults to the
+        # one with an email, the To select switches it, and the contact row links the address the same way.
+        pg = self.page()
+        self.add(pg, "Twoco", "Engineer")
+        pg.click(".card >> text=Twoco"); pg.wait_for_selector("[data-contact-form]")
+        pg.fill("[data-contact-form] input[name=name]", "Sam Nomail")
+        pg.click("[data-contact-form] button")
+        pg.wait_for_selector("text=no email")
+        pg.fill("[data-contact-form] input[name=name]", "Dana Lee"); pg.fill("[data-contact-form] input[name=email]", "dana@example.com")
+        pg.click("[data-contact-form] button")
+        pg.wait_for_selector("a[href='mailto:dana@example.com']")
+        self.assertEqual(pg.locator("[data-contact-row]").count(), 2)
+        pg.click("[data-draft]")
+        pg.wait_for_selector("[data-draft-to]")
+        self.assertEqual(pg.locator("[data-draft-to] option:checked").inner_text(), "Dana Lee (dana@example.com)")
+        self.assertIn("Hi Dana,", pg.input_value("[data-draft-body]"))
+        self.assertIn("mailto:dana@example.com?", pg.get_attribute("a:has-text('Open in email app')", "href"))
+        pg.fill("[data-draft-subject]", "My own subject")
+        pg.select_option("[data-draft-to]", label="Sam Nomail (no email)")
+        self.assertIn("Hi Sam,", pg.input_value("[data-draft-body]"))
+        self.assertEqual(pg.input_value("[data-draft-subject]"), "My own subject")
+        self.assertIn("No email on file", pg.inner_text("[data-draft-address]"))
+        href = pg.get_attribute("a:has-text('Open in email app')", "href")
+        self.assertTrue(href.startswith("mailto:?subject=My%20own%20subject"), href)
+        pg.select_option("[data-draft-to]", label="Dana Lee (dana@example.com)")
+        self.assertIn("Hi Dana,", pg.input_value("[data-draft-body]"))
+        self.assertIn("To: dana@example.com", pg.inner_text("[data-draft-address]"))
+        self.assertTrue(pg.get_attribute("a:has-text('Open in email app')", "href").startswith("mailto:dana@example.com?subject=My%20own%20subject"))
         self.assertEqual(self.errors, [])
 
     def test_duplicate_contact_offers_open_without_saving(self):
