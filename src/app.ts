@@ -76,6 +76,16 @@ function toast(msg: string): void {
 }
 const active = () => S.jobs.filter((j) => !j.closed_reason);
 const closed = () => S.jobs.filter((j) => j.closed_reason);
+/** Today in the viewer's own calendar, as "YYYY-MM-DD" — the shape every date input holds. */
+const todayIso = (): string => {
+  const t = new Date();
+  return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
+};
+const plusDaysIso = (days: number): string => {
+  const t = new Date();
+  t.setDate(t.getDate() + days);
+  return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
+};
 
 async function guard<T>(fn: () => Promise<T>): Promise<T | undefined> {
   try {
@@ -129,7 +139,15 @@ function card(j: Job, draggable: boolean): string {
   const open = S.moveMenu === j.id;
   const menu = open ? `<div class="movemenu" role="menu" aria-label="Move ${esc(j.company)} to stage">${STAGES.map((n, i) =>
     `<button class="menui${i === j.stage ? ' cur' : ''}" role="menuitemradio" aria-checked="${i === j.stage}" data-move-to="${i}" data-open="${j.id}"><i style="--c:${stColor(i)}"></i>${n}</button>`).join('')}</div>` : '';
-  return `<div class="card" draggable="true" data-open="${j.id}">${body}<button class="movebtn" data-move="${j.id}" aria-haspopup="menu" aria-expanded="${open}" title="Move to another stage" aria-label="Move ${esc(j.company)} to another stage">⇄</button>${menu}</div>`;
+  // Issue #46 (A-6): the two most frequent board maintenance taps as in-card buttons. The contact
+  // stamp is hidden unless the job has someone to stamp; the follow-up button always shows for an
+  // open job and sets follow_up_on to today + 7. Both buttons stop the click from opening the job.
+  const first = (j.contacts ?? [])[0];
+  const acts = `<div class="cardacts">`
+    + `<button class="cardact" data-card-fu="${j.id}" title="Set a follow-up for 7 days from today" aria-label="Set a follow-up for ${esc(j.company)} to 7 days from today">Follow up</button>`
+    + (first ? `<button class="cardact" data-card-contacted="${j.id}" data-contact-id="${first.id}" title="Mark ${esc(first.name)} contacted today" aria-label="Mark ${esc(first.name)} at ${esc(j.company)} contacted today">Contacted</button>` : '')
+    + `</div>`;
+  return `<div class="card" draggable="true" data-open="${j.id}">${body}<button class="movebtn" data-move="${j.id}" aria-haspopup="menu" aria-expanded="${open}" title="Move to another stage" aria-label="Move ${esc(j.company)} to another stage">⇄</button>${menu}${acts}</div>`;
 }
 const shown = (j: Job) => S.hits === null || S.hits.has(j.id);
 function boardResults(): string {
@@ -458,7 +476,7 @@ function formData(f: HTMLFormElement): Record<string, unknown> {
 }
 
 document.addEventListener('click', async (ev) => {
-  const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-view],[data-open],[data-go],[data-add],[data-cancel-form],[data-toggle-closed],[data-stage],[data-close],[data-reopen],[data-edit],[data-delete],[data-delete-yes],[data-delete-no],[data-fu-clear],[data-export-csv],[data-backup],[data-restore-yes],[data-restore-no],[data-signout],[data-contacted],[data-del-contact],[data-del-prep],[data-prep-defaults],[data-draft],[data-draft-close],[data-copy-draft],[data-suggest],[data-copy-suggestion],[data-key-remove],[data-search-clear],[data-ics],[data-ics-all],[data-fill-link],[data-paste-posting],[data-del-interview],[data-use-phone],[data-gs-on],[data-gs-now],[data-gs-off],[data-gs-ch],[data-move],[data-move-to],[data-jump],[data-update-dismiss]');
+  const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-view],[data-open],[data-go],[data-add],[data-cancel-form],[data-toggle-closed],[data-stage],[data-close],[data-reopen],[data-edit],[data-delete],[data-delete-yes],[data-delete-no],[data-fu-clear],[data-export-csv],[data-backup],[data-restore-yes],[data-restore-no],[data-signout],[data-contacted],[data-del-contact],[data-del-prep],[data-prep-defaults],[data-draft],[data-draft-close],[data-copy-draft],[data-suggest],[data-copy-suggestion],[data-key-remove],[data-search-clear],[data-ics],[data-ics-all],[data-fill-link],[data-paste-posting],[data-del-interview],[data-use-phone],[data-gs-on],[data-gs-now],[data-gs-off],[data-gs-ch],[data-move],[data-move-to],[data-jump],[data-update-dismiss],[data-card-fu],[data-card-contacted]');
   if (!t) return;
   const d = t.dataset;
   if (d.updateDismiss !== undefined) { // Issue #26: snooze this version; a newer one re-prompts
@@ -481,6 +499,22 @@ document.addEventListener('click', async (ev) => {
     if (cur && cur.stage !== stage) await moveTo(id, stage); else render();
     focusMoveButton(id);
     return;
+  }
+  if (d.cardFu !== undefined) { // Issue #46 (A-6): board shortcut — follow_up_on = today + 7
+    const id = Number(d.cardFu);
+    const when = plusDaysIso(7);
+    const j = await guard(() => api.update(id, { follow_up_on: when }));
+    if (j) toast(`Follow-up set for ${isoDay(when)}.`);
+    await reload(); return;
+  }
+  if (d.cardContacted !== undefined) { // Issue #46 (A-6): board shortcut — stamp the first contact
+    const id = Number(d.cardContacted), cid = Number(d.contactId);
+    const j = await guard(() => api.updateContact(id, cid, { last_contacted_on: todayIso() }));
+    if (j) {
+      const c = (j.contacts ?? []).find((x) => x.id === cid);
+      toast(c ? `Marked ${c.name} contacted today.` : 'Marked contacted today.');
+    }
+    await reload(); return;
   }
   if (d.gsOn !== undefined) { void gsync()?.link(); return; }
   if (d.gsNow !== undefined) { void gsync()?.now(true); return; }
@@ -508,8 +542,7 @@ document.addEventListener('click', async (ev) => {
     await reload(); return;
   } else if (d.fuClear !== undefined && S.sel !== null) { const j = await guard(() => api.update(S.sel!, { follow_up_on: null })); if (j) setDetail(j); await reload(); return; }
   else if (d.contacted && S.sel !== null) {
-    const today = new Date(); const iso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
-    const j = await guard(() => api.updateContact(S.sel!, Number(d.contacted), { last_contacted_on: iso })); if (j) setDetail(j); await reload(); return;
+    const j = await guard(() => api.updateContact(S.sel!, Number(d.contacted), { last_contacted_on: todayIso() })); if (j) setDetail(j); await reload(); return;
   }
   else if (d.delContact && S.sel !== null) { const j = await guard(() => api.delContact(S.sel!, Number(d.delContact))); if (j) setDetail(j); await reload(); return; }
   else if (d.delPrep && S.sel !== null) { const j = await guard(() => api.delPrep(S.sel!, Number(d.delPrep))); if (j) setDetail(j); render(); return; }

@@ -32,6 +32,7 @@ FIELD_LIMITS = {"company": 120, "title": 160, "location": 120, "pay": 80, "url":
 EDITABLE = ("company", "title", "location", "pay", "url", "posted_on", "description", "source")
 SOURCES = ("LinkedIn", "Indeed", "Company site", "Referral", "Recruiter", "Job board", "Other")  # suggestions; any text is allowed
 STAGE_MOVE = re.compile(r"^Moved from (\w+) to (\w+)\.$")
+CONTACT_COLS = ("id", "name", "role", "email", "last_contacted_on")
 
 
 class ValidationError(ValueError):
@@ -298,7 +299,16 @@ class Tracker:
                 + ("" if include_closed else " WHERE closed_reason IS NULL")
                 + " ORDER BY stage, stage_changed_at DESC, id DESC"
             ).fetchall()
-            return [self._view(r, r["last_at"] or r["created_at"]) for r in rows]
+            jobs = [self._view(r, r["last_at"] or r["created_at"]) for r in rows]
+            # The board card offers the two most frequent maintenance taps (Issue #46), and the contact one
+            # is only there for a job that has someone on it — so listed jobs carry their people, oldest
+            # first, in the same shape get_job returns. One query for the whole board, not one per job.
+            people: dict[int, list[dict]] = {}
+            for c in self.db.conn.execute(f"SELECT {', '.join(CONTACT_COLS)}, job_id FROM contacts ORDER BY id"):
+                people.setdefault(c["job_id"], []).append({k: c[k] for k in CONTACT_COLS})
+            for jb in jobs:
+                jb["contacts"] = people.get(jb["id"], [])
+            return jobs
 
     def search(self, query) -> list[int]:
         """Ids of jobs (open or closed) where every word of the query appears somewhere: the job's own
