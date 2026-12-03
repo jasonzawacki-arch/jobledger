@@ -1,6 +1,6 @@
 import { api, ApiError, getAiKey, getToken, setAiKey, setToken } from './api';
 import { FREE_JOB_CAP, isPro, restoreGateMessage } from './pro';
-import { CLOSED_LABEL, Job, Match, Pulse, Rewrite, SOURCES, STAGES } from './types';
+import { CLOSED_LABEL, Contact, Job, Match, Pulse, Rewrite, SOURCES, STAGES } from './types';
 import { checkForUpdate, snoozeVersion, ReleaseInfo } from './update';
 import { calLink, esc, haptic, userTimeZone, isoDay, plural, safeUrl, shortDate, tile, whenLocal } from './util';
 
@@ -36,13 +36,13 @@ interface State {
   view: View; jobs: Job[]; sel: number | null; detail: Job | null; pulse: Pulse | null; match: Match | null; resume: string;
   showClosed: boolean; form: 'add' | 'edit' | null; confirmDelete: boolean; pendingRestore: any | null; confirmErase: boolean;
   needToken: boolean; error: string; importError: string; loaded: boolean; moveMenu: number | null; boardStage: number | null;
-  rewrites: Record<string, Rewrite | 'busy'>; draft: boolean;
+  rewrites: Record<string, Rewrite | 'busy'>; draft: boolean; draftTo: number | null;
   query: string; hits: Set<number> | null; whereError: boolean;
   duplicateContact: { id: number; name: string } | null;
 }
 const S: State = {
   view: 'board', jobs: [], sel: null, detail: null, pulse: null, match: null, resume: '', showClosed: false, form: null,
-  confirmDelete: false, pendingRestore: null, confirmErase: false, needToken: false, error: '', importError: '', loaded: false, moveMenu: null, boardStage: null, rewrites: {}, draft: false,
+  confirmDelete: false, pendingRestore: null, confirmErase: false, needToken: false, error: '', importError: '', loaded: false, moveMenu: null, boardStage: null, rewrites: {}, draft: false, draftTo: null,
   query: '', hits: null, whereError: false, duplicateContact: null,
 };
 /* ---------- Issue #76: the board's how-to hint collapses after the first card open or move ---------- */
@@ -332,7 +332,7 @@ function jobForm(j: Job | null): string {
     <div class="btns"><button class="btn pri" type="submit">${j ? 'Save changes' : 'Add job'}</button><button class="btn" type="button" data-cancel-form>Cancel</button></div></form>`;
 }
 function contactsPanel(j: Job): string {
-  const list = (j.contacts ?? []).map((c) => `<div class="fu" data-contact-row="${c.id}" tabindex="-1"><span><b>${esc(c.name)}</b>${c.role ? ` <span class="mute">· ${esc(c.role)}</span>` : ''}<br><small class="mute">${c.email ? `<a class="job-link" href="mailto:${esc(c.email)}">${esc(c.email)}</a>` : 'no email'} · ${c.last_contacted_on ? 'last contact ' + esc(isoDay(c.last_contacted_on)) : 'not contacted yet'}</small></span>
+  const list = (j.contacts ?? []).map((c) => `<div class="fu" data-contact-row="${c.id}" tabindex="-1"><span><b>${esc(c.name)}</b>${c.role ? ` <span class="mute">· ${esc(c.role)}</span>` : ''}<br><small class="mute">${c.email ? `<a class="job-link" href="${esc(mailTo(c.email))}">${esc(c.email)}</a>` : 'no email'} · ${c.last_contacted_on ? 'last contact ' + esc(isoDay(c.last_contacted_on)) : 'not contacted yet'}</small></span>
     <span class="btns"><button class="btn" data-contacted="${c.id}">Contacted today</button><button class="btn danger" data-del-contact="${c.id}" aria-label="Remove ${esc(c.name)}">Remove</button></span></div>`).join('');
   return `<section class="panel"><h3>People</h3>${list || '<div class="empty">Add the recruiter or hiring manager so you can find them later.</div>'}
     ${S.duplicateContact ? `<p class="err contact-duplicate" role="alert">Already added: ${esc(S.duplicateContact.name)} <button class="btn" type="button" data-contact-open="${S.duplicateContact.id}">Open</button></p>` : ''}
@@ -365,9 +365,21 @@ function prepPanel(j: Job): string {
     <form data-prep-form class="btns" style="flex-wrap:nowrap"><label class="f" style="flex:1"><span class="sr">New checklist item</span><input name="text" maxlength="200" placeholder="Add an item" required></label><button class="btn" type="submit">Add</button></form>
     <div class="btns"><button class="btn" data-prep-defaults>Add a standard checklist</button></div></section>`;
 }
-function draftText(j: Job): { subject: string; body: string; to: string } {
-  const c = (j.contacts ?? []).find((x) => x.email) ?? (j.contacts ?? [])[0];
-  const first = c?.name.split(/\s+/)[0];
+// The address is encoded the same way for the contact row and the draft link; `@` stays readable.
+const mailTo = (addr: string): string => `mailto:${encodeURIComponent(addr).replace('%40', '@')}`;
+// Issue #412: the draft goes to the contact picked in the To select; with none picked, the most
+// recently contacted person who has an email, else the first with an email, else the first person.
+function draftContact(j: Job, pick: number | null): Contact | undefined {
+  const people = j.contacts ?? [];
+  const chosen = pick === null ? undefined : people.find((x) => x.id === pick);
+  if (chosen) return chosen;
+  const recent = people.filter((x) => x.email && x.last_contacted_on)
+    .sort((a, b) => b.last_contacted_on.localeCompare(a.last_contacted_on))[0];
+  return recent ?? people.find((x) => x.email) ?? people[0];
+}
+const greetingName = (c?: Contact): string => c?.name.split(/\s+/)[0] || 'there';
+function draftText(j: Job, pick: number | null = null): { subject: string; body: string; to: string } {
+  const c = draftContact(j, pick);
   const opener = j.stage === 1 ? `I applied for the ${j.title} role about ${plural(j.days_in_stage, 'day')} ago and wanted to check on the status.`
     : j.stage === 2 ? `Thank you for the conversation about the ${j.title} role. I wanted to check on next steps.`
     : j.stage === 3 ? `Thank you for the time you spent interviewing me for the ${j.title} role. I wanted to check on where things stand.`
@@ -375,15 +387,23 @@ function draftText(j: Job): { subject: string; body: string; to: string } {
   return {
     to: c?.email ?? '',
     subject: j.stage === 3 ? `Thank you: ${j.title} interview` : `Following up on ${j.title} at ${j.company}`,
-    body: `Hi ${first || 'there'},\n\n${opener} I remain very interested and I am happy to share anything else that would help.\n\nThank you,\n[Your name]`,
+    body: `Hi ${greetingName(c)},\n\n${opener} I remain very interested and I am happy to share anything else that would help.\n\nThank you,\n[Your name]`,
   };
+}
+// Issue #412: with more than one person on the job, the To select picks who the draft goes to.
+function draftToField(j: Job, d: { to: string }): string {
+  const people = j.contacts ?? [];
+  if (people.length < 2) return '';
+  const chosen = draftContact(j, S.draftTo);
+  return `<label class="f">To<select data-draft-to>${people.map((x) => `<option value="${x.id}"${x.id === chosen?.id ? ' selected' : ''}>${esc(x.name)}${x.email ? ` (${esc(x.email)})` : ' (no email)'}</option>`).join('')}</select></label>
+    <p class="hint" data-draft-address style="margin:0">${d.to ? `To: ${esc(d.to)}` : 'No email on file for this person. Add one under People to open it in your email app.'}</p>`;
 }
 function draftPanel(j: Job): string {
   if (!S.draft) return '<div class="btns"><button class="btn" data-draft>Draft follow-up email</button></div>';
-  const d = draftText(j);
-  const mail = `mailto:${encodeURIComponent(d.to).replace('%40', '@')}?subject=${encodeURIComponent(d.subject)}&body=${encodeURIComponent(d.body)}`;
-  return `<div class="sug"><label class="f">Subject<input data-draft-subject value="${esc(d.subject)}"></label><label class="f">Message<textarea data-draft-body rows="8">${esc(d.body)}</textarea></label>
-    <div class="btns"><button class="btn pri" data-copy-draft>Copy to clipboard</button><a class="btn job-link" href="${esc(mail)}">Open in email app</a><button class="btn" data-draft-close>Close</button></div>
+  const d = draftText(j, S.draftTo);
+  const mail = `${mailTo(d.to)}?subject=${encodeURIComponent(d.subject)}&body=${encodeURIComponent(d.body)}`;
+  return `<div class="sug">${draftToField(j, d)}<label class="f">Subject<input data-draft-subject value="${esc(d.subject)}"></label><label class="f">Message<textarea data-draft-body rows="8">${esc(d.body)}</textarea></label>
+    <div class="btns"><button class="btn pri" data-copy-draft>Copy to clipboard</button><a class="btn job-link" data-draft-mail href="${esc(mail)}">Open in email app</a><button class="btn" data-draft-close>Close</button></div>
     <span class="mute" style="font-size:12.5px">A plain template. Edit it, then copy it or open it in your email app. Nothing is sent from here.</span></div>`;
 }
 function reminderPanel(j: Job): string {
@@ -763,7 +783,7 @@ document.addEventListener('click', async (ev) => {
   else if (d.delContact && S.sel !== null) { const j = await guard(() => api.delContact(S.sel!, Number(d.delContact))); if (j) setDetail(j); await reload(); return; }
   else if (d.delPrep && S.sel !== null) { const j = await guard(() => api.delPrep(S.sel!, Number(d.delPrep))); if (j) setDetail(j); render(); return; }
   else if (d.prepDefaults !== undefined && S.sel !== null) { const j = await guard(() => api.defaultPrep(S.sel!)); if (j) setDetail(j); render(); return; }
-  else if (d.draft !== undefined) S.draft = true;
+  else if (d.draft !== undefined) { S.draft = true; S.draftTo = null; }
   else if (d.draftClose !== undefined) S.draft = false;
   else if (d.copyDraft !== undefined) {
     const text = `${(document.querySelector('[data-draft-subject]') as HTMLInputElement).value}\n\n${(document.querySelector('[data-draft-body]') as HTMLTextAreaElement).value}`;
@@ -914,6 +934,18 @@ document.addEventListener('change', async (ev) => {
     const j = await guard(() => api.update(S.sel!, { follow_up_on: t.value || null }));
     if (j) { setDetail(j); toast(t.value ? 'Follow-up date set.' : 'Follow-up date cleared.'); if (t.value) haptic('confirm'); } // H-2: a follow-up is set
     await reload();
+  } else if (t.matches('[data-draft-to]') && S.detail) {
+    // Issue #412: a new To rebuilds the greeting, the address and the link, but keeps any edits to the subject and message.
+    const j = S.detail;
+    S.draftTo = Number(t.value);
+    const d = draftText(j, S.draftTo);
+    const subject = document.querySelector<HTMLInputElement>('[data-draft-subject]');
+    const body = document.querySelector<HTMLTextAreaElement>('[data-draft-body]');
+    const mail = document.querySelector<HTMLAnchorElement>('[data-draft-mail]');
+    const address = document.querySelector<HTMLElement>('[data-draft-address]');
+    if (body) body.value = body.value.replace(/^Hi [^\n]*?,/, d.body.split('\n')[0]);
+    if (mail && subject && body) mail.href = `${mailTo(d.to)}?subject=${encodeURIComponent(subject.value)}&body=${encodeURIComponent(body.value)}`;
+    if (address) address.textContent = d.to ? `To: ${d.to}` : 'No email on file for this person. Add one under People to open it in your email app.';
   } else if (t.matches('[data-theme]')) {
     try { localStorage.setItem('jobledger.theme', t.value); } catch { /* ignore */ }
     applyTheme(t.value);
