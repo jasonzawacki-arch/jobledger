@@ -123,7 +123,7 @@ class Rules(unittest.TestCase):
         t.add_job({"company": "=HYPERLINK(\"http://x\")", "title": "+cmd", "stage": 1})
         rows = list(csv.reader(io.StringIO(t.export_csv())))
         self.assertTrue(rows[1][rows[0].index("company")].startswith("'="))
-        self.assertTrue(rows[1][rows[0].index("title")].startswith("'+"))
+        self.assertTrue(rows[1][rows[0].index("title")].startswith("'+ ".strip()))
 
     def test_backup_round_trip(self):
         t, c = make()
@@ -452,6 +452,23 @@ class Extras(unittest.TestCase):
         before = len(t2.list_jobs(include_closed=True))
         with self.assertRaises(ValidationError): t2.import_csv("company,title\nGood,Row\n,Bad\n")
         self.assertEqual(len(t2.list_jobs(include_closed=True)), before)  # all or nothing
+
+    def test_import_errors_name_the_row_and_column(self):
+        # Issue #139: a rejected import says which 1-based row and which column to fix, so a reader
+        # with a 40-row export finds the cell instead of guessing. Nothing is imported either way.
+        t, _ = make()
+        t.add_job({"company": "Keep", "title": "Me", "stage": 1})
+        before = t.backup()["jobs"]
+        for text, want in (
+            ("company,title,stage\nAcme,Analyst,Interviewed\n",
+             "Row 2: Stage is not one of Saved, Applied, Screen, Interview, Offer"),
+            ("company,title\nAcme,Analyst\n,Bad\n", "Row 3: Company is required"),
+            ("company,title\nAcme,Analyst\n" + "x" * 121 + ",Bad\n", "Row 3: Company is too long (limit 120 characters)"),
+        ):
+            with self.assertRaises(ValidationError) as cm:
+                t.import_csv(text)
+            self.assertEqual(str(cm.exception), want)
+            self.assertEqual(t.backup()["jobs"], before)  # all or nothing, after every rejected file
 
     def test_backup_includes_contacts_and_prep(self):
         t, _ = make()

@@ -218,8 +218,10 @@ class UI(unittest.TestCase):
           const proto = Object.prototype.hasOwnProperty.call(File.prototype, 'text') ? File.prototype : Blob.prototype;
           const orig = proto.text;
           proto.text = function () { window.__fileReads++; return orig.call(this); };
-          document.querySelector('[data-import-file]')
-            .addEventListener('change', () => { window.__importChanges = (window.__importChanges || 0) + 1; });
+          // on the document: render() replaces the picker element, so a listener on it would be lost
+          document.addEventListener('change', (e) => {
+            if (e.target.matches('[data-import-file]')) window.__importChanges = (window.__importChanges || 0) + 1;
+          }, true);
         }""")
         pg.set_input_files("[data-import-file]", str(big_csv))
         pg.wait_for_selector(".err")
