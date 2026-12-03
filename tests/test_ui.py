@@ -521,6 +521,43 @@ class UI(unittest.TestCase):
         self.assertEqual(pg.locator("[data-move]").count(), 1)
         self.assertEqual(self.errors, [])
 
+    def test_add_form_draft_survives_tab_switch_and_toast(self):
+        # SPEC U-5: a half-typed Add job form must not be wiped by a tab switch or a re-render.
+        pg = self.page()
+        self.add(pg, "Existing Co", "Analyst")  # a card, so a board toast+render can be triggered
+        pg.click("[data-add]")
+        pg.wait_for_selector("form[data-form=add]")
+        pg.fill("input[name=company]", "Draft Co")
+        pg.fill("input[name=title]", "Draft Role")
+        # switching to Pulse and back keeps the form open with its values
+        pg.click("[data-view=pulse]")
+        pg.click("[data-view=board]")
+        pg.wait_for_selector("form[data-form=add]")
+        self.assertEqual(pg.input_value("input[name=company]"), "Draft Co")
+        self.assertEqual(pg.input_value("input[name=title]"), "Draft Role")
+        # a toast-triggered re-render (the card's follow-up shortcut) keeps them too
+        pg.click(".card:has-text('Existing Co') [data-card-fu]")
+        pg.wait_for_selector("#toast >> text=Follow-up set for")
+        pg.wait_for_selector("form[data-form=add]")
+        self.assertEqual(pg.input_value("input[name=company]"), "Draft Co")
+        self.assertEqual(pg.input_value("input[name=title]"), "Draft Role")
+        # saving the draft clears it; opening Add job again starts empty
+        pg.click("form[data-form=add] button[type=submit]")
+        pg.wait_for_selector(".hero h2")
+        self.assertIn("Draft Co", pg.inner_text(".hero"))
+        pg.click("[data-go=board]")
+        pg.click("[data-add]")
+        pg.wait_for_selector("form[data-form=add]")
+        self.assertEqual(pg.input_value("input[name=company]"), "")
+        self.assertEqual(pg.input_value("input[name=title]"), "")
+        # an explicit Cancel clears it as well
+        pg.fill("input[name=company]", "Throwaway")
+        pg.click("[data-cancel-form]")
+        pg.click("[data-add]")
+        pg.wait_for_selector("form[data-form=add]")
+        self.assertEqual(pg.input_value("input[name=company]"), "")
+        self.assertEqual(self.errors, [])
+
     def test_job_view_advance_button_and_stage_labels(self):
         # Issue #71: the job view offers the next stage in one tap, keeps the stage
         # buttons' aria-pressed, and never clips a stage name at phone width.
