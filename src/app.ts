@@ -670,7 +670,7 @@ document.addEventListener('click', async (ev) => {
     const id = Number(d.cardFu);
     const when = plusDaysIso(7);
     const j = await guard(() => api.update(id, { follow_up_on: when }));
-    if (j) toast(`Follow-up set for ${isoDay(when)}.`);
+    if (j) { toast(`Follow-up set for ${isoDay(when)}.`); haptic('tick'); } // H-3: the "+1 week follow-up" is a stepper
     await reload(); return;
   }
   if (d.cardContacted !== undefined) { // Issue #46 (A-6): board shortcut — stamp the first contact
@@ -679,6 +679,7 @@ document.addEventListener('click', async (ev) => {
     if (j) {
       const c = (j.contacts ?? []).find((x) => x.id === cid);
       toast(c ? `Marked ${c.name} contacted today.` : 'Marked contacted today.');
+      haptic('confirm'); // H-2: "Contacted today"
     }
     await reload(); return;
   }
@@ -702,7 +703,7 @@ document.addEventListener('click', async (ev) => {
     if (!S.detail.closed_reason && S.detail.stage < STAGES.length - 1) await moveTo(S.sel, S.detail.stage + 1);
     return;
   }
-  else if (d.close && S.sel !== null) { const j = await guard(() => api.close(S.sel!, d.close!)); if (j) { setDetail(j); toast('Moved off your board.'); } await reload(); return; }
+  else if (d.close && S.sel !== null) { const j = await guard(() => api.close(S.sel!, d.close!)); if (j) { setDetail(j); toast('Moved off your board.'); haptic('confirm'); } await reload(); return; } // H-2: closing a job
   else if (d.reopen !== undefined && S.sel !== null) { const j = await guard(() => api.reopen(S.sel!)); if (j) { setDetail(j); toast('Back on your board.'); } await reload(); return; }
   else if (d.edit !== undefined) { S.form = 'edit'; S.error = ''; }
   else if (d.delete !== undefined) S.confirmDelete = true;
@@ -713,7 +714,9 @@ document.addEventListener('click', async (ev) => {
     await reload(); return;
   } else if (d.fuClear !== undefined && S.sel !== null) { const j = await guard(() => api.update(S.sel!, { follow_up_on: null })); if (j) setDetail(j); await reload(); return; }
   else if (d.contacted && S.sel !== null) {
-    const j = await guard(() => api.updateContact(S.sel!, Number(d.contacted), { last_contacted_on: todayIso() })); if (j) setDetail(j); await reload(); return;
+    const j = await guard(() => api.updateContact(S.sel!, Number(d.contacted), { last_contacted_on: todayIso() }));
+    if (j) { setDetail(j); toast('Marked contacted today.'); haptic('confirm'); } // H-2: "Contacted today"
+    await reload(); return;
   }
   else if (d.delContact && S.sel !== null) { const j = await guard(() => api.delContact(S.sel!, Number(d.delContact))); if (j) setDetail(j); await reload(); return; }
   else if (d.delPrep && S.sel !== null) { const j = await guard(() => api.delPrep(S.sel!, Number(d.delPrep))); if (j) setDetail(j); render(); return; }
@@ -772,6 +775,7 @@ document.addEventListener('click', async (ev) => {
     if (!r) return;
     S.pendingRestore = null; S.sel = null; S.detail = null;
     toast(`Restored ${plural(r.jobs, 'job')}.`);
+    haptic('confirm'); // H-2: the final confirm of a restore
     await reload(); return;
   } else if (d.signout !== undefined) { setToken(''); S.needToken = true; }
   render();
@@ -795,12 +799,12 @@ document.addEventListener('submit', async (ev) => {
     const fd = new FormData(f);
     const d = { starts_at: String(fd.get('starts_at') || ''), minutes: Number(fd.get('minutes') || 60), label: String(fd.get('label') || ''), place: String(fd.get('place') || '') };
     const j = await guard(() => api.addInterview(S.sel!, d));
-    if (j) { setDetail(j); toast('Interview added.'); } else return;
+    if (j) { setDetail(j); toast('Interview added.'); haptic('confirm'); } else return; // H-2: add interview
     await reload(); return;
   }
   if (f.matches('[data-prep-form]') && S.sel !== null) {
     const j = await guard(() => api.addPrep(S.sel!, String(new FormData(f).get('text') || '')));
-    if (j) setDetail(j);
+    if (j) { setDetail(j); haptic('confirm'); } // H-2: add prep item
     render(); return;
   }
   if (f.matches('[data-where-form]')) {
