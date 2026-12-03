@@ -232,6 +232,7 @@ textarea { resize: vertical; min-height: 84px; }
 .card.sel { border-color: var(--accent); }
 .gate { max-width: 420px; margin: 12vh auto 0; }
 .toolbar { margin-bottom: 8px; flex-wrap: nowrap; }
+.toolbar .hint { margin: 0 0 0 8px; }
 .search { position: relative; flex: 1; max-width: 460px; display: block; }
 .search svg { position: absolute; left: 11px; top: 50%; width: 16px; height: 16px; transform: translateY(-50%); color: var(--mute); pointer-events: none; }
 .search input { padding-left: 34px; }
@@ -256,6 +257,16 @@ a.btn:not(.job-link) { color: var(--ink); } a.btn { display: inline-flex; align-
 .srct .num { text-align: right; font-variant-numeric: tabular-nums; }
 .pill.good { background: var(--good-soft, var(--accent-soft)); color: var(--good); }
 .fu .btns a.btn { white-space: nowrap; }
+
+/* Issue #76: at phone widths the toolbar stacks — the search takes its own row,
+   Add job is full-width on a 48px target, and the Play build's Free tier counter
+   sits on its own line. Desktop (>560px) keeps the single-row .toolbar untouched. */
+@media (max-width: 560px) {
+  .toolbar { flex-wrap: wrap; }
+  .toolbar .search { flex: 1 1 100%; max-width: none; }
+  .toolbar .btn.pri { flex: 1 1 100%; min-height: 48px; }
+  .toolbar .hint { flex: 1 1 100%; margin: 0; }
+}
 
 /* Google Drive sync: shown when a tap is needed to sync again */
 #gsc { position: fixed; right: 14px; bottom: calc(env(safe-area-inset-bottom, 0px) + 16px); z-index: 50; font: 600 13px/1 system-ui, sans-serif;

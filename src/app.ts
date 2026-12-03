@@ -26,6 +26,13 @@ const S: State = {
   confirmDelete: false, pendingRestore: null, needToken: false, error: '', loaded: false, moveMenu: null, rewrites: {}, draft: false,
   query: '', hits: null, whereError: false,
 };
+/* ---------- Issue #76: the board's how-to hint collapses after the first card open or move ---------- */
+// The user learns the board once. After they open or move a card, hide the how-to paragraph
+// on every later visit. The flag lives in localStorage with the same try/catch pattern as the
+// theme so private-mode or a full quota never blocks the UI.
+const HINT_KEY = 'jobledger.hint.seen';
+function hintSeen(): boolean { try { return localStorage.getItem(HINT_KEY) === '1'; } catch { return false; } }
+function markHintSeen(): void { try { localStorage.setItem(HINT_KEY, '1'); } catch { /* ignore */ } }
 /* ---------- Issue #26: in-app update prompt (GitHub Releases feed; see src/update.ts) ---------- */
 // Play-installed builds defer to Play's own updater once installer detection lands with
 // Capacitor (Req. 2); until then the check+banner ship in this shared app shell for all builds.
@@ -145,9 +152,10 @@ function boardResults(): string {
 function board(): string {
   const search = S.jobs.length
     ? `<label class="search"><span class="sr">Search jobs</span><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="m20 20-4-4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><input type="search" data-search placeholder="Search company, title, notes, people" value="${esc(S.query)}" autocomplete="off" enterkeyhint="search"></label>` : '';
-  const proHint = BUILD === 'play' && !isPro() ? `<span class="hint mono" style="margin:0 0 0 8px" role="status">Free tier: ${S.jobs.length}/${FREE_JOB_CAP} applications</span>` : '';
-  return `<div class="row toolbar">${search}<button class="btn pri" data-add>Add job</button>${proHint}</div>
-    <p class="hint" style="margin:0 0 10px">${TOUCH ? 'Tap a stage above to jump to its column, tap a card to open it, or use its Move button to change stage.' : 'Drag a card to another column to move it, or tap it to open.'}</p>${S.form === 'add' ? jobForm(null) : ''}
+  const proHint = BUILD === 'play' && !isPro() ? `<span class="hint mono pro-hint" role="status">Free tier: ${S.jobs.length}/${FREE_JOB_CAP} applications</span>` : '';
+  // Issue #76: hide the how-to paragraph once the user has opened or moved a card at least once.
+  const howTo = hintSeen() ? '' : `<p class="hint board-hint">${TOUCH ? 'Tap a stage above to jump to its column, tap a card to open it, or use its Move button to change stage.' : 'Drag a card to another column to move it, or tap it to open.'}</p>`;
+  return `<div class="row toolbar">${search}<button class="btn pri" data-add>Add job</button>${proHint}</div>${howTo}${S.form === 'add' ? jobForm(null) : ''}
     ${S.jobs.length === 0 && S.loaded ? '<div class="empty" style="margin-bottom:12px">Nothing tracked yet. Add your first job to get started.</div>' : ''}
     <div data-results>${boardResults()}</div>`;
 }
@@ -427,6 +435,7 @@ async function open(id: number): Promise<void> {
   render();
 }
 async function moveTo(id: number, stage: number): Promise<void> {
+  markHintSeen(); // Issue #76: a move from the board also retires the how-to hint
   const j = await guard(() => api.move(id, stage));
   if (j) { setDetail(j); toast(`Moved to ${STAGES[stage]}.`); }
   await reload();
@@ -481,7 +490,7 @@ document.addEventListener('click', async (ev) => {
     S.view = d.view as View; S.form = null; S.error = ''; S.whereError = false;
     if (S.view === 'job' && !S.detail && S.jobs.length) { await open((active()[0] ?? S.jobs[0]).id); return; }
     if (S.view === 'pulse') await guard(refresh);
-  } else if (d.open) { await open(Number(d.open)); return; }
+  } else if (d.open) { markHintSeen(); await open(Number(d.open)); return; }
   else if (d.go) { S.view = d.go as View; S.form = null; }
   else if (d.add !== undefined) { S.form = S.form === 'add' ? null : 'add'; S.error = ''; }
   else if (d.cancelForm !== undefined) { S.form = null; S.error = ''; }
