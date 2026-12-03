@@ -403,6 +403,73 @@ class UI(unittest.TestCase):
         self.assertEqual(badge().count(), 0)
         self.assertEqual(self.errors, [])
 
+    def test_pulse_snooze_due_follow_up(self):
+        # Issue #187 (DESIGN W5): a due follow-up is also a "not today" decision. Each due row
+        # carries Snooze 1 day and Snooze 3 days beside Open; either sets follow_up_on through
+        # the same job update the date field uses, toasts the outcome, and the row leaves the
+        # list. Both are at least 44px tall at a phone width and their labels name the company.
+        pg = self.page(w=390, h=800)
+        self.add_with_follow_up(pg, "Snooze Co", "Analyst", "2020-01-01")
+        pg.click("[data-view=pulse]")
+        pg.wait_for_selector("[data-snooze]")
+        row = pg.locator("section:has(h3:text('Follow-ups due')) .fu").first
+        self.assertEqual(row.locator("[data-snooze='1']").get_attribute("aria-label"),
+                         "Snooze the follow-up for Snooze Co 1 day")
+        self.assertEqual(row.locator("[data-snooze='3']").get_attribute("aria-label"),
+                         "Snooze the follow-up for Snooze Co 3 days")
+        self.assertIn("Snooze 1 day", row.locator("[data-snooze='1']").inner_text())
+        self.assertIn("Snooze 3 days", row.locator("[data-snooze='3']").inner_text())
+        for n in (1, 3):
+            box = pg.evaluate(SIZE, "[data-snooze='%d']" % n)  # one due row, so one of each
+            self.assertIsNotNone(box)
+            self.assertGreaterEqual(box[1], 44, "snooze %d height" % n)
+        want = pg.evaluate("(() => { const t = new Date(); t.setDate(t.getDate() + 3);"
+                           " return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; })()")
+        row.locator("[data-snooze='3']").click()
+        pg.wait_for_function("(w) => fetch('/api/jobs').then((r) => r.json())"
+                             ".then((js) => js.some((x) => x.company === 'Snooze Co' && x.follow_up_on === w))", arg=want)
+        self.assertEqual(self.listed("Snooze Co")["follow_up_on"], want)
+        pg.wait_for_function("document.getElementById('toast').textContent === 'Back in 3 days.'")
+        self.assertIn("Back in 3 days.", pg.inner_text(".toast"))
+        # the row leaves the due list, so the page and the engine agree there is nothing waiting
+        pg.wait_for_selector("section:has(h3:text('Follow-ups due')) .fu", state="detached")
+        self.assertIn("Nothing is waiting", pg.inner_text("section:has(h3:text('Follow-ups due'))"))
+        self.assertEqual(len(json.loads(self.s.call("GET", "/api/pulse")[1])["follow_ups_due"]), 0)
+        self.assertEqual(self.errors, [])
+        pg.context.close()
+
+    def test_pulse_snooze_on_a_nudge_row(self):
+        # Issue #187: a nudge row has no date set, and it can be snoozed too — snoozing it gives
+        # it a real date through the same update path. The job is created eleven days in the past
+        # (the server clock is moved back just for the add), so the engine's 10-day idle nudge
+        # fires while "today" stays the real day: the snoozed date is genuinely in the future and
+        # the row leaves the list.
+        import time
+        self.s.stop()
+        now = [time.time()]
+        self.s = Server(clock=lambda: now[0])
+        pg = self.page(w=390, h=800)
+        now[0] -= 11 * 86400
+        self.add(pg, "Nudge Co", "Analyst")
+        now[0] = time.time()
+        pg.click("[data-view=pulse]")
+        pg.wait_for_selector("[data-snooze]")
+        row = pg.locator("section:has(h3:text('Follow-ups due')) .fu").first
+        self.assertIn("11 days quiet", row.inner_text())  # no date set: this is the nudge
+        self.assertEqual(row.locator("[data-snooze='1']").get_attribute("aria-label"),
+                         "Snooze the follow-up for Nudge Co 1 day")
+        want = pg.evaluate("(() => { const t = new Date(); t.setDate(t.getDate() + 1);"
+                           " return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; })()")
+        row.locator("[data-snooze='1']").click()
+        pg.wait_for_function("(w) => fetch('/api/jobs').then((r) => r.json())"
+                             ".then((js) => js.some((x) => x.company === 'Nudge Co' && x.follow_up_on === w))", arg=want)
+        self.assertEqual(self.listed("Nudge Co")["follow_up_on"], want)
+        pg.wait_for_function("document.getElementById('toast').textContent === 'Back in 1 day.'")
+        self.assertIn("Back in 1 day.", pg.inner_text(".toast"))
+        pg.wait_for_selector("section:has(h3:text('Follow-ups due')) .fu", state="detached")
+        self.assertEqual(self.errors, [])
+        pg.context.close()
+
     def test_drag_and_drop(self):
         pg = self.page()
         self.add(pg, "Dragco", "Analyst")
