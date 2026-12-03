@@ -68,6 +68,35 @@ export function postingLine(url: string): string | null {
   return /^https?:\/\//i.test(url) ? `Posting: ${url}` : null;
 }
 
+/** Issue #341: a link pasted from LinkedIn or an email carries tracking parameters, so the same posting
+ *  saved twice looked like two different urls — the duplicate warning (Issue #211) had nothing to match —
+ *  and the Posting line in the calendar details was long and noisy. So a stored url drops them.
+ *
+ *  The names are matched exactly as listed (utm_* is a lowercase prefix), only the query is edited, and
+ *  every other parameter, the fragment, the path and the scheme's own case keep the spelling they were
+ *  pasted with. A value with nothing to drop comes back unchanged, and so does one the strip cannot
+ *  trust: not an http(s) address, or carrying a space or control character a url never holds (that is
+ *  what "unparseable" means here — the twins agree on every input because neither asks a URL parser,
+ *  whose two implementations disagree about what parses). The twin of _strip_tracking in
+ *  jobledger/service.py; change the two together. */
+export const TRACKING_PARAMS = ['fbclid', 'gclid', 'mc_cid', 'mc_eid', 'trk', 'trackingId', 'refId'];
+const NOT_A_URL = /[\u0000-\u0020\u007f]/;
+export function stripTracking(url: string): string {
+  if (!/^https?:\/\//i.test(url) || NOT_A_URL.test(url)) return url;
+  const hash = url.indexOf('#'), cut = hash < 0 ? url.length : hash;
+  const head = url.slice(0, cut), fragment = url.slice(cut);
+  const mark = head.indexOf('?');
+  if (mark < 0) return url;
+  const base = head.slice(0, mark), parts = head.slice(mark + 1).split('&');
+  const kept = parts.filter((p) => {
+    const name = p.split('=', 1)[0];
+    return !name.startsWith('utm_') && !TRACKING_PARAMS.includes(name);
+  });
+  if (kept.length === parts.length) return url;
+  const query = kept.join('&');
+  return base + (query ? '?' + query : '') + fragment;
+}
+
 class Bad extends Error { status = 400; }
 class Missing extends Error { status = 404; constructor(m = 'Not found') { super(m); } }
 
@@ -262,7 +291,10 @@ export class Engine {
     if ((f === 'company' || f === 'title') && !s) throw new Bad(`${f} is required`);
     if (f === 'url' && s && !/^https?:\/\//i.test(s)) throw new Bad('url must start with http:// or https://');
     if (f === 'posted_on' && s && !isDate(s)) throw new Bad('posted_on must be a date like 2026-10-24');
-    return s;
+    // Issue #341: a stored url carries no tracking parameters, whether it arrived on create, on a PATCH,
+    // from a CSV import or in a restored backup — so the same posting pasted twice matches on url and
+    // the calendar's Posting line stays short. The twin of _clean in jobledger/service.py.
+    return f === 'url' ? stripTracking(s) : s;
   }
   private follow(v: unknown): string | null {
     if (v === null || v === undefined || v === '') return null;

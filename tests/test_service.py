@@ -5,7 +5,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import csv, datetime as dt, io, json, unittest, zoneinfo
 from jobledger.db import Database
-from jobledger.service import DAY, NotFound, Tracker, ValidationError
+from jobledger.service import DAY, NotFound, Tracker, ValidationError, _strip_tracking
 from jobledger.reminders import details, interview_details, _posting_line
 
 T0 = 1_800_000_000.0  # fixed start
@@ -170,6 +170,61 @@ class Rules(unittest.TestCase):
             tomorrow_utc = dt.datetime.fromtimestamp(c(), dt.timezone.utc).date().isoformat()
             t.update_job(j["id"], {"follow_up_on": tomorrow_utc})
             self.assertEqual(t.get_job(j["id"])["follow_up_due"], expect, tz)
+
+
+class UrlTracking(unittest.TestCase):
+    """Issue #341: a stored url drops its tracking parameters, so the same posting pasted twice
+    from a link that carries them matches on url (#211) and the calendar's Posting line stays short."""
+
+    def test_rule_on_the_values_pasted_into_a_job(self):
+        # utm_*, fbclid, gclid, mc_cid, mc_eid, trk, trackingId, refId come off ...
+        self.assertEqual(_strip_tracking("https://example.com/job?utm_source=linkedin&utm_medium=social"),
+                         "https://example.com/job")
+        self.assertEqual(_strip_tracking("http://example.com/job?fbclid=x&gclid=y&mc_cid=z&mc_eid=w"),
+                         "http://example.com/job")
+        self.assertEqual(_strip_tracking("https://example.com/job?trk=x&trackingId=y&refId=z&keep=me"),
+                         "https://example.com/job?keep=me")
+        # ... every other parameter and the fragment are kept
+        self.assertEqual(_strip_tracking("https://example.com/job?job=123&utm_campaign=fall&ref=abc"),
+                         "https://example.com/job?job=123&ref=abc")
+        self.assertEqual(_strip_tracking("https://example.com/job?utm_source=a&id=1#apply"),
+                         "https://example.com/job?id=1#apply")
+        # the scheme's own case is preserved, as the url field accepts any case (#288)
+        self.assertEqual(_strip_tracking("HTTPS://example.com/job?utm_source=x&job=123"),
+                         "HTTPS://example.com/job?job=123")
+        # a url with nothing to strip comes back exactly as pasted
+        self.assertEqual(_strip_tracking("https://example.com/job"), "https://example.com/job")
+        self.assertEqual(_strip_tracking("https://example.com/job?kept=1"), "https://example.com/job?kept=1")
+        # non-http(s) and unparseable values are saved unchanged
+        self.assertEqual(_strip_tracking("ftp://example.com/job?utm_source=x"), "ftp://example.com/job?utm_source=x")
+        self.assertEqual(_strip_tracking("javascript:alert(1)"), "javascript:alert(1)")
+        self.assertEqual(_strip_tracking(""), "")
+        self.assertEqual(_strip_tracking("http://exa\tsmple.com?utm_source=x"), "http://exa\tsmple.com?utm_source=x")
+
+    def test_create_and_patch_strip_tracking(self):
+        t, _ = make()
+        # on create
+        j = t.add_job({"company": "Acme", "title": "Analyst",
+                       "url": "https://example.com/job?utm_source=linkedin&utm_campaign=fall&job=123"})
+        self.assertEqual(j["url"], "https://example.com/job?job=123")
+        # on a PATCH
+        t.update_job(j["id"], {"url": "https://example.com/job2?fbclid=x#apply"})
+        self.assertEqual(t.get_job(j["id"])["url"], "https://example.com/job2#apply")
+        # a PATCH that carries a url with nothing to strip keeps it exactly
+        t.update_job(j["id"], {"url": "https://example.com/job3?kept=1"})
+        self.assertEqual(t.get_job(j["id"])["url"], "https://example.com/job3?kept=1")
+        # the same posting pasted twice — once with tracking, once clean — ends up identical
+        a = t.add_job({"company": "B", "title": "Analyst", "url": "https://example.com/job?utm_source=x&job=9"})
+        b = t.add_job({"company": "B", "title": "Analyst", "url": "https://example.com/job?job=9"})
+        self.assertEqual(a["url"], b["url"])
+
+    def test_the_calendar_posting_line_is_the_stripped_url(self):
+        t, _ = make()
+        j = t.add_job({"company": "Acme", "title": "Analyst", "stage": 1, "follow_up_on": "2027-02-01",
+                       "url": "https://example.com/job?utm_source=linkedin&job=123"})
+        ics = t.calendar(j["id"]).replace("\r\n ", "")
+        self.assertIn("Posting: https://example.com/job?job=123", ics)
+        self.assertNotIn("utm_source", ics)
 
 
 class Search(unittest.TestCase):

@@ -8,6 +8,9 @@
 * A url field accepts any case of the scheme (clean / _clean), so the calendar details builders
   must too (postingLine / _posting_line): a lowercase-only check silently drops "Posting:" from
   every ics and Google Calendar link made from an HTTPS:// job.
+* Issue #341: a stored url drops its tracking parameters (stripTracking / _strip_tracking), so the
+  same posting pasted twice from a link that carries them matches on url — and every other
+  parameter and the fragment are kept.
 
 The TypeScript half is skipped when Node is not installed."""
 import json, shutil, subprocess, sys, unittest
@@ -17,7 +20,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))  # the repo root, so `python3 tests/test_engine_parity.py` runs like `unittest discover`
 from jobledger.db import Database  # noqa: E402
 from jobledger.reminders import _posting_line  # noqa: E402
-from jobledger.service import Tracker, ValidationError  # noqa: E402
+from jobledger.service import Tracker, ValidationError, _strip_tracking  # noqa: E402
 
 NODE = shutil.which("node")
 MESSAGE = "stage must be a number from 0 to 4"
@@ -238,6 +241,73 @@ class PostingLineParity(unittest.TestCase):
         self.assertIsNone(ts[POSTING_CASES.index("javascript:alert(1)")])
         self.assertIsNone(ts[POSTING_CASES.index("ftp://example.com/job")])
         self.assertIsNone(ts[POSTING_CASES.index("")])
+
+
+# Issue #341: the same urls through both languages, so a mismatch in what is stripped (or kept)
+# shows up as a differing string. At least eight shared cases, with and without tracking, mixed
+# with other parameters, the scheme in either case, a fragment, and the values the strip refuses.
+STRIP_CASES = [
+    "https://example.com/job",
+    "https://example.com/job?utm_source=linkedin&utm_medium=social",
+    "https://example.com/job?job=123&utm_campaign=fall&ref=abc",
+    "HTTPS://example.com/job?utm_source=x&job=123",
+    "http://example.com/job?fbclid=x&gclid=y&mc_cid=z&mc_eid=w",
+    "https://example.com/job?trk=x&trackingId=y&refId=z&keep=me",
+    "https://example.com/job?utm_source=a#section-2",
+    "https://example.com/job?utm_source=a&id=1#apply",
+    "https://example.com/job#frag",
+    "ftp://example.com/job?utm_source=x",
+    "javascript:alert(1)",
+    "",
+    "https://example.com/job?kept=1",
+    "http://exa\tsmple.com?utm_source=x",
+]
+
+
+@unittest.skipUnless(NODE, "needs node")
+class StripTrackingParity(unittest.TestCase):
+    """Issue #341: stripTracking (the phone engine) and _strip_tracking (the Python service) are
+    twins, so the same table of urls must come out the same on both sides."""
+
+    def _engine(self, urls):
+        out = subprocess.run([NODE, str(ROOT / "tools/ts_eval.mjs"), str(ROOT / "src/engine/local.ts"), "stripTracking"],
+                             input=json.dumps([[u] for u in urls]), capture_output=True, text=True, timeout=120, cwd=ROOT)
+        if out.returncode:
+            raise AssertionError(out.stderr)
+        return json.loads(out.stdout)
+
+    def test_the_phone_engine_strips_the_same_parameters(self):
+        ts = self._engine(STRIP_CASES)
+        py = [_strip_tracking(u) for u in STRIP_CASES]
+        self.assertEqual(ts, py)
+
+    def test_the_acceptance_rules_hold_on_both_sides(self):
+        ts = self._engine(STRIP_CASES)
+        # utm_*, fbclid, gclid, mc_cid, mc_eid, trk, trackingId, refId are gone: the query reduces to
+        # the one real parameter (or none at all, so the '?' goes with the last tracking parameter)
+        self.assertEqual(ts[1], "https://example.com/job")
+        self.assertEqual(ts[4], "http://example.com/job")
+        self.assertEqual(ts[5], "https://example.com/job?keep=me")
+        # every other parameter and the fragment are kept
+        self.assertEqual(ts[2], "https://example.com/job?job=123&ref=abc")
+        self.assertEqual(ts[6], "https://example.com/job#section-2")
+        self.assertEqual(ts[7], "https://example.com/job?id=1#apply")
+        self.assertEqual(ts[12], "https://example.com/job?kept=1")
+        # the scheme's own case is preserved
+        self.assertEqual(ts[3], "HTTPS://example.com/job?job=123")
+        # non-http(s) and unparseable values are saved unchanged
+        self.assertEqual(ts[9], "ftp://example.com/job?utm_source=x")
+        self.assertEqual(ts[10], "javascript:alert(1)")
+        self.assertEqual(ts[11], "")
+        self.assertEqual(ts[13], "http://exa\tsmple.com?utm_source=x")
+
+    def test_the_same_posting_pasted_twice_saves_as_one_url(self):
+        """The duplicate warning (#211) matches on url: a LinkedIn link with tracking and the same
+        posting's clean url must come out identical on both sides."""
+        linkedin = "https://example.com/job?utm_source=linkedin&utm_campaign=fall&job=123"
+        clean = "https://example.com/job?job=123"
+        self.assertEqual(_strip_tracking(linkedin), clean)
+        self.assertEqual(self._engine([linkedin, clean]), [clean, clean])
 
 
 if __name__ == "__main__":
