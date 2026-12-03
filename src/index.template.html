@@ -21,7 +21,9 @@
   <div class="strip" id="strip" aria-label="Jobs per stage"></div>
   <main id="view" role="tabpanel" tabindex="-1"></main>
 </div>
-<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<!-- Issue #70: the toast doubles as the page's live region and, when it carries Undo, a real target.
+     aria-atomic keeps the whole line ("Moved to Screen. Undo") announced together, not just the button. -->
+<div class="toast" id="toast" role="status" aria-live="polite" aria-atomic="true"></div>
 <script>
 /*JS*/
 </script>

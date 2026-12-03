@@ -67,12 +67,27 @@ const stripEl = document.getElementById('strip') as HTMLElement;
 const tabsEl = document.getElementById('tabs') as HTMLElement;
 const toastEl = document.getElementById('toast') as HTMLElement;
 const stColor = (i: number) => `var(--st${i})`;
+/** Issue #70: how long a toast offering Undo stays up — long enough to read the line and reach the button. */
+const UNDO_MS = 6000;
 let toastTimer: number | undefined;
-function toast(msg: string): void {
-  toastEl.textContent = msg;
-  toastEl.classList.add('on');
+let pendingUndo: (() => void) | null = null;
+/** Show a line at the bottom of the screen. With an undo callback the toast also carries an Undo
+ *  button, takes pointer events, and stays up for at least UNDO_MS. The element is the page's
+ *  aria-live region, so the whole line (and the button's label) is announced. */
+function toast(msg: string, undo?: () => void): void {
   clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => toastEl.classList.remove("on"), Math.max(2200, msg.length * 45));
+  pendingUndo = undo ?? null;
+  toastEl.innerHTML = `<span class="toast-msg">${esc(msg)}</span>`
+    + (undo ? '<button class="toast-undo" type="button" data-undo>Undo</button>' : '');
+  toastEl.classList.toggle('act', !!undo);
+  toastEl.classList.add('on');
+  toastTimer = window.setTimeout(hideToast, undo ? Math.max(UNDO_MS, msg.length * 45) : Math.max(2200, msg.length * 45));
+}
+function hideToast(): void {
+  clearTimeout(toastTimer);
+  pendingUndo = null;
+  toastEl.classList.remove('on', 'act');
+  toastEl.querySelector('[data-undo]')?.remove(); // never leave an invisible control in the tab order
 }
 const active = () => S.jobs.filter((j) => !j.closed_reason);
 const closed = () => S.jobs.filter((j) => j.closed_reason);
@@ -483,10 +498,23 @@ async function open(id: number): Promise<void> {
   if (j) { setDetail(j); S.match = (await guard(() => api.match(id))) ?? null; }
   render();
 }
+/** Issue #70: take back what the toast's Undo button offered, then show the board as it now stands. */
+async function undoTo(msg: string, fn: () => Promise<unknown>): Promise<void> {
+  const done = await guard(fn);
+  if (done !== undefined) toast(msg);
+  await reload();
+}
 async function moveTo(id: number, stage: number): Promise<void> {
   markHintSeen(); // Issue #76: a move from the board also retires the how-to hint
+  // Issue #70: remember where the card came from so the toast can put it back.
+  const from = S.jobs.find((j) => j.id === id)?.stage ?? (S.detail?.id === id ? S.detail.stage : -1);
   const j = await guard(() => api.move(id, stage));
-  if (j) { setDetail(j); toast(`Moved to ${STAGES[stage]}.`); }
+  if (j) {
+    setDetail(j);
+    toast(`Moved to ${STAGES[stage]}.`, from >= 0 && from !== stage
+      ? () => { void undoTo(`Moved back to ${STAGES[from]}.`, () => api.move(id, from)); }
+      : undefined);
+  }
   await reload();
 }
 /* Issue #19: render() replaces the board DOM, so a focused Move button or menu
@@ -507,9 +535,15 @@ function formData(f: HTMLFormElement): Record<string, unknown> {
 }
 
 document.addEventListener('click', async (ev) => {
-  const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-view],[data-open],[data-go],[data-add],[data-cancel-form],[data-toggle-closed],[data-stage],[data-close],[data-reopen],[data-edit],[data-delete],[data-delete-yes],[data-delete-no],[data-fu-clear],[data-export-csv],[data-backup],[data-restore-yes],[data-restore-no],[data-signout],[data-contacted],[data-del-contact],[data-del-prep],[data-prep-defaults],[data-draft],[data-draft-close],[data-copy-draft],[data-suggest],[data-copy-suggestion],[data-key-remove],[data-search-clear],[data-ics],[data-ics-all],[data-fill-link],[data-paste-posting],[data-del-interview],[data-use-phone],[data-gs-on],[data-gs-now],[data-gs-off],[data-gs-ch],[data-move],[data-move-to],[data-jump],[data-update-dismiss],[data-card-fu],[data-card-contacted]');
+  const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-view],[data-open],[data-go],[data-add],[data-cancel-form],[data-toggle-closed],[data-stage],[data-close],[data-reopen],[data-edit],[data-delete],[data-delete-yes],[data-delete-no],[data-fu-clear],[data-export-csv],[data-backup],[data-restore-yes],[data-restore-no],[data-signout],[data-contacted],[data-del-contact],[data-del-prep],[data-prep-defaults],[data-draft],[data-draft-close],[data-copy-draft],[data-suggest],[data-copy-suggestion],[data-key-remove],[data-search-clear],[data-ics],[data-ics-all],[data-fill-link],[data-paste-posting],[data-del-interview],[data-use-phone],[data-gs-on],[data-gs-now],[data-gs-off],[data-gs-ch],[data-move],[data-move-to],[data-jump],[data-update-dismiss],[data-card-fu],[data-card-contacted],[data-undo]');
   if (!t) return;
   const d = t.dataset;
+  if (d.undo !== undefined) { // Issue #70: take the last action back from the toast itself
+    const take = pendingUndo;
+    hideToast();
+    if (take) { focusView(); take(); } // the button is gone, so focus moves to the view the action refreshes
+    return;
+  }
   if (d.updateDismiss !== undefined) { // Issue #26: snooze this version; a newer one re-prompts
     if (pendingUpdate) snoozeVersion(pendingUpdate.version);
     pendingUpdate = null; renderUpdateBanner(); return;
@@ -563,7 +597,15 @@ document.addEventListener('click', async (ev) => {
   else if (d.toggleClosed !== undefined) S.showClosed = !S.showClosed;
   else if (d.searchClear !== undefined) { S.query = ''; S.hits = null; render(); document.querySelector<HTMLInputElement>('[data-search]')?.focus(); return; }
   else if (d.stage !== undefined && S.sel !== null) { await moveTo(S.sel, Number(d.stage)); return; }
-  else if (d.close && S.sel !== null) { const j = await guard(() => api.close(S.sel!, d.close!)); if (j) { setDetail(j); toast('Moved off your board.'); } await reload(); return; }
+  else if (d.close && S.sel !== null) {
+    const id = S.sel;
+    const j = await guard(() => api.close(id, d.close!));
+    if (j) {
+      setDetail(j);
+      toast('Moved off your board.', () => { void undoTo('Back on your board.', () => api.reopen(id)); });
+    }
+    await reload(); return;
+  }
   else if (d.reopen !== undefined && S.sel !== null) { const j = await guard(() => api.reopen(S.sel!)); if (j) { setDetail(j); toast('Back on your board.'); } await reload(); return; }
   else if (d.edit !== undefined) { S.form = 'edit'; S.error = ''; }
   else if (d.delete !== undefined) S.confirmDelete = true;
@@ -576,7 +618,18 @@ document.addEventListener('click', async (ev) => {
   else if (d.contacted && S.sel !== null) {
     const j = await guard(() => api.updateContact(S.sel!, Number(d.contacted), { last_contacted_on: todayIso() })); if (j) setDetail(j); await reload(); return;
   }
-  else if (d.delContact && S.sel !== null) { const j = await guard(() => api.delContact(S.sel!, Number(d.delContact))); if (j) setDetail(j); await reload(); return; }
+  else if (d.delContact && S.sel !== null) { // Issue #70: the toast offers the person back
+    const id = S.sel, cid = Number(d.delContact);
+    const person = (S.detail?.contacts ?? []).find((x) => x.id === cid);
+    const j = await guard(() => api.delContact(id, cid));
+    if (j) {
+      setDetail(j);
+      toast('Person removed.', person
+        ? () => { void undoTo('Person added back.', () => api.addContact(id, { name: person.name, role: person.role, email: person.email, last_contacted_on: person.last_contacted_on })); }
+        : undefined);
+    }
+    await reload(); return;
+  }
   else if (d.delPrep && S.sel !== null) { const j = await guard(() => api.delPrep(S.sel!, Number(d.delPrep))); if (j) setDetail(j); render(); return; }
   else if (d.prepDefaults !== undefined && S.sel !== null) { const j = await guard(() => api.defaultPrep(S.sel!)); if (j) setDetail(j); render(); return; }
   else if (d.draft !== undefined) S.draft = true;
@@ -601,7 +654,18 @@ document.addEventListener('click', async (ev) => {
   else if (d.keyRemove !== undefined) { setAiKey(''); S.rewrites = {}; toast('Key removed.'); }
   else if (d.exportCsv !== undefined) { await guard(() => api.download('/api/export.csv', 'jobledger.csv')); return; }
   else if (d.usePhone !== undefined) { (window as unknown as { __JL_CONNECT__?: { useThisPhone: () => void } }).__JL_CONNECT__?.useThisPhone(); location.reload(); return; }
-  else if (d.delInterview && S.sel !== null) { const j = await guard(() => api.delInterview(S.sel!, Number(d.delInterview))); if (j) { setDetail(j); toast('Interview removed.'); await reload(); } return; }
+  else if (d.delInterview && S.sel !== null) { // Issue #70: the toast offers the interview back
+    const id = S.sel, iid = Number(d.delInterview);
+    const iv = (S.detail?.interviews ?? []).find((x) => x.id === iid);
+    const j = await guard(() => api.delInterview(id, iid));
+    if (j) {
+      setDetail(j);
+      toast('Interview removed.', iv
+        ? () => { void undoTo('Interview added back.', () => api.addInterview(id, { starts_at: iv.starts_at, minutes: iv.minutes, label: iv.label, place: iv.place })); }
+        : undefined);
+    }
+    await reload(); return;
+  }
   else if (d.fillLink !== undefined) { await fillFromLink(t as HTMLButtonElement); return; }
   else if (d.pastePosting !== undefined) {
     const ta = t.closest('form')?.querySelector('textarea[name=description]') as HTMLTextAreaElement | null;
