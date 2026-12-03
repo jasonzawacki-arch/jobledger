@@ -94,6 +94,12 @@ def _column_message(field: str, error: Exception) -> str:
     return f"{IMPORT_LABELS.get(field, field)} {rest}"
 
 
+def _whole_id(value) -> bool:
+    """True for a whole number of 1 or more: the only kind of id a record in a backup may carry.
+    Restore keeps these ids instead of renumbering, so a bad one is refused up front (Issue #214)."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 1
+
+
 class Tracker:
     def __init__(self, db: Database, clock: Callable[[], float] = time.time, stale_days: int = STALE_DAYS,
                  tz: Optional[dt.tzinfo] = None):
@@ -762,24 +768,34 @@ class Tracker:
                 why = _time_error(f, j[f])
                 if why:
                     raise ValidationError(why)
+        # Issue #214: events, contacts, interviews and checklist items used to be renumbered on restore,
+        # never checking the ids a backup carried. Each is checked here (a whole number of 1 or more,
+        # unique within its kind) and then kept, so a restore no longer renumbers silently.
+        event_ids, contact_ids, interview_ids, prep_ids = set(), set(), set(), set()
         for e in events:
-            if not isinstance(e, dict) or e.get("job_id") not in ids or e.get("kind") not in ("created", "stage", "note", "closed", "reopened", "follow_up", "interview") \
+            if not isinstance(e, dict) or not _whole_id(e.get("id")) or e["id"] in event_ids \
+                    or e.get("job_id") not in ids or e.get("kind") not in ("created", "stage", "note", "closed", "reopened", "follow_up", "interview") \
                     or not isinstance(e.get("text"), str):
                 raise ValidationError("An event in the backup is invalid")
+            event_ids.add(e["id"])
             why = _time_error("at", e.get("at"))
             if why:
                 raise ValidationError(why)
         for ct in contacts:
-            if not isinstance(ct, dict) or ct.get("job_id") not in ids:
+            if not isinstance(ct, dict) or not _whole_id(ct.get("id")) or ct["id"] in contact_ids or ct.get("job_id") not in ids:
                 raise ValidationError("A contact in the backup is invalid")
+            contact_ids.add(ct["id"])
             self._contact_fields({k: ct.get(k, "") for k in ("name", "role", "email", "last_contacted_on")})
         for iv in interviews:
-            if not isinstance(iv, dict) or iv.get("job_id") not in ids:
+            if not isinstance(iv, dict) or not _whole_id(iv.get("id")) or iv["id"] in interview_ids or iv.get("job_id") not in ids:
                 raise ValidationError("An interview in the backup is invalid")
+            interview_ids.add(iv["id"])
             iv.update(self._interview_fields({k: iv.get(k) for k in ("starts_at", "minutes", "label", "place") if k in iv}))
         for it in prep:
-            if not isinstance(it, dict) or it.get("job_id") not in ids or not isinstance(it.get("text"), str) or it.get("done") not in (0, 1, True, False):
+            if not isinstance(it, dict) or not _whole_id(it.get("id")) or it["id"] in prep_ids \
+                    or it.get("job_id") not in ids or not isinstance(it.get("text"), str) or it.get("done") not in (0, 1, True, False):
                 raise ValidationError("A checklist item in the backup is invalid")
+            prep_ids.add(it["id"])
         with self.db.lock:
             c = self.db.conn
             c.execute("BEGIN")
@@ -795,15 +811,15 @@ class Tracker:
                 for j in jobs:
                     c.execute(f"INSERT INTO jobs ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})", [j[k] for k in cols])
                 for e in events:
-                    c.execute("INSERT INTO events (job_id, at, kind, text) VALUES (?, ?, ?, ?)", (e["job_id"], e["at"], e["kind"], e["text"][:2000]))
+                    c.execute("INSERT INTO events (id, job_id, at, kind, text) VALUES (?, ?, ?, ?, ?)", (e["id"], e["job_id"], e["at"], e["kind"], e["text"][:2000]))
                 for ct in contacts:
-                    c.execute("INSERT INTO contacts (job_id, name, role, email, last_contacted_on) VALUES (?, ?, ?, ?, ?)",
-                              (ct["job_id"], ct["name"].strip(), ct.get("role", ""), ct.get("email", ""), ct.get("last_contacted_on", "")))
+                    c.execute("INSERT INTO contacts (id, job_id, name, role, email, last_contacted_on) VALUES (?, ?, ?, ?, ?, ?)",
+                              (ct["id"], ct["job_id"], ct["name"].strip(), ct.get("role", ""), ct.get("email", ""), ct.get("last_contacted_on", "")))
                 for iv in interviews:
-                    c.execute("INSERT INTO interviews (job_id, starts_at, minutes, label, place) VALUES (?, ?, ?, ?, ?)",
-                              (iv["job_id"], iv["starts_at"], iv.get("minutes", 60), iv.get("label", ""), iv.get("place", "")))
+                    c.execute("INSERT INTO interviews (id, job_id, starts_at, minutes, label, place) VALUES (?, ?, ?, ?, ?, ?)",
+                              (iv["id"], iv["job_id"], iv["starts_at"], iv.get("minutes", 60), iv.get("label", ""), iv.get("place", "")))
                 for n, it in enumerate(prep):
-                    c.execute("INSERT INTO prep_items (job_id, text, done, position) VALUES (?, ?, ?, ?)", (it["job_id"], it["text"][:200], int(bool(it["done"])), it.get("position", n)))
+                    c.execute("INSERT INTO prep_items (id, job_id, text, done, position) VALUES (?, ?, ?, ?, ?)", (it["id"], it["job_id"], it["text"][:200], int(bool(it["done"])), it.get("position", n)))
                 c.execute("COMMIT")
             except Exception:
                 c.execute("ROLLBACK")

@@ -174,6 +174,31 @@ class Rules(unittest.TestCase):
         got = t.backup()["jobs"][0]
         self.assertEqual((got["stage_changed_at"], got["created_at"], got["updated_at"]), (0, 4102444800, 4102444800))
 
+    def test_restore_refuses_bad_record_ids_and_keeps_data(self):
+        # Issue #214: restore keeps the id an event, contact, interview or checklist item carries
+        # instead of renumbering it, so it must refuse one that is not a whole number of 1 or more,
+        # or that is repeated, naming the kind of record. The current data is left untouched.
+        t, _ = make()
+        j = t.add_job({"company": "keep", "title": "me"})
+        t.add_contact(j["id"], {"name": "Dana"})
+        t.add_interview(j["id"], {"starts_at": "2027-01-18T14:30"})
+        t.add_prep(j["id"], "Bring references")
+        good = json.loads(json.dumps(t.backup()))
+        before = t.backup()
+        cases = [
+            ("An event in the backup is invalid", {**good, "events": [{**good["events"][0], "id": 0}]}),
+            ("An event in the backup is invalid", {**good, "events": [{**good["events"][0], "id": 1.5}]}),
+            ("An event in the backup is invalid", {**good, "events": [good["events"][0], {**good["events"][0]}]}),
+            ("A contact in the backup is invalid", {**good, "contacts": [{**good["contacts"][0], "id": -1}]}),
+            ("An interview in the backup is invalid", {**good, "interviews": [{**good["interviews"][0], "id": "x"}]}),
+            ("A checklist item in the backup is invalid", {**good, "prep": [{**good["prep"][0], "id": True}]}),
+        ]
+        for want, bad in cases:
+            with self.assertRaises(ValidationError, msg=bad) as cm:
+                t.restore(bad)
+            self.assertEqual(str(cm.exception), want)
+        self.assertEqual(t.backup(), before)  # nothing was replaced
+
     def test_migrate_refuses_newer_schema(self):
         with Database() as d:
             d.conn.execute("PRAGMA user_version = 99")
