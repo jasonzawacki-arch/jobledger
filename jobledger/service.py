@@ -789,16 +789,20 @@ class Tracker:
         return {"jobs": len(jobs), "events": len(events)}
 
 
-CSV_FORMULA = ("=", "+", "-", "@")  # a first character a spreadsheet would run as a formula
+# A first character a spreadsheet would run as a formula (OWASP's CSV injection list: = + - @ and
+# the whitespace controls tab and carriage return, Issue #209)
+CSV_FORMULA = ("=", "+", "-", "@", "\t", "\r")
 
 
 def _csv_safe(v: str) -> str:
-    """Stops spreadsheet programs from running a cell that starts with = + - or @ as a formula."""
+    """Stops spreadsheet programs from running a cell that starts with = + - @, a tab or a carriage
+    return as a formula."""
     return "'" + v if v[:1] in CSV_FORMULA else v
 
 
 def _csv_unsafe(v: str) -> str:
     """The formula guard undone (Issue #168): only the quote _csv_safe added comes off, so a company
     whose name itself starts with an apostrophe ('Tis Hiring) keeps it. The twin of csvUnsafe in
-    src/engine/local.ts; change the two together."""
+    src/engine/local.ts; change the two together. Issue #209: the guard covers a tab or carriage
+    return too, so a cell that starts with one loses only the guard's own quote."""
     return v[1:] if len(v) > 1 and v[0] == "'" and v[1] in CSV_FORMULA else v
