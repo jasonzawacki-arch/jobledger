@@ -37,12 +37,13 @@ interface State {
   showClosed: boolean; form: 'add' | 'edit' | null; confirmDelete: boolean; pendingRestore: any | null;
   needToken: boolean; error: string; importError: string; loaded: boolean; moveMenu: number | null; boardStage: number | null;
   rewrites: Record<string, Rewrite | 'busy'>; draft: boolean;
+  sharedAdd: { url: string; description: string } | null;
   query: string; hits: Set<number> | null; whereError: boolean;
 }
 const S: State = {
   view: 'board', jobs: [], sel: null, detail: null, pulse: null, match: null, resume: '', showClosed: false, form: null,
   confirmDelete: false, pendingRestore: null, needToken: false, error: '', importError: '', loaded: false, moveMenu: null, boardStage: null, rewrites: {}, draft: false,
-  query: '', hits: null, whereError: false,
+  query: '', hits: null, whereError: false, sharedAdd: null,
 };
 /* ---------- Issue #76: the board's how-to hint collapses after the first card open or move ---------- */
 // The user learns the board once. After they open or move a card, hide the how-to paragraph
@@ -298,7 +299,7 @@ function board(): string {
     <div data-results>${boardResults()}</div>`;
 }
 function jobForm(j: Job | null): string {
-  const v = (k: keyof Job) => esc(j ? (j[k] as string) ?? '' : '');
+  const v = (k: keyof Job) => esc(j ? (j[k] as string) ?? '' : k === 'url' ? S.sharedAdd?.url ?? '' : k === 'description' ? S.sharedAdd?.description ?? '' : '');
   const defaults = j ? null : addDefaults();
   return `<form class="panel" data-form="${j ? 'edit' : 'add'}" style="margin-bottom:14px"><h3>${j ? 'Edit job' : 'Add a job'}</h3>
     <div class="grid2">
@@ -689,13 +690,13 @@ document.addEventListener('click', async (ev) => {
   if (d.gsCh) { void gsync()?.choose(d.gsCh); return; }
   if (d.view) {
     focusView();
-    S.view = d.view as View; S.form = null; S.error = ''; S.whereError = false;
+    S.view = d.view as View; S.form = null; S.sharedAdd = null; S.error = ''; S.whereError = false;
     if (S.view === 'job' && !S.detail && S.jobs.length) { await open((active()[0] ?? S.jobs[0]).id); return; }
     if (S.view === 'pulse') await guard(refresh);
   } else if (d.open) { markHintSeen(); await open(Number(d.open)); return; }
-  else if (d.go) { focusView(); S.view = d.go as View; S.form = null; }
-  else if (d.add !== undefined) { if (S.form === 'add') focusSelector('[data-add]'); else focusView(); S.form = S.form === 'add' ? null : 'add'; S.error = ''; }
-  else if (d.cancelForm !== undefined) { focusSelector(S.form === 'edit' ? '[data-edit]' : '[data-add]'); S.form = null; S.error = ''; }
+  else if (d.go) { focusView(); S.view = d.go as View; S.form = null; S.sharedAdd = null; }
+  else if (d.add !== undefined) { if (S.form === 'add') focusSelector('[data-add]'); else focusView(); S.form = S.form === 'add' ? null : 'add'; S.sharedAdd = null; S.error = ''; }
+  else if (d.cancelForm !== undefined) { focusSelector(S.form === 'edit' ? '[data-edit]' : '[data-add]'); S.form = null; S.sharedAdd = null; S.error = ''; }
   else if (d.toggleClosed !== undefined) S.showClosed = !S.showClosed;
   else if (d.searchClear !== undefined) { S.query = ''; S.hits = null; render(); document.querySelector<HTMLInputElement>('[data-search]')?.focus(); return; }
   else if (d.stage !== undefined && S.sel !== null) { await moveTo(S.sel, Number(d.stage)); return; }
@@ -843,7 +844,7 @@ document.addEventListener('submit', async (ev) => {
     const j = await guard(() => api.add(data));
     if (j) saveAddDefaults(data);
     // Issue #140: the phone board shows one stage, so it follows the new job into its stage.
-    if (j) { S.form = null; S.boardStage = j.stage; toast('Job added.'); haptic('confirm'); await open(j.id); await guard(refresh); render(); } else render(); // H-2: saving a job
+    if (j) { S.form = null; S.sharedAdd = null; S.boardStage = j.stage; toast('Job added.'); haptic('confirm'); await open(j.id); await guard(refresh); render(); } else render(); // H-2: saving a job
   } else if (f.dataset.form === 'edit' && S.sel !== null) {
     const j = await guard(() => api.update(S.sel!, formData(f)));
     if (j) { setDetail(j); S.form = null; toast('Saved.'); haptic('confirm'); focusSelector('[data-edit]'); await reload(); } else render(); // H-2: saving a job
@@ -985,15 +986,25 @@ window.addEventListener('jobledger:sync', () => { if (S.view === 'data') render(
 window.addEventListener('jobledger:data', () => { void reload(); });
 window.addEventListener('jobledger:save-failed', () => toast('This browser would not save your change. Check that it has storage space, then download a backup.'));
 
-/* Issue #239: the Add job shortcut in the web app manifest opens ./?add=1. Open the add-job form
-   once on load, then take the parameter out of the address bar with history.replaceState, so a
-   later reload or a bookmark of the address does not reopen it. Other query params are kept. */
+/* The manifest's Add job shortcut and share target open ./?add=1. Copy shared fields into the
+   add form once, then remove the launch parameters so a reload cannot replay the share. */
 function takeAddShortcut(): boolean {
   let url: URL;
   try { url = new URL(location.href); } catch { return false; }
   if (url.searchParams.get('add') !== '1') return false;
+  const sharedUrl = url.searchParams.get('url') || '';
+  const text = url.searchParams.get('text') || '';
+  const title = url.searchParams.get('title') || '';
+  const postingUrl = safeUrl(sharedUrl) || safeUrl(text.match(/https?:\/\/[^\s<>"']+/i)?.[0] || '');
+  const description = [title, text].filter(Boolean).join('\n');
   url.searchParams.delete('add');
+  url.searchParams.delete('url');
+  url.searchParams.delete('text');
+  url.searchParams.delete('title');
   history.replaceState(history.state, '', url.pathname + url.search + url.hash);
+  S.form = 'add';
+  // render() creates these controls from escaped template values; never inject share input as HTML.
+  S.sharedAdd = { url: postingUrl, description };
   return true;
 }
 
@@ -1004,7 +1015,7 @@ if (MODE !== 'demo' && MODE !== 'play' && 'serviceWorker' in navigator && (locat
 }
 (async () => {
   try { applyTheme(localStorage.getItem('jobledger.theme') || 'system'); } catch { /* ignore */ }
-  if (takeAddShortcut()) S.form = 'add';
+  takeAddShortcut();
   render();
   void checkUpdateAtBoot(); // Issue #26: at most daily, fail-silent; never blocks first paint
   await guard(refresh);
