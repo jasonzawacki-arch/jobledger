@@ -465,6 +465,53 @@ class UI(unittest.TestCase):
             pg.click("[data-export-csv]")
         self.assertTrue(Path(dl.value.path()).read_text().startswith("company"))
 
+    def test_last_backup_line_and_reminder(self):
+        # Issue #212: the Data tab tells the user when they last backed up, and nudges
+        # calmly when the only copy on earth is missing or stale. Nothing shows with
+        # no jobs (there is nothing to protect).
+        pg = self.page()
+        pg.click("[data-view=data]")
+        pg.wait_for_selector("[data-backup]")
+        self.assertEqual(pg.locator(".backup-when").count(), 0)
+        self.assertEqual(pg.locator(".backup-remind").count(), 0)
+        # a job on the board makes the reminder appear
+        self.add(pg, "Backup Co", "Analyst")
+        pg.click("[data-view=data]")
+        pg.wait_for_selector(".backup-remind")
+        self.assertIn("keep your job search safe", pg.inner_text(".backup-remind"))
+        # the nudge is a plain hint: no warn/danger colour class that implies an alarm
+        self.assertEqual(pg.get_attribute(".backup-remind", "class"), "hint backup-remind")
+        self.assertEqual(pg.locator(".backup-when").count(), 0)  # no date yet
+        # a successful download records today and shows the date above the button
+        with pg.expect_download() as dl:
+            pg.click("[data-backup]")
+        pg.wait_for_selector(".backup-when")
+        today = pg.evaluate("(() => { const t = new Date();"
+                            " return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; })()")
+        self.assertEqual(pg.evaluate("localStorage.getItem('jobledger.lastBackup')"), today)
+        self.assertIn("Last backup:", pg.inner_text(".backup-when"))
+        self.assertEqual(pg.locator(".backup-remind").count(), 0)  # fresh backup, no nudge
+        # thirteen days: still fresh enough; no nudge, date still shown
+        fresh = pg.evaluate("(() => { const t = new Date(); t.setDate(t.getDate() - 13);"
+                            " return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; })()")
+        pg.evaluate("(v) => localStorage.setItem('jobledger.lastBackup', v)", fresh)
+        pg.click("[data-view=board]"); pg.click("[data-view=data]")
+        pg.wait_for_selector(".backup-when")
+        self.assertEqual(pg.locator(".backup-remind").count(), 0)
+        # fourteen days: stale, so the reminder is back
+        stale = pg.evaluate("(() => { const t = new Date(); t.setDate(t.getDate() - 14);"
+                             " return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; })()")
+        pg.evaluate("(v) => localStorage.setItem('jobledger.lastBackup', v)", stale)
+        pg.click("[data-view=board]"); pg.click("[data-view=data]")
+        pg.wait_for_selector(".backup-remind")
+        self.assertIn("Last backup:", pg.inner_text(".backup-when"))
+        # a value that is not a date we wrote is treated as "never backed up"
+        pg.evaluate("localStorage.setItem('jobledger.lastBackup', 'not a date')")
+        pg.click("[data-view=board]"); pg.click("[data-view=data]")
+        pg.wait_for_selector(".backup-remind")
+        self.assertEqual(pg.locator(".backup-when").count(), 0)
+        self.assertEqual(self.errors, [])
+
     def test_downloads_toast_their_result(self):
         # Issue #111: on a phone the tap alone gives no feedback, so both download handlers
         # have to confirm. A failed export must still show the server's error, not a success.
