@@ -778,6 +778,13 @@ class Tracker:
         for it in prep:
             if not isinstance(it, dict) or it.get("job_id") not in ids or not isinstance(it.get("text"), str) or it.get("done") not in (0, 1, True, False):
                 raise ValidationError("A checklist item in the backup is invalid")
+            # Issue #420: add_prep refuses a blank or over-long item, so a hand-edited or damaged
+            # backup must not put one on the job view either. Refused whole, before any write below.
+            item_text = it["text"].strip()
+            if not item_text:
+                raise ValidationError("A checklist item cannot be empty")
+            if len(item_text) > 200:
+                raise ValidationError("A checklist item can be up to 200 characters")
         with self.db.lock:
             c = self.db.conn
             c.execute("BEGIN")
@@ -801,7 +808,7 @@ class Tracker:
                     c.execute("INSERT INTO interviews (job_id, starts_at, minutes, label, place) VALUES (?, ?, ?, ?, ?)",
                               (iv["job_id"], iv["starts_at"], iv.get("minutes", 60), iv.get("label", ""), iv.get("place", "")))
                 for n, it in enumerate(prep):
-                    c.execute("INSERT INTO prep_items (job_id, text, done, position) VALUES (?, ?, ?, ?)", (it["job_id"], it["text"][:200], int(bool(it["done"])), it.get("position", n)))
+                    c.execute("INSERT INTO prep_items (job_id, text, done, position) VALUES (?, ?, ?, ?)", (it["job_id"], it["text"].strip(), int(bool(it["done"])), it.get("position", n)))
                 c.execute("COMMIT")
             except Exception:
                 c.execute("ROLLBACK")

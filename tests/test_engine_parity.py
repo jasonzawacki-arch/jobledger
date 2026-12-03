@@ -10,6 +10,8 @@
   every ics and Google Calendar link made from an HTTPS:// job.
 * Closing a job writes the same words into its history in both engines, and those words are what the
   person reads ("No response.") — never the stored key the CSV status cell keeps (Issue #294).
+* A backup whose checklist carries a blank or over-200-character item is refused whole by both
+  engines, and a normal backup restores the same in both (Issue #420).
 
 The TypeScript half is skipped when Node is not installed."""
 import json, shutil, subprocess, sys, unittest
@@ -305,6 +307,58 @@ class CloseEventTextParity(unittest.TestCase):
             self.assertNotIn("ghost", text.lower())
         # the button, pill and banner read 'No response'; the timeline entry says the same
         self.assertEqual(engine[self.REASONS.index("ghosted")], "No response.")
+
+
+@unittest.skipUnless(NODE, "needs node")
+class RestoreChecklistParity(unittest.TestCase):
+    """Issue #420: a backup whose checklist carries a blank or over-200-character item is refused
+    whole by both engines with the same words, and a normal backup restores the same in both."""
+
+    def _base(self):
+        db = Database()
+        self.addCleanup(db.close)
+        t = Tracker(db, lambda: CLOCK)
+        j = t.add_job({"company": "Acme", "title": "Analyst", "stage": 1})
+        t.add_prep(j["id"], "Bring references")
+        return json.loads(json.dumps(t.backup()))
+
+    def _engine(self, backups):
+        loader = r'''const vm=require('node:vm'),fs=require('node:fs'),path=require('node:path');
+const ts=require('typescript'),cache=new Map(); function load(p){if(cache.has(p))return cache.get(p).exports;const m={exports:{}};cache.set(p,m);const o=ts.transpileModule(fs.readFileSync(p,'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2020,module:ts.ModuleKind.CommonJS}}).outputText;const req=s=>load(path.resolve(path.dirname(p),s.replace(/\.js$/,'')+'.ts'));vm.runInThisContext('(function(exports,require,module){'+o+String.fromCharCode(10)+'})')(m.exports,req,m);return m.exports;} const __engine=load(process.argv[1]); '''
+        script = r'''const backups=JSON.parse(fs.readFileSync(0,'utf8'));
+const out=backups.map((b)=>{try{const r=new __engine.Engine({app:'jobledger',version:1,jobs:[],events:[],contacts:[],prep:[],interviews:[],resume:''},{now:()=>1800000000}).restore(b);return {ok:true,jobs:r.jobs,events:r.events};}catch(e){return {ok:false,error:e&&e.message};}});
+process.stdout.write(JSON.stringify(out));'''
+        out = subprocess.run([NODE, "-e", loader + script, str(ROOT / "src/engine/local.ts")],
+                             input=json.dumps(backups), capture_output=True, text=True, timeout=120, cwd=ROOT)
+        if out.returncode:
+            raise AssertionError(out.stderr)
+        return json.loads(out.stdout)
+
+    def test_both_engines_give_the_same_verdict_on_the_same_backup(self):
+        base = self._base()
+        cases = [json.loads(json.dumps(base))]  # a normal backup, untouched
+        for text in ("", "   ", "x" * 201, "y" * 200, "  " + "w" * 200 + "  "):
+            b = json.loads(json.dumps(base))
+            b["prep"][0]["text"] = text
+            cases.append(b)
+        ts = self._engine(cases)
+        self.assertEqual(len(ts), len(cases))
+        for b, got in zip(cases, ts):
+            db = Database()
+            self.addCleanup(db.close)
+            t = Tracker(db, lambda: CLOCK)
+            try:
+                py = t.restore(json.loads(json.dumps(b)))
+                py_ok, py_val = True, py
+            except ValidationError as e:
+                py_ok, py_val = False, str(e)
+            self.assertEqual(got["ok"], py_ok, repr(b["prep"][0]["text"]))
+            if py_ok:
+                self.assertEqual((got["jobs"], got["events"]), (py_val["jobs"], py_val["events"]))
+                self.assertEqual(t.get_job(base["jobs"][0]["id"])["prep"][0]["text"], b["prep"][0]["text"].strip())
+            else:
+                self.assertEqual(got["error"], py_val)
+                self.assertIn("checklist item", got["error"].lower())  # the refusal names the checklist
 
 
 if __name__ == "__main__":
