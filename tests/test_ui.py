@@ -353,6 +353,27 @@ class UI(unittest.TestCase):
         pg.wait_for_selector("text=No interviews scheduled yet.")
         self.assertEqual(self.errors, [])
 
+    def test_pulse_weekly_comparison_line(self):
+        import datetime as dt
+        pg = self.page()
+        now = dt.date.today()
+        monday = now - dt.timedelta(days=now.weekday())
+        previous_monday = monday - dt.timedelta(days=7)
+        # Create the jobs with controlled creation timestamps, which seed their Applied events.
+        jobs, events = [], []
+        for i, (company, date) in enumerate((("This Week Co", monday), ("Last Week Co", previous_monday)), 1):
+            stamp = int(dt.datetime.combine(date, dt.time(12), dt.timezone.utc).timestamp())
+            jobs.append({"id": i, "company": company, "title": "Analyst", "location": "", "pay": "", "url": "",
+                         "posted_on": "", "description": "", "stage": 1, "max_stage": 1, "closed_reason": None,
+                         "follow_up_on": None, "stage_changed_at": stamp, "created_at": stamp, "updated_at": stamp, "source": ""})
+            events.append({"id": i, "job_id": i, "at": stamp, "kind": "created", "text": "Applied."})
+        self.s.call("POST", "/api/restore", {"app": "jobledger", "version": 1, "jobs": jobs, "events": events})
+        pg.click("[data-view=pulse]")
+        pg.wait_for_selector(".weeks")
+        self.assertIn("1 application this week, 1 last week.", pg.inner_text("section:has(h3:text('Applications per week'))"))
+        self.assertEqual(pg.get_attribute(".weeks", "aria-label"), "Applications per week, last 8 weeks: 0, 0, 0, 0, 0, 0, 1, 1")
+        self.assertEqual(self.errors, [])
+
     def test_past_interview_one_tap_follow_up(self):
         import datetime as dt
         pg = self.page(w=390, h=844)
