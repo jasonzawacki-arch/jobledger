@@ -609,6 +609,7 @@ function gate(): string {
    the view or closes a form sets focusNext; the next render() runs it once and then clears it, so
    later re-renders (saves, refreshes, search) never pull focus back. */
 let focusNext: (() => void) | null = null;
+let boardReturn: { scrollY: number; jobId: number } | null = null;
 const focusView = (): void => { focusNext = () => viewEl.focus(); };
 const focusSelector = (sel: string): void => { focusNext = () => document.querySelector<HTMLElement>(sel)?.focus(); };
 function render(): void {
@@ -629,6 +630,7 @@ function applyTheme(t: string): void {
   else document.documentElement.removeAttribute('data-theme');
 }
 async function open(id: number): Promise<void> {
+  if (S.view === 'board') boardReturn = { scrollY: window.scrollY, jobId: id };
   focusView();
   S.sel = id; S.confirmDelete = false; S.form = null; S.view = 'job'; S.rewrites = {}; S.draft = false; S.moveMenu = null;
   const j = await guard(() => api.job(id));
@@ -716,7 +718,18 @@ document.addEventListener('click', async (ev) => {
     if (S.view === 'job' && !S.detail && S.jobs.length) { await open((active()[0] ?? S.jobs[0]).id); return; }
     if (S.view === 'pulse') await guard(refresh);
   } else if (d.open) { markHintSeen(); await open(Number(d.open)); return; }
-  else if (d.go) { focusView(); S.view = d.go as View; S.form = null; }
+  else if (d.go) {
+    if (d.go === 'board' && S.view === 'job' && boardReturn) {
+      const restore = boardReturn;
+      boardReturn = null;
+      S.boardStage = S.detail?.stage ?? S.boardStage;
+      S.view = 'board'; S.form = null;
+      focusNext = () => {
+        window.scrollTo(0, restore.scrollY);
+        document.querySelector<HTMLElement>(`.cardbody[data-open="${restore.jobId}"]`)?.focus();
+      };
+    } else { focusView(); S.view = d.go as View; S.form = null; }
+  }
   else if (d.add !== undefined) { if (S.form === 'add') focusSelector('[data-add]'); else focusView(); S.form = S.form === 'add' ? null : 'add'; S.error = ''; }
   else if (d.cancelForm !== undefined) { focusSelector(S.form === 'edit' ? '[data-edit]' : '[data-add]'); S.form = null; S.error = ''; }
   else if (d.toggleClosed !== undefined) S.showClosed = !S.showClosed;

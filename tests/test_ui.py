@@ -161,6 +161,30 @@ class UI(unittest.TestCase):
         self.assertEqual(pg.locator(".card").count(), 0)
         self.assertEqual(self.errors, [])
 
+    def test_back_to_board_restores_scroll_stage_and_card_focus(self):
+        pg = self.page(w=390, h=640)
+        for i in range(18):
+            self.add(pg, f"Scroll Co {i}", "Analyst", stage="Applied")
+        # Return to the phone board's selected stage and position deep in its long column.
+        pg.click("[data-view=board]")
+        pg.click("[data-jump='1']")
+        target = pg.locator("[data-col='1'] .cardbody").nth(12)
+        target.scroll_into_view_if_needed()
+        pg.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+        pg.wait_for_timeout(100)
+        before = pg.evaluate("window.scrollY")
+        target = pg.locator("[data-col='1'] .cardbody").nth(12)
+        opened_id = target.get_attribute("data-open")
+        target.click()
+        pg.wait_for_selector(".hero h2")
+        pg.click("[data-go=board]")
+        pg.wait_for_function("document.activeElement?.dataset.open === arguments[0]", arg=opened_id)
+        after = pg.evaluate("window.scrollY")
+        self.assertLessEqual(abs(after - before), 4)
+        self.assertEqual(pg.get_attribute("[data-jump='1']", "aria-pressed"), "true")
+        self.assertEqual(pg.evaluate("document.activeElement.dataset.open"), opened_id)
+        self.assertEqual(self.errors, [])
+
     def test_closed_job_reads_as_no_response_everywhere(self):
         # Issue #294: the stored key stays 'ghosted' (the data, and the one CSV status cell it is
         # written to), but every word the person reads — the close button, the card pill, the banner,
