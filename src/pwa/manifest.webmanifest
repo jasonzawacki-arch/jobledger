@@ -16,6 +16,6 @@
   ],
   "shortcuts": [
     { "name": "Add job", "url": "./?add=1", "icons": [{ "src": "icon-192.png", "sizes": "192x192", "type": "image/png" }] },
-    { "name": "Due today", "url": "./?tab=pulse", "icons": [{ "src": "icon-192.png", "sizes": "192x192", "type": "image/png" }] }
+    { "name": "Pulse", "url": "./?tab=pulse", "icons": [{ "src": "icon-192.png", "sizes": "192x192", "type": "image/png" }] }
   ]
 }

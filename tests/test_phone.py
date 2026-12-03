@@ -664,7 +664,7 @@ class Phone(unittest.TestCase):
         self.assertEqual(len(manifest["shortcuts"]), 2)
         add_shortcut, pulse_shortcut = manifest["shortcuts"]
         self.assertEqual((add_shortcut["name"], add_shortcut["url"]), ("Add job", "./?add=1"))
-        self.assertEqual((pulse_shortcut["name"], pulse_shortcut["url"]), ("Due today", "./?tab=pulse"))
+        self.assertEqual((pulse_shortcut["name"], pulse_shortcut["url"]), ("Pulse", "./?tab=pulse"))
         self.assertEqual(add_shortcut["icons"][0]["src"], "icon-192.png")
         self.assertEqual(pulse_shortcut["icons"][0]["src"], "icon-192.png")
 
