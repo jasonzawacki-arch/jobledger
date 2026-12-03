@@ -621,6 +621,60 @@ function gate(): string {
 let focusNext: (() => void) | null = null;
 const focusView = (): void => { focusNext = () => viewEl.focus(); };
 const focusSelector = (sel: string): void => { focusNext = () => document.querySelector<HTMLElement>(sel)?.focus(); };
+
+/* ---------- Issue #246: browser Back closes the topmost overlay ---------- */
+// Back from a job, the add/edit form or the stage menu used to leave the PWA and lose typed text.
+// Each overlay pushes one entry; popstate closes it and returns to the view it came from. In-app
+// close buttons remove their entry too, so Back from the bare board still leaves the app.
+type Overlay = 'job' | 'form' | 'menu';
+interface LayerState { jl: Overlay; depth: number; view: View }
+let jobReturn: View = 'board';
+let pendingDrops = 0;
+const dropWaiters: Array<() => void> = [];
+function layerDepth(): number {
+  const st = history.state as Partial<LayerState> | null;
+  return typeof st?.depth === 'number' ? st.depth : 0;
+}
+function pushLayer(layer: Overlay, view: View): void {
+  history.pushState({ jl: layer, depth: layerDepth() + 1, view } as LayerState, '');
+}
+function replaceLayer(layer: Overlay, view: View): void {
+  history.replaceState({ jl: layer, depth: Math.max(layerDepth(), 1), view } as LayerState, '');
+}
+function dropLayers(n: number): Promise<void> {
+  if (n <= 0) return Promise.resolve();
+  pendingDrops += 1;
+  return new Promise((resolve) => { dropWaiters.push(resolve); history.go(-n); });
+}
+function dropTopLayer(): void {
+  if ((history.state as LayerState | null)?.jl) void dropLayers(1);
+}
+function dropAllLayers(): void {
+  const n = layerDepth();
+  if (n > 0) void dropLayers(n);
+}
+window.addEventListener('popstate', () => {
+  if (pendingDrops > 0) {
+    pendingDrops -= 1;
+    dropWaiters.shift()?.();
+    return;
+  }
+  if (S.form) {
+    S.form = null; S.error = '';
+    focusView(); render(); return;
+  }
+  if (S.moveMenu !== null) {
+    const id = S.moveMenu;
+    S.moveMenu = null;
+    render(); focusMoveButton(id); return;
+  }
+  if (S.view === 'job') {
+    S.view = jobReturn;
+    S.form = null; S.confirmDelete = false; S.rewrites = {}; S.draft = false;
+    focusView(); render(); return;
+  }
+});
+
 function render(): void {
   renderTabs();
   const refocus = focusNext;
@@ -639,6 +693,8 @@ function applyTheme(t: string): void {
   else document.documentElement.removeAttribute('data-theme');
 }
 async function open(id: number): Promise<void> {
+  if (S.view !== 'job') jobReturn = S.view;
+  if ((history.state as LayerState | null)?.jl) replaceLayer('job', jobReturn); else pushLayer('job', jobReturn);
   focusView();
   S.sel = id; S.confirmDelete = false; S.form = null; S.view = 'job'; S.rewrites = {}; S.draft = false; S.moveMenu = null;
   const j = await guard(() => api.job(id));
@@ -696,6 +752,7 @@ document.addEventListener('click', async (ev) => {
     const id = Number(d.move);
     const opening = S.moveMenu !== id;
     S.moveMenu = opening ? id : null;
+    if (opening) pushLayer('menu', S.view); else dropTopLayer();
     render();
     if (opening) focusFirstMoveItem(id); else focusMoveButton(id);
     return;
@@ -703,6 +760,7 @@ document.addEventListener('click', async (ev) => {
   if (d.moveTo !== undefined && d.open !== undefined) { // Req. 9: stage picked from the Move menu
     const id = Number(d.open), stage = Number(d.moveTo);
     S.moveMenu = null;
+    dropTopLayer();
     const cur = S.jobs.find((j) => j.id === id);
     if (cur && cur.stage !== stage) await moveTo(id, stage); else render();
     focusMoveButton(id);
@@ -730,14 +788,23 @@ document.addEventListener('click', async (ev) => {
   if (d.gsOff !== undefined) { gsync()?.off(); return; }
   if (d.gsCh) { void gsync()?.choose(d.gsCh); return; }
   if (d.view) {
+    const target = d.view as View;
+    const returnView = S.view;
+    let drop = 0;
+    if (S.view === 'job' && target !== 'job') drop = layerDepth();
+    else if (S.form !== null || S.moveMenu !== null) drop = 1;
+    if (drop) await dropLayers(drop);
     focusView();
-    S.view = d.view as View; S.form = null; S.error = ''; S.whereError = false;
-    if (S.view === 'job' && !S.detail && S.jobs.length) { await open((active()[0] ?? S.jobs[0]).id); return; }
+    S.view = target; S.form = null; S.moveMenu = null; S.error = ''; S.whereError = false;
+    if (S.view === 'job' && !S.detail && S.jobs.length) { jobReturn = returnView; await open((active()[0] ?? S.jobs[0]).id); return; }
     if (S.view === 'pulse') await guard(refresh);
   } else if (d.open) { markHintSeen(); await open(Number(d.open)); return; }
-  else if (d.go) { focusView(); S.view = d.go as View; S.form = null; }
-  else if (d.add !== undefined) { if (S.form === 'add') focusSelector('[data-add]'); else focusView(); S.form = S.form === 'add' ? null : 'add'; S.error = ''; }
-  else if (d.cancelForm !== undefined) { focusSelector(S.form === 'edit' ? '[data-edit]' : '[data-add]'); S.form = null; S.error = ''; }
+  else if (d.go) { focusView(); const depth = layerDepth(); if (depth) await dropLayers(depth); S.view = d.go as View; S.form = null; S.moveMenu = null; }
+  else if (d.add !== undefined) {
+    if (S.form === 'add') { focusSelector('[data-add]'); S.form = null; S.error = ''; dropTopLayer(); }
+    else { focusView(); S.form = 'add'; S.error = ''; pushLayer('form', S.view); }
+  }
+  else if (d.cancelForm !== undefined) { focusSelector(S.form === 'edit' ? '[data-edit]' : '[data-add]'); S.form = null; S.error = ''; dropTopLayer(); }
   else if (d.toggleClosed !== undefined) S.showClosed = !S.showClosed;
   else if (d.searchClear !== undefined) { S.query = ''; S.hits = null; render(); document.querySelector<HTMLInputElement>('[data-search]')?.focus(); return; }
   else if (d.stage !== undefined && S.sel !== null) { await moveTo(S.sel, Number(d.stage)); return; }
@@ -747,11 +814,12 @@ document.addEventListener('click', async (ev) => {
   }
   else if (d.close && S.sel !== null) { const j = await guard(() => api.close(S.sel!, d.close!)); if (j) { setDetail(j); toast('Moved off your board.'); haptic('confirm'); } await reload(); return; } // H-2: closing a job
   else if (d.reopen !== undefined && S.sel !== null) { const j = await guard(() => api.reopen(S.sel!)); if (j) { setDetail(j); toast('Back on your board.'); } await reload(); return; }
-  else if (d.edit !== undefined) { S.form = 'edit'; S.error = ''; }
+  else if (d.edit !== undefined) { S.form = 'edit'; S.error = ''; pushLayer('form', S.view); }
   else if (d.delete !== undefined) S.confirmDelete = true;
   else if (d.deleteNo !== undefined) S.confirmDelete = false;
   else if (d.deleteYes !== undefined && S.sel !== null) {
     await guard(() => api.remove(S.sel!));
+    dropAllLayers();
     S.sel = null; S.detail = null; S.confirmDelete = false; S.view = 'board'; toast('Job deleted.'); haptic('confirm'); // H-2: the delete confirm
     await reload(); return;
   } else if (d.fuClear !== undefined && S.sel !== null) { const j = await guard(() => api.update(S.sel!, { follow_up_on: null })); if (j) setDetail(j); await reload(); return; }
@@ -904,7 +972,7 @@ document.addEventListener('submit', async (ev) => {
     if (j) { S.form = null; S.boardStage = j.stage; toast('Job added.'); haptic('confirm'); await open(j.id); await guard(refresh); render(); } else render(); // H-2: saving a job
   } else if (f.dataset.form === 'edit' && S.sel !== null) {
     const j = await guard(() => api.update(S.sel!, formData(f)));
-    if (j) { setDetail(j); S.form = null; toast('Saved.'); haptic('confirm'); focusSelector('[data-edit]'); await reload(); } else render(); // H-2: saving a job
+    if (j) { setDetail(j); S.form = null; dropTopLayer(); toast('Saved.'); haptic('confirm'); focusSelector('[data-edit]'); await reload(); } else render(); // H-2: saving a job
   }
 });
 
@@ -1004,7 +1072,7 @@ document.addEventListener('input', (ev) => {
 document.addEventListener('keydown', (ev) => {
   const t = ev.target as HTMLInputElement;
   if (ev.key === 'Escape' && t.matches('[data-search]') && t.value) { t.value = ''; S.query = ''; clearTimeout(searchTimer); void runSearch(); }
-  else if (ev.key === 'Escape' && S.moveMenu !== null) { const id = S.moveMenu; S.moveMenu = null; render(); focusMoveButton(id); }
+  else if (ev.key === 'Escape' && S.moveMenu !== null) { const id = S.moveMenu; S.moveMenu = null; dropTopLayer(); render(); focusMoveButton(id); }
   else if ((ev.key === 'Enter' || ev.key === ' ') && t.matches('[data-jump]')) { ev.preventDefault(); selectStage(Number(t.dataset.jump)); }
   else if (t.matches('[role="tab"]') && ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(ev.key)) {
     // ARIA tabs with manual activation: arrows move focus, Enter or Space (the button's click) switches the view.
@@ -1076,7 +1144,7 @@ if (MODE !== 'demo' && MODE !== 'play' && 'serviceWorker' in navigator && (locat
   try { applyTheme(localStorage.getItem('jobledger.theme') || 'system'); } catch { /* ignore */ }
   const shortcutView = takeTabShortcut();
   if (shortcutView) S.view = shortcutView;
-  if (takeAddShortcut()) S.form = 'add';
+  if (takeAddShortcut()) { S.form = 'add'; pushLayer('form', S.view); }
   render();
   void checkUpdateAtBoot(); // Issue #26: at most daily, fail-silent; never blocks first paint
   await guard(refresh);
