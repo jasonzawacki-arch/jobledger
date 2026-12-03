@@ -10,6 +10,8 @@
   every ics and Google Calendar link made from an HTTPS:// job.
 * Closing a job writes the same words into its history in both engines, and those words are what the
   person reads ("No response.") — never the stored key the CSV status cell keeps (Issue #294).
+* A restore stores the same cleaned job values on the server as on the phone (Issue #441), so a
+  backup that carries padding does not make search, duplicate detection and CSV export disagree.
 
 The TypeScript half is skipped when Node is not installed."""
 import json, shutil, subprocess, sys, unittest
@@ -29,6 +31,11 @@ GOOD = [0, 1, 2, 3, 4]
 
 # Clock pinned to a day past every follow-up date below, so each seeded job is overdue.
 CLOCK = 1_800_000_000.0  # 2027-01-15
+
+# Loads src/engine/local.ts (and the modules it imports) into this Node process as CommonJS, exposing
+# the module as __engine. Shared by the tests that drive the engine's own exported functions.
+LOADER = r'''const vm=require('node:vm'),fs=require('node:fs'),path=require('node:path');
+const ts=require('typescript'),cache=new Map(); function load(p){if(cache.has(p))return cache.get(p).exports;const m={exports:{}};cache.set(p,m);const o=ts.transpileModule(fs.readFileSync(p,'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2020,module:ts.ModuleKind.CommonJS}}).outputText;const req=s=>load(path.resolve(path.dirname(p),s.replace(/\.js$/,'')+'.ts'));vm.runInThisContext('(function(exports,require,module){'+o+String.fromCharCode(10)+'})')(m.exports,req,m);return m.exports;} const __engine=load(process.argv[1]); '''
 
 
 class StageRule(unittest.TestCase):
@@ -110,9 +117,7 @@ const blank1 = await post(1,{name:'No email'});
 const blank2 = await post(1,{name:'Also no email'});
 const other = await post(2,{name:'Other job',email:'dana@example.com'});
 console.log(JSON.stringify({first,duplicate,blank1,blank2,other})); })();'''
-        loader = r'''const vm=require('node:vm'),fs=require('node:fs'),path=require('node:path');
-const ts=require('typescript'),cache=new Map(); function load(p){if(cache.has(p))return cache.get(p).exports;const m={exports:{}};cache.set(p,m);const o=ts.transpileModule(fs.readFileSync(p,'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2020,module:ts.ModuleKind.CommonJS}}).outputText;const req=s=>load(path.resolve(path.dirname(p),s.replace(/\.js$/,'')+'.ts'));vm.runInThisContext('(function(exports,require,module){'+o+String.fromCharCode(10)+'})')(m.exports,req,m);return m.exports;} const __engine=load(process.argv[1]); ''' + script
-        out = subprocess.run([NODE, "-e", loader, str(ROOT / "src/engine/local.ts")], capture_output=True, text=True, timeout=120, cwd=ROOT)
+        out = subprocess.run([NODE, "-e", LOADER + script, str(ROOT / "src/engine/local.ts")], capture_output=True, text=True, timeout=120, cwd=ROOT)
         if out.returncode: raise AssertionError(out.stderr)
         got = json.loads(out.stdout)
         self.assertEqual(got["duplicate"]["duplicate_contact"]["name"], "Dana Ruiz")
@@ -305,6 +310,60 @@ class CloseEventTextParity(unittest.TestCase):
             self.assertNotIn("ghost", text.lower())
         # the button, pill and banner read 'No response'; the timeline entry says the same
         self.assertEqual(engine[self.REASONS.index("ghosted")], "No response.")
+
+
+@unittest.skipUnless(NODE, "needs node")
+class RestoreTrimsJobFieldsParity(unittest.TestCase):
+    """Issue #441: a backup with padded job fields restores to the same trimmed row in both
+    engines, so search, duplicate detection and CSV export see the same values on phone and server."""
+
+    BACKUP = {
+        "app": "jobledger", "version": 1, "exported_at": CLOCK,
+        "jobs": [{
+            "id": 1, "company": "  Acme  ", "title": "\tAnalyst\n", "location": "  Remote ",
+            "pay": " $100k ", "url": "  https://example.com/job  ", "posted_on": " 2026-01-15 ",
+            "description": "  Build things.  ", "source": "  Referral  ", "stage": 1, "max_stage": 2,
+            "closed_reason": None, "follow_up_on": None, "stage_changed_at": CLOCK,
+            "created_at": CLOCK, "updated_at": CLOCK,
+        }],
+        "events": [], "contacts": [], "prep": [], "interviews": [], "resume": "",
+    }
+    # Every stored column of a job row is compared, so a field that is cleaned in one engine and not
+    # the other cannot slip through on a column this test forgot to name.
+    FIELDS = ["id", "company", "title", "location", "pay", "url", "posted_on", "description", "source",
+              "stage", "max_stage", "closed_reason", "follow_up_on", "stage_changed_at", "created_at", "updated_at"]
+
+    def test_a_padded_backup_restores_the_same_job_row_in_both_engines(self):
+        db = Database()
+        self.addCleanup(db.close)
+        t = Tracker(db, lambda: CLOCK)
+        # A fresh object each pass: the service cleans the job dict it is handed, in place.
+        t.restore(json.loads(json.dumps(self.BACKUP)))
+        py = t.backup()["jobs"][0]
+
+        script = (
+            "const backup = " + json.dumps(self.BACKUP) + ";\n"
+            "const {Engine} = __engine;\n"
+            "const e = new Engine({app:'jobledger',version:1,jobs:[],events:[],contacts:[],prep:[],interviews:[],resume:''}, {now:()=>" + str(int(CLOCK)) + "});\n"
+            "const restored = e.restore(backup);\n"
+            "console.log(JSON.stringify({restored, jobs: JSON.parse(JSON.stringify(e.d.jobs))}));"
+        )
+        out = subprocess.run([NODE, "-e", LOADER + script, str(ROOT / "src/engine/local.ts")], capture_output=True, text=True, timeout=120, cwd=ROOT)
+        if out.returncode:
+            raise AssertionError(out.stderr)
+        got = json.loads(out.stdout)
+        self.assertEqual(got["restored"], {"jobs": 1, "events": 0})
+        ts = got["jobs"][0]
+
+        self.assertEqual({f: py[f] for f in self.FIELDS}, {f: ts[f] for f in self.FIELDS})
+        self.assertEqual(ts["company"], "Acme")
+        self.assertEqual(ts["title"], "Analyst")
+        self.assertEqual(ts["location"], "Remote")
+        self.assertEqual(ts["pay"], "$100k")
+        self.assertEqual(ts["url"], "https://example.com/job")
+        self.assertEqual(ts["posted_on"], "2026-01-15")
+        self.assertEqual(ts["description"], "Build things.")
+        self.assertEqual(ts["source"], "Referral")
 
 
 if __name__ == "__main__":
