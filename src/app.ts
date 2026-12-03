@@ -626,6 +626,15 @@ function closeForm(): void {
   focusSelector(S.form === 'edit' ? '[data-edit]' : '[data-add]');
   S.form = null; S.error = '';
 }
+function openForm(form: 'add' | 'edit'): void {
+  S.form = form;
+  history.pushState({ jobledgerForm: form }, '');
+}
+function closeFormFromBack(): void {
+  if (S.form === null) return;
+  closeForm();
+  render();
+}
 /* Issue #413: a form is dirty once any field differs from the value it was rendered with (defaultValue / defaultSelected). */
 function formIsDirty(f: HTMLFormElement): boolean {
   return [...f.elements].some((el) => {
@@ -743,14 +752,22 @@ document.addEventListener('click', async (ev) => {
   if (d.gsOff !== undefined) { gsync()?.off(); return; }
   if (d.gsCh) { void gsync()?.choose(d.gsCh); return; }
   if (d.view) {
+    if (S.form !== null) history.back();
     focusView();
     S.view = d.view as View; S.form = null; S.error = ''; S.whereError = false;
     if (S.view === 'job' && !S.detail && S.jobs.length) { await open((active()[0] ?? S.jobs[0]).id); return; }
     if (S.view === 'pulse') await guard(refresh);
   } else if (d.open) { markHintSeen(); await open(Number(d.open)); return; }
-  else if (d.go) { focusView(); S.view = d.go as View; S.form = null; }
-  else if (d.add !== undefined) { if (S.form === 'add') focusSelector('[data-add]'); else focusView(); S.form = S.form === 'add' ? null : 'add'; S.error = ''; }
-  else if (d.cancelForm !== undefined) closeForm();
+  else if (d.go) { if (S.form !== null) history.back(); focusView(); S.view = d.go as View; S.form = null; }
+  else if (d.add !== undefined) {
+    if (S.form === 'add') { closeForm(); history.back(); }
+    else { focusView(); openForm('add'); S.error = ''; }
+  }
+  else if (d.edit !== undefined && S.sel !== null) {
+    if (S.form === 'edit') { closeForm(); history.back(); }
+    else { focusView(); openForm('edit'); S.error = ''; }
+  }
+  else if (d.cancelForm !== undefined) { closeForm(); history.back(); }
   else if (d.toggleClosed !== undefined) S.showClosed = !S.showClosed;
   else if (d.searchClear !== undefined) { S.query = ''; S.hits = null; render(); document.querySelector<HTMLInputElement>('[data-search]')?.focus(); return; }
   else if (d.stage !== undefined && S.sel !== null) { await moveTo(S.sel, Number(d.stage)); return; }
@@ -1014,15 +1031,18 @@ document.addEventListener('input', (ev) => {
   clearTimeout(searchTimer);
   searchTimer = window.setTimeout(runSearch, 150);
 });
+window.addEventListener('popstate', () => {
+  closeFormFromBack();
+});
 document.addEventListener('keydown', (ev) => {
   const t = ev.target as HTMLInputElement;
   if (ev.key === 'Escape' && t.matches('[data-search]') && t.value) { t.value = ''; S.query = ''; clearTimeout(searchTimer); void runSearch(); }
   else if (ev.key === 'Escape' && S.moveMenu !== null) { const id = S.moveMenu; S.moveMenu = null; render(); focusMoveButton(id); }
-  else if (ev.key === 'Escape' && t.closest<HTMLFormElement>('form[data-form]')?.dataset.form === S.form) {
+  else if (ev.key === 'Escape' && S.form !== null) {
     // Issue #413: Escape closes the open Add job or Edit details form, but only while nothing typed would be lost.
     // Dirty forms stay open; the discard confirm (#332) is not merged yet, so Cancel remains the way to drop typed changes.
-    const f = t.closest<HTMLFormElement>('form[data-form]')!;
-    if (!formIsDirty(f)) { closeForm(); render(); }
+    const f = document.querySelector<HTMLFormElement>(`form[data-form="${S.form}"]`);
+    if (f && !formIsDirty(f)) { closeForm(); history.back(); render(); }
   }
   else if ((ev.key === 'Enter' || ev.key === ' ') && t.matches('[data-jump]')) { ev.preventDefault(); selectStage(Number(t.dataset.jump)); }
   else if (t.matches('[role="tab"]') && ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(ev.key)) {
@@ -1095,7 +1115,7 @@ if (MODE !== 'demo' && MODE !== 'play' && 'serviceWorker' in navigator && (locat
   try { applyTheme(localStorage.getItem('jobledger.theme') || 'system'); } catch { /* ignore */ }
   const shortcutView = takeTabShortcut();
   if (shortcutView) S.view = shortcutView;
-  if (takeAddShortcut()) S.form = 'add';
+  if (takeAddShortcut()) openForm('add');
   render();
   void checkUpdateAtBoot(); // Issue #26: at most daily, fail-silent; never blocks first paint
   await guard(refresh);
