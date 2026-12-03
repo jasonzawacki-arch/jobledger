@@ -436,6 +436,34 @@ class UI(unittest.TestCase):
         pg.wait_for_selector(".err")
         self.assertEqual(pg.locator("[data-restore-yes]").count(), 0)
 
+    def test_rejected_restore_keeps_confirm_and_resets_input(self):
+        # Issue #110: a restore the server rejects (here: a backup with no events array) used
+        # to disappear the confirm step with only a toast. The confirm must stay up with the
+        # error shown in place. Separately, the file input has to reset after reading so
+        # picking the very same file again fires change and re-opens the confirm.
+        pg = self.page()
+        bad = Path(tempfile.mkdtemp()) / "bad.json"
+        bad.write_text('{"app": "jobledger", "jobs": [{"company": "X", "title": "Y"}]}')
+        pg.click("[data-view=data]")
+        pg.set_input_files("[data-restore-file]", str(bad))
+        pg.wait_for_selector("[data-restore-yes]")
+        # the value is cleared as soon as the file has been read
+        self.assertEqual(pg.evaluate("document.querySelector('[data-restore-file]').value"), "")
+        # re-picking the same file works, not just picking a different one
+        pg.set_input_files("[data-restore-file]", str(bad))
+        pg.wait_for_selector("[data-restore-yes]")
+        self.assertEqual(pg.evaluate("document.querySelector('[data-restore-file]').value"), "")
+        # Replace my data: the server rejects it, but the confirm panel must stay up with the
+        # error shown in place so the user can just try again (or pick a different file)
+        pg.click("[data-restore-yes]")
+        pg.wait_for_selector(".err")
+        self.assertTrue(pg.locator("[data-restore-yes]").is_visible(), "confirm panel must stay on failure")
+        self.assertIn("backup", pg.inner_text(".err"))
+        # cancelling afterwards still clears the panel (regression: the failure does not pin it)
+        pg.click("[data-restore-no]")
+        pg.wait_for_selector("[data-restore-yes]", state="detached")
+        self.assertEqual(self.errors, [])
+
     def test_phone_width_has_no_sideways_page_scroll(self):
         pg = self.page(w=390, h=800)
         self.add(pg, "Phone Co", "Role")

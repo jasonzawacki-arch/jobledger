@@ -668,8 +668,11 @@ document.addEventListener('click', async (ev) => {
   else if (d.restoreNo !== undefined) S.pendingRestore = null;
   else if (d.restoreYes !== undefined && S.pendingRestore) {
     const r = await guard(() => api.restore(S.pendingRestore));
+    // A failed restore keeps the confirm up (guard() re-rendered with S.error inside the panel),
+    // so the user can fix the file without picking it again. Only a real success clears the state.
+    if (!r) return;
     S.pendingRestore = null; S.sel = null; S.detail = null;
-    if (r) toast(`Restored ${plural(r.jobs, 'job')}.`);
+    toast(`Restored ${plural(r.jobs, 'job')}.`);
     await reload(); return;
   } else if (d.signout !== undefined) { setToken(''); S.needToken = true; }
   render();
@@ -760,8 +763,15 @@ document.addEventListener('change', async (ev) => {
     const r = await guard(() => api.importCsv(text));
     if (r) { toast(`Imported ${plural(r.imported, 'job')}.`); await reload(); } else render();
   } else if (t.matches('[data-restore-file]') && t.files?.[0]) {
+    // Issue #110: hold the File before clearing the input. Browsers do not fire change on a file
+    // input whose value has not changed, so re-picking the same backup used to do nothing. Clear
+    // it once the file has been read; the confirm step (pendingRestore) then survives a failed
+    // restore below, so the user can press Replace again with the same file still in hand.
+    const file = t.files[0];
+    const text = await file.text(); // read first, so resetting the input cannot break the read
+    t.value = '';
     try {
-      const data = JSON.parse(await t.files[0].text());
+      const data = JSON.parse(text);
       if (!data || data.app !== 'jobledger' || !Array.isArray(data.jobs)) throw new Error('That file is not a JobLedger backup.');
       S.pendingRestore = data; S.error = '';
     } catch (e) { S.pendingRestore = null; S.error = e instanceof Error && e.message.startsWith('That') ? e.message : 'That file could not be read as a backup.'; }
