@@ -63,6 +63,39 @@ export function stageError(stage: unknown): string | null {
 class Bad extends Error { status = 400; }
 class Missing extends Error { status = 404; constructor(m = 'Not found') { super(m); } }
 
+/** Answers which jobs (open or closed) match every word of the query, in job-id order.
+ *
+ *  The job's notes, contacts and interviews are grouped by job id once per call, so a big history
+ *  costs O(jobs + events + contacts + interviews) per keystroke rather than jobs x events. Each
+ *  haystack is assembled from those groups in the same shape the Python service (Tracker.search)
+ *  concatenates in SQL, right down to the space between a contact's name, role and email and the
+ *  order of the sections inside each job, so the answer is unchanged. */
+export function searchJobs(d: Pick<Data, 'jobs' | 'events' | 'contacts' | 'interviews'>, q: unknown): number[] {
+  if (typeof q !== 'string' || q.length > 200) throw new Bad('Search for up to 200 characters');
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return [];
+  const notes = new Map<number, string[]>(), people = new Map<number, string[]>(), meetings = new Map<number, string[]>();
+  for (const e of d.events) if (e.kind === 'note') {
+    const list = notes.get(e.job_id);
+    if (list) list.push(e.text); else notes.set(e.job_id, [e.text]);
+  }
+  for (const c of d.contacts) {
+    const line = `${c.name} ${c.role} ${c.email}`, list = people.get(c.job_id);
+    if (list) list.push(line); else people.set(c.job_id, [line]);
+  }
+  for (const i of d.interviews) {
+    const line = `${i.label} ${i.place}`, list = meetings.get(i.job_id);
+    if (list) list.push(line); else meetings.set(i.job_id, [line]);
+  }
+  return [...d.jobs].sort((a, b) => a.id - b.id).filter((j) => {
+    const hay = [j.company, j.title, j.location, j.pay, j.description, j.source,
+      ...(notes.get(j.id) ?? []),
+      ...(people.get(j.id) ?? []),
+      ...(meetings.get(j.id) ?? [])].join(' ').toLowerCase();
+    return words.every((w) => hay.includes(w));
+  }).map((j) => j.id);
+}
+
 // ---------- dates (local wall-clock, like the server with its own time zone)
 const pad = (n: number): string => (n < 10 ? '0' : '') + n;
 const isoDate = (d: Date): string => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -405,16 +438,7 @@ export class Engine {
 
   // ---------- search and summaries
   search(q: unknown): number[] {
-    if (typeof q !== 'string' || q.length > 200) throw new Bad('Search for up to 200 characters');
-    const words = q.toLowerCase().split(/\s+/).filter(Boolean);
-    if (!words.length) return [];
-    return [...this.d.jobs].sort((a, b) => a.id - b.id).filter((j) => {
-      const hay = [j.company, j.title, j.location, j.pay, j.description, j.source,
-        ...this.d.events.filter((e) => e.job_id === j.id && e.kind === 'note').map((e) => e.text),
-        ...this.d.contacts.filter((c) => c.job_id === j.id).map((c) => `${c.name} ${c.role} ${c.email}`),
-        ...this.d.interviews.filter((i) => i.job_id === j.id).map((i) => `${i.label} ${i.place}`)].join(' ').toLowerCase();
-      return words.every((w) => hay.includes(w));
-    }).map((j) => j.id);
+    return searchJobs(this.d, q);
   }
   pulse() {
     const jobs = this.listJobs(true), active = jobs.filter((j) => j.closed_reason === null);
