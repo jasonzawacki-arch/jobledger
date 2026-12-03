@@ -50,8 +50,8 @@ class ServiceWorkerSource(unittest.TestCase):
     def test_install_list_is_unchanged(self):
         src = SW.read_text()
         self.assertIn("const FILES = ['./', './index.html', './manifest.webmanifest', './icon-192.png', "
-                      "'./icon-512.png', './icon-maskable-512.png'];",
-                      src)
+                      "'./icon-512.png', './icon-maskable-512.png'];"
+                      , src)
 
 
 INSTALL_CHECK = r"""
@@ -290,6 +290,59 @@ class Phone(unittest.TestCase):
         board = pg.inner_text(".board")
         self.assertIn("Initech", board); self.assertIn("Hooli", board)
         self.assertEqual(pg.locator(".board .card").count(), 3)
+        self.assertEqual((self.errors, self.api_calls), ([], []))
+
+    def test_a_full_phone_says_so_and_offers_a_backup(self):
+        # Issue #237: a full phone aborts the IndexedDB commit with QuotaExceededError and the
+        # localStorage fallback is full too. The only word used to be the generic save-failure
+        # toast, which named no cause and offered no way out. The refusal now says the phone is
+        # out of space and puts the backup in the toast; any other failure keeps its old message;
+        # and a failure never freezes the saves that follow it (Issue #165).
+        msg = ('Your phone is out of space, so this change was not saved. '
+               'Free some space or export a backup.')
+        pg = self.open()
+        self.add(pg, "Initech", "Analyst")
+        pg.wait_for_timeout(300)
+        self.assertEqual([j["company"] for j in self.saved_record(pg)["jobs"]], ["Initech"])
+        # a full phone: the IndexedDB commit aborts on quota and the fallback write is refused too.
+        # The real methods are kept so the stores can be put back as they were (deleting a native
+        # prototype method would remove it for good, and no later save could reach the database).
+        pg.evaluate("""() => {
+            window.__realPut = IDBObjectStore.prototype.put; window.__realSetItem = Storage.prototype.setItem;
+            IDBObjectStore.prototype.put = function () { throw new DOMException('full', 'QuotaExceededError'); };
+            Storage.prototype.setItem = function () { throw new DOMException('full', 'QuotaExceededError'); };
+        }""")
+        self.add(pg, "Hooli", "PM")
+        pg.wait_for_selector(f"#toast >> text={msg}")
+        self.assertEqual(pg.evaluate("document.getElementById('toast').firstChild.textContent"), msg)
+        self.assertEqual(pg.locator("[data-toast-export]").count(), 1)  # the export is one tap away
+        # and it is the same backup the Data tab gives, read from what the app still holds
+        with pg.expect_download() as dl:
+            pg.click("[data-toast-export]")
+        self.assertEqual(dl.value.suggested_filename, "jobledger-backup.json")
+        self.assertEqual({j["company"] for j in json.loads(Path(dl.value.path()).read_text())["jobs"]},
+                         {"Initech", "Hooli"})
+        # Issue #244: an action toast nobody taps fades out after ten seconds, and a faded toast must not take taps
+        pg.evaluate("window.dispatchEvent(new CustomEvent('jobledger:save-failed', { detail: { quota: true } }))")
+        pg.wait_for_selector("#toast.on [data-toast-export]")
+        pg.wait_for_function("!document.getElementById('toast').classList.contains('on')", timeout=15000)
+        self.assertEqual(pg.evaluate("getComputedStyle(document.getElementById('toast')).pointerEvents"), "none")
+        # a failure that is not about space keeps the message it always had, and offers no action
+        pg.evaluate("""() => {
+            IDBObjectStore.prototype.put = function () { throw new DOMException('transient failure', 'UnknownError'); };
+            Storage.prototype.setItem = function () { throw new Error('no storage'); };
+        }""")
+        self.add(pg, "Globex", "QA")
+        pg.wait_for_selector("#toast >> text=This browser would not save your change")
+        self.assertEqual(pg.locator("[data-toast-export]").count(), 0)
+        # the stores recover: the next change saves, and it is there after a reload
+        pg.evaluate("""() => { IDBObjectStore.prototype.put = window.__realPut; Storage.prototype.setItem = window.__realSetItem; }""")
+        self.add(pg, "Umbrella", "Analyst")
+        pg.wait_for_timeout(300)
+        self.assertEqual({j["company"] for j in self.saved_record(pg)["jobs"]},
+                         {"Initech", "Hooli", "Globex", "Umbrella"})
+        pg.reload(); pg.wait_for_selector(".card >> text=Umbrella")
+        self.assertEqual(pg.locator(".board .card").count(), 4)
         self.assertEqual((self.errors, self.api_calls), ([], []))
 
     def test_rejected_patch_changes_nothing_in_the_phone_engine(self):

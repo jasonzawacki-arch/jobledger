@@ -136,8 +136,18 @@ export async function load(): Promise<Data> {
   return emptyData();
 }
 
+/** True for a write the browser refused because the phone's storage is full. IndexedDB and
+ * localStorage both raise the standard name; Firefox and older WebKit use their own name and code. */
+function isFull(e: unknown): boolean {
+  if (!e || typeof e !== 'object') return false;
+  const x = e as { name?: unknown; code?: unknown };
+  const name = typeof x.name === 'string' ? x.name : '';
+  return name === 'QuotaExceededError' || name === 'NS_ERROR_DOM_QUOTA_REACHED' || x.code === 22 || x.code === 1014;
+}
+
 let pending: Promise<void> = Promise.resolve();
-/** Saves in order; a failed save is reported once on the page. A successful IndexedDB save retires the
+/** Saves in order; a save that could not be kept anywhere is reported once on the page, naming a full
+ * phone as the cause when that is why (Issue #237). A successful IndexedDB save retires the
  * localStorage fallback, which is now the older copy. */
 export function save(d: Data): Promise<void> {
   const copy = JSON.parse(JSON.stringify(d)) as Data;
@@ -150,14 +160,23 @@ export function save(d: Data): Promise<void> {
         store.put(copy, KEY);
         store.put(at, AT);
         tx.oncomplete = () => resolve();
+        // A full phone aborts the transaction on quota: onerror carries the request's error and the
+        // abort can follow it. Whichever fires first rejects this save; the other is then a no-op.
         tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error ?? new DOMException('The save was aborted.', 'AbortError'));
       }));
       try { localStorage.removeItem(LS); localStorage.removeItem(LS_AT); } catch { /* nothing to retire */ }
-    } catch {
+    } catch (e) {
+      const full = isFull(e);
       try {
         localStorage.setItem(LS, JSON.stringify(copy));
         localStorage.setItem(LS_AT, String(stamp()));
-      } catch { window.dispatchEvent(new CustomEvent('jobledger:save-failed')); }
+      } catch (ls) {
+        // Nowhere left to keep the change, so tell the page why: a full phone says so and offers the
+        // backup; every other refusal keeps the message it always had. When the fallback did take the
+        // copy nothing is reported, because the change is not lost (load() prefers the newer copy).
+        window.dispatchEvent(new CustomEvent('jobledger:save-failed', { detail: { quota: full || isFull(ls) } }));
+      }
     }
   });
   return pending;

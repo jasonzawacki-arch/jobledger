@@ -69,6 +69,8 @@ const toastEl = document.getElementById('toast') as HTMLElement;
 const stColor = (i: number) => `var(--st${i})`;
 let toastTimer: number | undefined;
 let toastFrame: number | undefined;
+// Issue #244: how many save failures the page has been told about, so a success message is not shown over one.
+let saveFailures = 0;
 /* Issue #112: a role=status live region is announced only when its content changes, so the
    second of two identical messages ('Saved.', 'Saved.') went unspoken, and a message that
    replaced one still on screen could be swallowed with it. Clear the region now and set the
@@ -77,16 +79,29 @@ let toastFrame: number | undefined;
    timer is cleared before the new one is armed, so no earlier call can cut a message short.
    The region is hidden while it is empty and shown in the same frame that sets its text, so
    a box with no words in it is never painted. */
-function toast(msg: string): void {
+function toast(msg: string, action?: { label: string; run: () => void }): void {
   clearTimeout(toastTimer);
   if (toastFrame !== undefined) window.cancelAnimationFrame(toastFrame);
-  toastEl.classList.remove('on');
+  toastEl.classList.remove('on', 'has-act');
   toastEl.textContent = '';
   toastFrame = window.requestAnimationFrame(() => {
     toastFrame = undefined;
     toastEl.textContent = msg;
+    // Issue #237: a message with an action (the out-of-space save failure's export) gets a button in
+    // the toast itself, which then takes the tap the toast normally lets through.
+    if (action) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'toast-act';
+      b.dataset.toastExport = '';
+      b.textContent = action.label;
+      b.addEventListener('click', () => { toastEl.classList.remove('on'); action.run(); });
+      toastEl.appendChild(b);
+    }
+    toastEl.classList.toggle('has-act', !!action);
     toastEl.classList.add('on');
-    toastTimer = window.setTimeout(() => toastEl.classList.remove('on'), Math.max(2200, msg.length * 45));
+    // An action needs a thumb's reach: it stays up ten seconds where a plain message clears in a few.
+    toastTimer = window.setTimeout(() => toastEl.classList.remove('on'), action ? 10000 : Math.max(2200, msg.length * 45));
   });
 }
 const active = () => S.jobs.filter((j) => !j.closed_reason);
@@ -125,6 +140,10 @@ async function refresh(): Promise<void> {
   }
 }
 async function reload(): Promise<void> { await guard(refresh); render(); }
+/** Downloads the whole data set as a backup file: the Data tab's button, and the toast's export action. */
+async function downloadBackup(): Promise<void> {
+  if (await guard(async () => { await api.download('/api/backup', 'jobledger-backup.json'); return true; })) toast('Backup downloaded.');
+}
 function setDetail(j: Job): void { S.detail = j; S.sel = j.id; }
 
 /* ---------- views */
@@ -678,7 +697,7 @@ document.addEventListener('click', async (ev) => {
     if (!S.jobs.some((j) => !j.closed_reason && j.reminder_on)) { toast('No open jobs have a follow-up yet.'); return; }
     if (await guard(async () => { await api.download(`/api/calendar.ics?tz=${encodeURIComponent(userTimeZone())}`, 'jobledger-follow-ups.ics'); return true; })) toast('Calendar file downloaded.'); return;
   }
-  else if (d.backup !== undefined) { if (await guard(async () => { await api.download('/api/backup', 'jobledger-backup.json'); return true; })) toast('Backup downloaded.'); return; }
+  else if (d.backup !== undefined) { await downloadBackup(); return; }
   else if (d.restoreNo !== undefined) S.pendingRestore = null;
   else if (d.restoreYes !== undefined && S.pendingRestore) {
     const r = await guard(() => api.restore(S.pendingRestore));
@@ -750,9 +769,11 @@ document.addEventListener('submit', async (ev) => {
     return;
   }
   if (f.dataset.form === 'add') {
+    const failures = saveFailures;
     const j = await guard(() => api.add(formData(f)));
     // Issue #140: the phone board shows one stage, so it follows the new job into its stage.
-    if (j) { S.form = null; S.boardStage = j.stage; toast('Job added.'); haptic('confirm'); await open(j.id); await guard(refresh); render(); } else render(); // H-2: saving a job
+    // Issue #244: a save that failed while the add was in flight already said so; 'Job added.' must not hide it.
+    if (j) { S.form = null; S.boardStage = j.stage; if (saveFailures === failures) toast('Job added.'); haptic('confirm'); await open(j.id); await guard(refresh); render(); } else render(); // H-2: saving a job
   } else if (f.dataset.form === 'edit' && S.sel !== null) {
     const j = await guard(() => api.update(S.sel!, formData(f)));
     if (j) { setDetail(j); S.form = null; toast('Saved.'); haptic('confirm'); focusSelector('[data-edit]'); await reload(); } else render(); // H-2: saving a job
@@ -891,7 +912,17 @@ document.addEventListener('drop', async (ev) => {
 // Sync: the panel follows its state; data that arrived from another device is shown at once.
 window.addEventListener('jobledger:sync', () => { if (S.view === 'data') render(); });
 window.addEventListener('jobledger:data', () => { void reload(); });
-window.addEventListener('jobledger:save-failed', () => toast('This browser would not save your change. Check that it has storage space, then download a backup.'));
+// Issue #237: a full phone (the save store refused for want of space) says so in plain words and puts
+// the backup one tap away; every other save failure keeps the message it always had.
+window.addEventListener('jobledger:save-failed', (ev) => {
+  saveFailures++;
+  if ((ev as CustomEvent<{ quota?: boolean } | null>).detail?.quota === true) {
+    toast('Your phone is out of space, so this change was not saved. Free some space or export a backup.',
+      { label: 'Export backup', run: () => { void downloadBackup(); } });
+    return;
+  }
+  toast('This browser would not save your change. Check that it has storage space, then download a backup.');
+});
 
 /* ---------- start */
 // The Play build registers no service worker (Req. 1); Capacitor serves the bundle itself.
