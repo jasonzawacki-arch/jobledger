@@ -25,11 +25,14 @@ function load(p) {
 const { Engine, emptyData } = load(path.join(root, 'src/engine/local.ts'));
 const NOW = 1_800_000_000; // the fixed clock tests/test_service.py starts from
 const calls = JSON.parse(fs.readFileSync(0, 'utf8'));
-process.stdout.write(JSON.stringify(calls.map(({ method, data, args = [] }) => {
+// Awaited, so an async method (Engine.handle, the route table) answers with its reply, not an empty promise.
+const out = [];
+for (const { method, data, args = [] } of calls) {
   const engine = new Engine({ ...emptyData(), ...data }, { now: () => NOW });
   try {
-    return { result: engine[method](...args), data: engine.d };
+    out.push({ result: await engine[method](...args), data: engine.d });
   } catch (err) {
-    return { error: err instanceof Error ? err.message : String(err), data: engine.d };
+    out.push({ error: err instanceof Error ? err.message : String(err), data: engine.d });
   }
-})));
+}
+process.stdout.write(JSON.stringify(out));

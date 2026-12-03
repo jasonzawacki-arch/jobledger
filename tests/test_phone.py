@@ -1,6 +1,6 @@
 """Browser tests for the phone app (dist/app, served as plain static files with no JobLedger server) and the
 demo preview. Skipped when Playwright or the built files are missing."""
-import functools, http.server, json, os, sys, tempfile, threading, time, unittest
+import functools, http.server, json, os, shutil, subprocess, sys, tempfile, threading, time, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -626,6 +626,32 @@ class Demo(unittest.TestCase):
             self.assertEqual(pg.evaluate("document.documentElement.scrollWidth"), 390)
             b.close()
         self.assertEqual(errors, [])
+
+
+@unittest.skipUnless(shutil.which("node"), "needs node")
+class DownloadNames(unittest.TestCase):
+    """Issue #185: the phone engine names its exports with the local date from its clock, so two backups
+    are told apart by name. Runs the TypeScript engine in Node with a fixed clock (tools/engine_eval.mjs
+    starts at 2027-01-15 08:00 UTC) and a zone where the local date is still the 14th."""
+
+    def filenames(self, tz):
+        calls = [{"method": "handle", "data": {"app": "jobledger", "version": 1, "jobs": [{"id": 7, "company": "Acme", "title": "Analyst", "location": "", "pay": "", "url": "", "posted_on": "", "description": "", "source": "", "stage": 1, "max_stage": 1, "closed_reason": None, "follow_up_on": "2027-01-20", "stage_changed_at": 1_800_000_000, "created_at": 1_800_000_000, "updated_at": 1_800_000_000}], "events": [], "contacts": [], "prep": [], "interviews": [], "resume": ""},
+                  "args": [m, p, {}, None, {}]}
+                 for m, p in (("GET", "/api/export.csv"), ("GET", "/api/backup"), ("GET", "/api/calendar.ics"), ("GET", "/api/jobs/7/calendar.ics"))]
+        out = subprocess.run(["node", str(ROOT / "tools" / "engine_eval.mjs")], input=json.dumps(calls),
+                             capture_output=True, text=True, timeout=120, cwd=ROOT, env={**os.environ, "TZ": tz})
+        if out.returncode:
+            raise AssertionError(out.stderr)
+        return [r["result"]["filename"] for r in json.loads(out.stdout)]
+
+    def test_exports_carry_the_local_date_of_the_engine_clock(self):
+        # 08:00 UTC is still the 14th in Pago Pago (UTC-11): the local date, not the UTC one, names the file.
+        self.assertEqual(self.filenames("Pacific/Pago_Pago"), [
+            "jobledger-2027-01-14.csv",
+            "jobledger-backup-2027-01-14.json",
+            "jobledger-follow-ups-2027-01-14.ics",
+            "jobledger-follow-up-7.ics",  # one job's calendar keeps its id
+        ])
 
 
 if __name__ == "__main__":
