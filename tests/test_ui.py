@@ -16,6 +16,28 @@ except ImportError:  # pragma: no cover
 from tests.test_api import Server
 
 
+# Issue #75: the controls the shared :focus-visible rule must cover, as the selectors the
+# stylesheet declares them with, so the assertion can name the element it landed on.
+FOCUS_SELECTORS = [".cardbody", ".card", ".step", ".menui", ".movebtn", ".tab", ".strip div", ".linkbtn", ".update-dismiss"]
+FOCUS_RING = """(sels) => {
+  const el = document.activeElement;
+  if (!el || el === document.body) return null;
+  const cs = getComputedStyle(el);
+  return {
+    matches: sels.filter((s) => el.matches(s)),
+    width: parseFloat(cs.outlineWidth) || 0,
+    style: cs.outlineStyle,
+    offset: parseFloat(cs.outlineOffset) || 0,
+  };
+}"""
+BORDER = """(sel) => {
+  const el = document.querySelector(sel);
+  if (!el) return null;
+  const cs = getComputedStyle(el);
+  return [cs.borderTopStyle, parseFloat(cs.borderTopWidth) || 0];
+}"""
+
+
 def utc_stamp(pg, y, mo, d, h, mi):
     """What wall-clock time y-mo-d h:mi in the browser's zone is in UTC, as Google Calendar link dates."""
     import datetime as dt, zoneinfo
@@ -41,8 +63,8 @@ class UI(unittest.TestCase):
     def tearDown(self):
         self.s.stop()
 
-    def page(self, w=1280, h=900, scheme="light"):
-        ctx = self.browser.new_context(viewport={"width": w, "height": h}, color_scheme=scheme, accept_downloads=True)
+    def page(self, w=1280, h=900, scheme="light", **media):
+        ctx = self.browser.new_context(viewport={"width": w, "height": h}, color_scheme=scheme, accept_downloads=True, **media)
         pg = ctx.new_page()
         pg.on("pageerror", lambda e: self.errors.append(str(e)))
         pg.goto(self.s.base + "/")
@@ -61,6 +83,25 @@ class UI(unittest.TestCase):
         pg.click("form[data-form=add] button[type=submit]")
         pg.wait_for_selector(".hero h2")
         pg.click("[data-go=board]")
+
+    def ring(self, pg):
+        """The focus ring the focused element actually paints, or None if nothing is focused."""
+        return pg.evaluate(FOCUS_RING, FOCUS_SELECTORS)
+
+    def assert_ring(self, ring, selector):
+        self.assertIsNotNone(ring, selector)
+        self.assertIn(selector, ring["matches"])
+        self.assertEqual(ring["style"], "solid", selector)
+        self.assertGreaterEqual(ring["width"], 2, selector)
+        self.assertGreaterEqual(ring["offset"], 2, selector)
+
+    def assert_border(self, pg, floors, media):
+        for sel, floor in floors.items():
+            got = pg.evaluate(BORDER, sel)
+            self.assertIsNotNone(got, sel)
+            style, width = got
+            self.assertEqual(style, "solid", "%s under %s" % (sel, media))
+            self.assertGreaterEqual(width, floor, "%s under %s" % (sel, media))
 
     def test_add_move_note_close_delete(self):
         pg = self.page()
@@ -459,6 +500,53 @@ class UI(unittest.TestCase):
         self.assertEqual(pg.evaluate("document.activeElement.getAttribute('data-move')"), move_id)
         self.assertEqual(self.errors, [])
 
+    def test_view_focus_and_tablist_keys(self):
+        # Focus follows view changes into #view (once per change), the tablist works from the keyboard,
+        # and closing the add/edit form returns focus to the control that opened it.
+        pg = self.page()
+        self.add(pg, "Acme Corp", "Data Analyst")
+        pg.focus("[data-col='1'] .cardbody")
+        pg.keyboard.press("Enter")  # open the job with the keyboard
+        pg.wait_for_selector(".hero h2")
+        self.assertTrue(pg.evaluate("document.getElementById('view').contains(document.activeElement)"))
+        self.assertEqual(pg.get_attribute("#view", "role"), "tabpanel")
+        self.assertEqual(pg.get_attribute("#view", "aria-labelledby"), "tab-job")
+        self.assertEqual(pg.get_attribute("#tab-board", "aria-controls"), "view")
+        self.assertEqual(pg.get_attribute("[data-view=job]", "tabindex"), "0")
+        self.assertEqual(pg.get_attribute("[data-view=board]", "tabindex"), "-1")
+        # Edit form: cancelling returns focus to Edit details.
+        pg.focus("[data-edit]")
+        pg.keyboard.press("Enter")
+        pg.wait_for_selector("form[data-form=edit]")
+        pg.focus("form[data-form=edit] [data-cancel-form]")
+        pg.keyboard.press("Enter")
+        pg.wait_for_selector("form[data-form=edit]", state="detached")
+        self.assertTrue(pg.evaluate("document.activeElement.matches('[data-edit]')"))
+        # Arrow keys, Home and End move focus between tabs; they wrap at both ends.
+        pg.focus("[data-view=job]")
+        pg.keyboard.press("ArrowRight")
+        self.assertEqual(pg.evaluate("document.activeElement.dataset.view"), "pulse")
+        pg.keyboard.press("End")
+        self.assertEqual(pg.evaluate("document.activeElement.dataset.view"), "data")
+        pg.keyboard.press("ArrowRight")
+        self.assertEqual(pg.evaluate("document.activeElement.dataset.view"), "board")
+        pg.keyboard.press("ArrowLeft")
+        self.assertEqual(pg.evaluate("document.activeElement.dataset.view"), "data")
+        pg.keyboard.press("Home")
+        self.assertEqual(pg.evaluate("document.activeElement.dataset.view"), "board")
+        # Activating a tab switches the view and moves focus into #view.
+        pg.keyboard.press("Enter")
+        pg.wait_for_selector(".board")
+        self.assertTrue(pg.evaluate("document.getElementById('view').contains(document.activeElement)"))
+        # Cancelling the add form returns focus to Add job.
+        pg.click("[data-add]")
+        pg.wait_for_selector("form[data-form=add]")
+        pg.focus("form[data-form=add] [data-cancel-form]")
+        pg.keyboard.press("Enter")
+        pg.wait_for_selector("form[data-form=add]", state="detached")
+        self.assertTrue(pg.evaluate("document.activeElement.matches('[data-add]')"))
+        self.assertEqual(self.errors, [])
+
     def test_touch_board_hint(self):
         # Req. 9: on touch devices the board hint must not describe drag-and-drop
         ctx = self.browser.new_context(viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
@@ -513,6 +601,79 @@ class UI(unittest.TestCase):
         self.assertEqual(snap2, "none")
         self.assertEqual(self.errors, [])
 
+    def test_tab_through_board_shows_focus_ring(self):
+        # Issue #75: tabbing through the board must paint a real ring on every listed control
+        # it lands on — card body and Move button included, not just bare <button>/<a> — and
+        # the ring has to be the 2px accent ring at a 2px offset, not the UA default.
+        pg = self.page()
+        self.add(pg, "Acme Corp", "Data Analyst")
+        pg.evaluate("document.activeElement.blur()")
+        seen = {}
+        for _ in range(30):
+            pg.keyboard.press("Tab")
+            ring = self.ring(pg)
+            if not ring:
+                continue
+            self.assertGreater(ring["width"], 0, "focused element paints no ring")
+            for sel in ring["matches"]:
+                seen[sel] = ring
+        for sel in (".tab", ".cardbody", ".movebtn"):
+            self.assertIn(sel, seen, "tabbing never reached " + sel)
+            self.assert_ring(seen[sel], sel)
+        # the Move menu opened from the keyboard rings its items too
+        pg.focus("[data-move]")
+        pg.keyboard.press("Enter")
+        pg.wait_for_selector(".movemenu")
+        pg.keyboard.press("Tab")
+        self.assert_ring(self.ring(pg), ".menui")
+        pg.keyboard.press("Escape")
+        pg.wait_for_selector(".movemenu", state="detached")
+        # job view: the stage track's steps. A programmatic focus() after a mouse click keeps
+        # Chromium in pointer modality, so :focus-visible never matches there — Tab is the
+        # only honest way to land on the step with the keyboard ring the stylesheet promises.
+        pg.click(".cardbody")
+        pg.wait_for_selector(".hero")
+        step_ring = None
+        for _ in range(40):
+            pg.keyboard.press("Tab")
+            ring = self.ring(pg)
+            if ring and ".step" in ring["matches"]:
+                step_ring = ring
+                break
+        self.assertIsNotNone(step_ring, "tabbing never reached .step")
+        self.assert_ring(step_ring, ".step")
+        self.assertEqual(self.errors, [])
+
+    def test_forced_colors_and_prefers_contrast_borders(self):
+        # Issue #75: the glass edges are translucent and vanish when the OS forces colors or
+        # the user asks for more contrast, so every surface needs a solid, measurable border.
+        cases = (
+            ({"forced_colors": "active"}, {".card": 1, ".col": 1, ".btn": 1, "input": 1, ".panel": 1, ".step": 1, ".pill": 1}),
+            ({"contrast": "more"}, {".card": 2, ".col": 2, ".btn": 2, "input": 2, ".panel": 2, ".step": 1, ".pill": 1}),
+        )
+        for media, floors in cases:
+            try:
+                pg = self.page(**media)
+            except TypeError:  # this Playwright predates emulation for this media feature
+                self.skipTest("playwright cannot emulate %s" % ", ".join(media))
+            pg.click("[data-add]")
+            pg.fill("input[name=company]", "Contrast Co"); pg.fill("input[name=title]", "Analyst")
+            pg.fill("textarea[name=description]", "- Experience with SQL")
+            pg.click("form[data-form=add] button[type=submit]")
+            pg.wait_for_selector(".hero h2")
+            # a resume match gives the job view real .pill elements to measure
+            pg.click("[data-view=data]")
+            pg.fill("[data-resume-form] textarea", "- Built SQL reports")
+            pg.click("[data-resume-form] button")
+            pg.wait_for_selector(".toast.on")
+            pg.click("[data-view=board]")
+            self.assert_border(pg, {s: f for s, f in floors.items() if s in (".card", ".col", ".btn", "input")}, media)
+            pg.click(".cardbody")
+            pg.wait_for_selector(".req")
+            self.assert_border(pg, {s: f for s, f in floors.items() if s in (".panel", ".step", ".pill")}, media)
+            pg.context.close()
+        self.assertEqual(self.errors, [])
+
     def test_phone_toolbar_at_360px(self):
         # Issue #76: at 360px the search takes its own row, Add job is full-width with a
         # 48px target, and a Play-build-style Free tier counter sits on its own line.
@@ -529,7 +690,8 @@ class UI(unittest.TestCase):
             "document.querySelector('.toolbar').scrollWidth - document.querySelector('.toolbar').clientWidth"
         )
         self.assertLessEqual(toolbar_overflow, 0, "toolbar has no horizontal overflow at 360px")
-        for sel in ("[data-search]", "[data-add]", ".pro-hint"):
+        # scoped to the toolbar: an empty Saved column renders a second data-add button (Issue #73)
+        for sel in ("[data-search]", ".toolbar [data-add]", ".pro-hint"):
             self.assertTrue(pg.locator(sel).is_visible(), sel)
         # search on its own row: its bottom is at or above the Add button's top
         search_rect = pg.evaluate("JSON.parse(JSON.stringify(document.querySelector('.search').getBoundingClientRect()))")
@@ -554,7 +716,7 @@ class UI(unittest.TestCase):
         )
         self.assertLessEqual(toolbar_overflow, 0, "toolbar has no horizontal overflow at 390px")
         self.assertTrue(pg.locator("[data-search]").is_visible())
-        self.assertTrue(pg.locator("[data-add]").is_visible())
+        self.assertTrue(pg.locator(".toolbar [data-add]").is_visible())
         search_rect = pg.evaluate("JSON.parse(JSON.stringify(document.querySelector('.search').getBoundingClientRect()))")
         add_rect = pg.evaluate("JSON.parse(JSON.stringify(document.querySelector('[data-add]').getBoundingClientRect()))")
         self.assertGreaterEqual(add_rect["top"], search_rect["bottom"] - 0.5, "Add button wraps below search")

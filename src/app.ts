@@ -115,7 +115,9 @@ function setDetail(j: Job): void { S.detail = j; S.sel = j.id; }
 /* ---------- views */
 function renderTabs(): void {
   const t: [View, string][] = [['board', 'Board'], ['job', 'Job'], ['pulse', 'Pulse'], ['data', 'Data']];
-  tabsEl.innerHTML = t.map(([v, n]) => `<button class="tab" role="tab" data-view="${v}" aria-selected="${S.view === v}">${n}</button>`).join('');
+  // Roving tabindex: only the active tab is in the Tab order; Left/Right/Home/End move between the others.
+  tabsEl.innerHTML = t.map(([v, n]) => `<button class="tab" id="tab-${v}" role="tab" aria-controls="view" data-view="${v}" aria-selected="${S.view === v}" tabindex="${S.view === v ? 0 : -1}">${n}</button>`).join('');
+  viewEl.setAttribute('aria-labelledby', `tab-${S.view}`);
 }
 function renderStrip(): void {
   // Req. 12 (U-2): at phone widths the strip doubles as the board's column jumper
@@ -451,11 +453,22 @@ function gate(): string {
     ${getToken() ? '<p class="err" role="alert">That token was not accepted.</p>' : ''}
     <div class="btns"><button class="btn pri" type="submit">Continue</button></div></form>`;
 }
+/* render() replaces #view, which drops keyboard and TalkBack focus to <body>. An action that changes
+   the view or closes a form sets focusNext; the next render() runs it once and then clears it, so
+   later re-renders (saves, refreshes, search) never pull focus back. */
+let focusNext: (() => void) | null = null;
+const focusView = (): void => { focusNext = () => viewEl.focus(); };
+const focusSelector = (sel: string): void => { focusNext = () => document.querySelector<HTMLElement>(sel)?.focus(); };
 function render(): void {
   renderTabs();
-  if (S.needToken) { stripEl.innerHTML = ''; viewEl.innerHTML = gate(); return; }
-  renderStrip();
-  viewEl.innerHTML = S.view === 'board' ? board() : S.view === 'job' ? jobView() : S.view === 'pulse' ? pulseView() : dataView();
+  const refocus = focusNext;
+  focusNext = null;
+  if (S.needToken) { stripEl.innerHTML = ''; viewEl.innerHTML = gate(); }
+  else {
+    renderStrip();
+    viewEl.innerHTML = S.view === 'board' ? board() : S.view === 'job' ? jobView() : S.view === 'pulse' ? pulseView() : dataView();
+  }
+  refocus?.();
 }
 
 /* ---------- actions */
@@ -464,6 +477,7 @@ function applyTheme(t: string): void {
   else document.documentElement.removeAttribute('data-theme');
 }
 async function open(id: number): Promise<void> {
+  focusView();
   S.sel = id; S.confirmDelete = false; S.form = null; S.view = 'job'; S.rewrites = {}; S.draft = false; S.moveMenu = null;
   const j = await guard(() => api.job(id));
   if (j) { setDetail(j); S.match = (await guard(() => api.match(id))) ?? null; }
@@ -538,13 +552,14 @@ document.addEventListener('click', async (ev) => {
   if (d.gsOff !== undefined) { gsync()?.off(); return; }
   if (d.gsCh) { void gsync()?.choose(d.gsCh); return; }
   if (d.view) {
+    focusView();
     S.view = d.view as View; S.form = null; S.error = ''; S.whereError = false;
     if (S.view === 'job' && !S.detail && S.jobs.length) { await open((active()[0] ?? S.jobs[0]).id); return; }
     if (S.view === 'pulse') await guard(refresh);
   } else if (d.open) { markHintSeen(); await open(Number(d.open)); return; }
-  else if (d.go) { S.view = d.go as View; S.form = null; }
-  else if (d.add !== undefined) { S.form = S.form === 'add' ? null : 'add'; S.error = ''; }
-  else if (d.cancelForm !== undefined) { S.form = null; S.error = ''; }
+  else if (d.go) { focusView(); S.view = d.go as View; S.form = null; }
+  else if (d.add !== undefined) { if (S.form === 'add') focusSelector('[data-add]'); S.form = S.form === 'add' ? null : 'add'; S.error = ''; }
+  else if (d.cancelForm !== undefined) { focusSelector(S.form === 'edit' ? '[data-edit]' : '[data-add]'); S.form = null; S.error = ''; }
   else if (d.toggleClosed !== undefined) S.showClosed = !S.showClosed;
   else if (d.searchClear !== undefined) { S.query = ''; S.hits = null; render(); document.querySelector<HTMLInputElement>('[data-search]')?.focus(); return; }
   else if (d.stage !== undefined && S.sel !== null) { await moveTo(S.sel, Number(d.stage)); return; }
@@ -674,7 +689,7 @@ document.addEventListener('submit', async (ev) => {
     if (j) { S.form = null; toast('Job added.'); await open(j.id); await guard(refresh); render(); } else render();
   } else if (f.dataset.form === 'edit' && S.sel !== null) {
     const j = await guard(() => api.update(S.sel!, formData(f)));
-    if (j) { setDetail(j); S.form = null; toast('Saved.'); await reload(); } else render();
+    if (j) { setDetail(j); S.form = null; toast('Saved.'); focusSelector('[data-edit]'); await reload(); } else render();
   }
 });
 
@@ -758,6 +773,14 @@ document.addEventListener('keydown', (ev) => {
   if (ev.key === 'Escape' && t.matches('[data-search]') && t.value) { t.value = ''; S.query = ''; clearTimeout(searchTimer); void runSearch(); }
   else if (ev.key === 'Escape' && S.moveMenu !== null) { const id = S.moveMenu; S.moveMenu = null; render(); focusMoveButton(id); }
   else if ((ev.key === 'Enter' || ev.key === ' ') && t.matches('[data-jump]')) { ev.preventDefault(); jumpToColumn(Number(t.dataset.jump)); }
+  else if (t.matches('[role="tab"]') && ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(ev.key)) {
+    // ARIA tabs with manual activation: arrows move focus, Enter or Space (the button's click) switches the view.
+    ev.preventDefault();
+    const tabs = [...tabsEl.querySelectorAll<HTMLElement>('[role="tab"]')];
+    const i = tabs.indexOf(t);
+    const n = ev.key === 'Home' ? 0 : ev.key === 'End' ? tabs.length - 1 : (i + (ev.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length;
+    tabs[n].focus();
+  }
 });
 
 /* drag and drop between columns */
