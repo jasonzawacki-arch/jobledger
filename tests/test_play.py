@@ -44,16 +44,40 @@ def job_count(pg):
 
 def wait_saved(pg, n):
     """Wait until the Play build's IndexedDB record holds n jobs. The engine answers /api writes
-    before its IndexedDB save commits, so a reload right after the adds can race that save."""
+    before its IndexedDB save commits, so a reload right after the adds can race that save.
+
+    The probe opens the database it means to read. If the app has not created its store yet, the
+    transaction below would throw inside the success handler and the wait would never settle, so
+    the probe reads that as 'not saved yet' — and deletes the storeless database it just made,
+    because an empty version-1 database would stop the app's own open() from running its upgrade
+    and leave it unable to save at all."""
     pg.wait_for_function("""n => new Promise(res => {
       const r = indexedDB.open('jobledger');
       r.onerror = () => res(false);
       r.onsuccess = () => {
-        const q = r.result.transaction('state').objectStore('state').get('data');
-        q.onerror = () => res(false);
-        q.onsuccess = () => res(((q.result || {}).jobs || []).length === n);
+        const db = r.result;
+        if (!db.objectStoreNames.contains('state')) {
+          db.close(); indexedDB.deleteDatabase('jobledger'); res(false); return;
+        }
+        const q = db.transaction('state').objectStore('state').get('data');
+        q.onerror = () => { db.close(); res(false); };
+        q.onsuccess = () => {
+          const jobs = ((q.result || {}).jobs || []).length;
+          db.close(); res(jobs === n);
+        };
       };
     })""", arg=n, polling=100, timeout=10000)
+
+
+def wait_loaded(pg, n):
+    """Wait until the page is showing the n jobs it holds on the device. The board paints before
+    the engine's IndexedDB load lands, and switching to the Data tab renders from that same
+    in-memory list without refetching, so a click straight after a reload can open the Data tab
+    on zero jobs. The Play build's toolbar carries 'Free tier: <tracked>/20 applications', the
+    one place that names the count the app is actually holding, so it is the settle signal."""
+    pg.wait_for_function(
+        "n => document.querySelector('.toolbar').innerText.toLowerCase().includes('free tier: ' + n + '/')",
+        arg=n, timeout=10000)
 
 
 def import_csv(pg, csv_text):
@@ -126,6 +150,7 @@ class Play(unittest.TestCase):
             self.assertTrue(all(r["status"] == 201 for r in res), res)
             wait_saved(pg, n)
             pg.reload(); pg.wait_for_selector(".board")
+            wait_loaded(pg, n)
         pg.click("[data-view=data]")
         pg.wait_for_selector("text=Your data")
         return pg
@@ -183,6 +208,7 @@ class Play(unittest.TestCase):
         pg = self.open()
         add_jobs(pg, 3)
         pg.reload(); pg.wait_for_selector(".board")
+        wait_loaded(pg, 3)
         self.assertIn("free tier: 3/20", pg.evaluate("document.querySelector('.toolbar').innerText").lower())
 
     def test_data_tab_count_line_at_0(self):
