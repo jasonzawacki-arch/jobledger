@@ -260,8 +260,8 @@ class UI(unittest.TestCase):
         pg.click("[data-go=board]")
         box = pg.locator("[data-search]")
         box.click(); box.type("pri", delay=30)
-        pg.wait_for_selector("#search-status >> text=1 job match")
-        self.assertEqual(pg.locator("#search-status").inner_text(), '1 job match “pri”.')
+        pg.wait_for_function("document.querySelector('#search-status').textContent === '1 job match “pri”.'")
+        self.assertEqual(pg.locator("#search-status").text_content(), '1 job match “pri”.')
         self.assertEqual(pg.locator(".board .card").count(), 1)
         self.assertIn("Globex", pg.inner_text(".board"))
         self.assertTrue(pg.evaluate("document.activeElement.matches('[data-search]')"))  # still typing
@@ -270,7 +270,7 @@ class UI(unittest.TestCase):
         self.assertEqual(pg.locator(".board .card").count(), 0)
         pg.keyboard.press("Escape")
         pg.wait_for_function("document.querySelectorAll('.board .card').length === 2")
-        self.assertEqual(pg.locator("#search-status").inner_text(), "")
+        self.assertEqual(pg.locator("#search-status").text_content(), "")
         # closed jobs that match are shown
         pg.click(".card >> text=Acme Corp"); pg.click("[data-close=rejected]"); pg.click("[data-go=board]")
         pg.fill("[data-search]", "acme")
@@ -294,12 +294,13 @@ class UI(unittest.TestCase):
         pg.wait_for_function("document.querySelector('#search-status').textContent === '1 job match “specialist”.'")
         pg.fill("[data-search]", "acme")
         pg.wait_for_function("document.querySelector('#search-status').textContent === '3 jobs match “acme”.'")
-        before = pg.locator("#search-status").inner_text()
+        before = pg.locator("#search-status").text_content()
         pg.fill("[data-search]", "acme ")
         pg.wait_for_timeout(250)
-        self.assertEqual(pg.locator("#search-status").inner_text(), before)
+        self.assertEqual(pg.locator("#search-status").text_content(), before)
         pg.click("[data-search-clear]")
         pg.wait_for_function("document.querySelector('#search-status').textContent === ''")
+        self.assertTrue(pg.evaluate("document.activeElement.matches('[data-search]')"))
 
     def test_reminder_links_and_calendar_download(self):
         pg = self.page()
