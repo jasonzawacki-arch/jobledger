@@ -58,13 +58,18 @@ class Phone(unittest.TestCase):
         pg.wait_for_selector(".board")
         return pg
 
+    def more(self, pg):
+        """Open the add form's More details disclosure (Issue #68: it starts collapsed on add)."""
+        pg.evaluate("document.querySelectorAll('form[data-form] details.more').forEach((d) => { d.open = true; })")
+
     def add(self, pg, company, title, stage="Applied"):
         pg.click("[data-add]")
+        self.more(pg)
         pg.fill("input[name=company]", company); pg.fill("input[name=title]", title)
         pg.select_option("select[name=stage]", label=stage)
         pg.click("form[data-form=add] button[type=submit]")
-        pg.wait_for_selector(".hero h2")
-        pg.click("[data-go=board]")
+        # Issue #68: a quick add returns to the board, so the form closing means the job is listed
+        pg.wait_for_selector("form[data-form=add]", state="detached")
 
     def test_data_is_saved_on_the_phone(self):
         pg = self.open()
@@ -295,7 +300,7 @@ class Phone(unittest.TestCase):
         pg.wait_for_selector("#toast >> text=Resume saved")
         pg.click("[data-view=board]")
         pg.evaluate("navigator.clipboard.writeText('Requirements:\\n- Strong SQL skills')")
-        pg.click("[data-add]"); pg.wait_for_selector("[data-paste-posting]")
+        pg.click("[data-add]"); self.more(pg); pg.wait_for_selector("[data-paste-posting]")
         self.assertIn("matching runs on it", pg.inner_text("form[data-form=add]"))
         pg.click("[data-paste-posting]")
         pg.wait_for_selector("#toast >> text=Pasted")
@@ -303,7 +308,10 @@ class Phone(unittest.TestCase):
                          "Requirements:\n- Strong SQL skills")
         # pasting is not a no-op: the matcher runs on the pasted text after save
         pg.fill("input[name=company]", "Initech"); pg.fill("input[name=title]", "Analyst")
-        pg.click("form[data-form=add] button[type=submit]"); pg.wait_for_selector(".req")
+        pg.click("form[data-form=add] button[type=submit]")
+        pg.wait_for_selector("form[data-form=add]", state="detached")
+        pg.click(".card >> text=Initech")
+        pg.wait_for_selector(".req")
         self.assertIn("Strong SQL skills", pg.inner_text(".panel:has(h3:text('How the posting matches'))"))
         ctx.close()
         self.assertEqual((self.errors, self.api_calls), ([], []))

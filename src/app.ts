@@ -196,21 +196,28 @@ function board(): string {
     ${S.jobs.length === 0 && S.loaded ? firstRun() : ''}
     <div data-results>${boardResults()}</div>`;
 }
+/* Issue #68 (W1, <15s): a two-field quick add. Company, Title, Posting link and the submit stay
+   on screen; the rest of the fields live under a native More details disclosure — collapsed on
+   add so the keyboard lands on Company, expanded on edit, where the extra fields are the point. */
 function jobForm(j: Job | null): string {
   const v = (k: keyof Job) => esc(j ? (j[k] as string) ?? '' : '');
-  return `<form class="panel" data-form="${j ? 'edit' : 'add'}" style="margin-bottom:14px"><h3>${j ? 'Edit job' : 'Add a job'}</h3>
+  return `<form class="panel" data-form="${j ? 'edit' : 'add'}" style="margin-bottom:14px" autocomplete="off"><h3>${j ? 'Edit job' : 'Add a job'}</h3>
     <div class="grid2">
-      <label class="f">Company<input name="company" required maxlength="120" value="${v('company')}"></label>
-      <label class="f">Title<input name="title" required maxlength="160" value="${v('title')}"></label>
-      <label class="f">Location<input name="location" maxlength="120" value="${v('location')}"></label>
-      <label class="f">Pay<input name="pay" maxlength="80" value="${v('pay')}"></label>
-      <label class="f">Posting link<span class="inline"><input name="url" type="url" maxlength="500" placeholder="https://" value="${v('url')}">${MODE === 'server' ? '<button class="btn" type="button" data-fill-link>Fill from link</button>' : ''}</span></label>
-      <label class="f">Posted on<input name="posted_on" type="date" value="${v('posted_on')}"></label>
-      <label class="f">Where you found it<input name="source" maxlength="80" list="sources" placeholder="LinkedIn, referral…" value="${v('source')}"><datalist id="sources">${SOURCES.map((x) => `<option value="${esc(x)}">`).join('')}</datalist></label>
-      ${j ? '' : `<label class="f">Starting stage<select name="stage">${STAGES.slice(0, 2).map((n, i) => `<option value="${i}">${n}</option>`).join('')}</select></label>`}
+      <label class="f">Company<input name="company" required maxlength="120" value="${v('company')}" autocomplete="off" enterkeyhint="next"></label>
+      <label class="f">Title<input name="title" required maxlength="160" value="${v('title')}" autocomplete="off" enterkeyhint="done"></label>
+      <label class="f">Posting link<span class="inline"><input name="url" type="url" maxlength="500" placeholder="https://" value="${v('url')}" autocomplete="off" enterkeyhint="next">${MODE === 'server' ? '<button class="btn" type="button" data-fill-link>Fill from link</button>' : ''}</span></label>
     </div>
-    <label class="f">Posting text or notes about the role<textarea name="description" maxlength="60000">${v('description')}</textarea></label>
-    ${MODE === 'server' ? '' : `<div class="btns" style="margin-top:-6px"><button class="btn" type="button" data-paste-posting>Paste from clipboard</button></div><p class="hint" style="margin:0 0 10px">On the phone app, paste the posting text — matching runs on it.</p>`}
+    <details class="more"${j ? ' open' : ''}><summary>More details</summary>
+      <div class="grid2">
+        <label class="f">Location<input name="location" maxlength="120" value="${v('location')}" autocomplete="off" enterkeyhint="next"></label>
+        <label class="f">Pay<input name="pay" maxlength="80" value="${v('pay')}" autocomplete="off" enterkeyhint="next"></label>
+        <label class="f">Posted on<input name="posted_on" type="date" value="${v('posted_on')}" autocomplete="off"></label>
+        <label class="f">Where you found it<input name="source" maxlength="80" list="sources" placeholder="LinkedIn, referral…" value="${v('source')}" autocomplete="off" enterkeyhint="next"><datalist id="sources">${SOURCES.map((x) => `<option value="${esc(x)}">`).join('')}</datalist></label>
+        ${j ? '' : `<label class="f">Starting stage<select name="stage">${STAGES.slice(0, 2).map((n, i) => `<option value="${i}">${n}</option>`).join('')}</select></label>`}
+      </div>
+      <label class="f">Posting text or notes about the role<textarea name="description" maxlength="60000" autocomplete="off">${v('description')}</textarea></label>
+      ${MODE === 'server' ? '' : `<div class="btns"><button class="btn" type="button" data-paste-posting>Paste from clipboard</button></div><p class="hint" style="margin:0">On the phone app, paste the posting text — matching runs on it.</p>`}
+    </details>
     ${S.error ? `<p class="err" role="alert">${esc(S.error)}</p>` : ''}
     <div class="btns"><button class="btn pri" type="submit">${j ? 'Save changes' : 'Add job'}</button><button class="btn" type="button" data-cancel-form>Cancel</button></div></form>`;
 }
@@ -459,6 +466,19 @@ function gate(): string {
 let focusNext: (() => void) | null = null;
 const focusView = (): void => { focusNext = () => viewEl.focus(); };
 const focusSelector = (sel: string): void => { focusNext = () => document.querySelector<HTMLElement>(sel)?.focus(); };
+/* Issue #68: a refused submit focuses the field the error names — opening More details when the
+   field lives there — so a quick add never leaves the user hunting for what went wrong. */
+function focusFirstInvalidField(): void {
+  const form = document.querySelector<HTMLFormElement>('form[data-form]');
+  if (!form) return;
+  const named = /\b(company|title|location|pay|url|posted_on|source|stage|description|follow_up_on)\b/.exec(S.error);
+  const byName = named ? (form.elements.namedItem(named[1]) as HTMLElement | null) : null;
+  const target = byName ?? form.querySelector<HTMLElement>(':invalid') ?? (form.elements.namedItem('company') as HTMLElement | null);
+  if (!target) return;
+  const more = target.closest<HTMLDetailsElement>('details');
+  if (more) more.open = true;
+  target.focus();
+}
 function render(): void {
   renderTabs();
   const refocus = focusNext;
@@ -558,14 +578,19 @@ document.addEventListener('click', async (ev) => {
     if (S.view === 'pulse') await guard(refresh);
   } else if (d.open) { markHintSeen(); await open(Number(d.open)); return; }
   else if (d.go) { focusView(); S.view = d.go as View; S.form = null; }
-  else if (d.add !== undefined) { if (S.form === 'add') focusSelector('[data-add]'); S.form = S.form === 'add' ? null : 'add'; S.error = ''; }
+  else if (d.add !== undefined) {
+    // Issue #68: opening the quick add focuses Company, so the phone keyboard opens on the first field.
+    if (S.form === 'add') { S.form = null; focusSelector('[data-add]'); }
+    else { S.form = 'add'; focusSelector('form[data-form=add] input[name=company]'); }
+    S.error = '';
+  }
   else if (d.cancelForm !== undefined) { focusSelector(S.form === 'edit' ? '[data-edit]' : '[data-add]'); S.form = null; S.error = ''; }
   else if (d.toggleClosed !== undefined) S.showClosed = !S.showClosed;
   else if (d.searchClear !== undefined) { S.query = ''; S.hits = null; render(); document.querySelector<HTMLInputElement>('[data-search]')?.focus(); return; }
   else if (d.stage !== undefined && S.sel !== null) { await moveTo(S.sel, Number(d.stage)); return; }
   else if (d.close && S.sel !== null) { const j = await guard(() => api.close(S.sel!, d.close!)); if (j) { setDetail(j); toast('Moved off your board.'); } await reload(); return; }
   else if (d.reopen !== undefined && S.sel !== null) { const j = await guard(() => api.reopen(S.sel!)); if (j) { setDetail(j); toast('Back on your board.'); } await reload(); return; }
-  else if (d.edit !== undefined) { S.form = 'edit'; S.error = ''; }
+  else if (d.edit !== undefined) { S.form = 'edit'; S.error = ''; focusSelector('form[data-form=edit] input[name=company]'); }
   else if (d.delete !== undefined) S.confirmDelete = true;
   else if (d.deleteNo !== undefined) S.confirmDelete = false;
   else if (d.deleteYes !== undefined && S.sel !== null) {
@@ -686,10 +711,14 @@ document.addEventListener('submit', async (ev) => {
   }
   if (f.dataset.form === 'add') {
     const j = await guard(() => api.add(formData(f)));
-    if (j) { S.form = null; toast('Job added.'); await open(j.id); await guard(refresh); render(); } else render();
+    // Issue #68: a quick add returns to the board with the new card in place, so the whole add is
+    // open, type two fields, submit — the job is already there, one tap from anything else.
+    if (j) { S.form = null; toast('Job added.'); focusView(); await reload(); }
+    else focusFirstInvalidField();
   } else if (f.dataset.form === 'edit' && S.sel !== null) {
     const j = await guard(() => api.update(S.sel!, formData(f)));
-    if (j) { setDetail(j); S.form = null; toast('Saved.'); focusSelector('[data-edit]'); await reload(); } else render();
+    if (j) { setDetail(j); S.form = null; toast('Saved.'); focusSelector('[data-edit]'); await reload(); }
+    else focusFirstInvalidField();
   }
 });
 

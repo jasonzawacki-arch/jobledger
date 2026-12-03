@@ -76,13 +76,18 @@ class UI(unittest.TestCase):
         _, raw = self.s.call("GET", "/api/jobs")
         return next(x for x in json.loads(raw) if x["company"] == company)
 
+    def more(self, pg):
+        """Open the add form's More details disclosure (Issue #68: it starts collapsed on add)."""
+        pg.evaluate("document.querySelectorAll('form[data-form] details.more').forEach((d) => { d.open = true; })")
+
     def add(self, pg, company, title, stage="Applied"):
         pg.click("[data-add]")
+        self.more(pg)
         pg.fill("input[name=company]", company); pg.fill("input[name=title]", title)
         pg.select_option("select[name=stage]", label=stage)
         pg.click("form[data-form=add] button[type=submit]")
-        pg.wait_for_selector(".hero h2")
-        pg.click("[data-go=board]")
+        # Issue #68: a quick add returns to the board, so the form closing means the job is listed
+        pg.wait_for_selector("form[data-form=add]", state="detached")
 
     def ring(self, pg):
         """The focus ring the focused element actually paints, or None if nothing is focused."""
@@ -138,9 +143,12 @@ class UI(unittest.TestCase):
     def test_resume_match_flow(self):
         pg = self.page()
         pg.click("[data-add]")
+        self.more(pg)
         pg.fill("input[name=company]", "Matchco"); pg.fill("input[name=title]", "Engineer")
         pg.fill("textarea[name=description]", "- Experience building Python APIs\n- Experience with Kubernetes in production")
         pg.click("form[data-form=add] button[type=submit]")
+        pg.wait_for_selector("form[data-form=add]", state="detached")
+        pg.click(".card >> text=Matchco")
         pg.wait_for_selector(".hero h2")
         self.assertIn("Add your resume first", pg.inner_text(".panel >> text=matches your resume >> xpath=.."))
         pg.click("[data-view=data]")
@@ -194,9 +202,11 @@ class UI(unittest.TestCase):
         self.s = Server(rewriter=fake)
         pg = self.page()
         pg.click("[data-add]")
+        self.more(pg)
         pg.fill("input[name=company]", "Aico"); pg.fill("input[name=title]", "Dev")
         pg.fill("textarea[name=description]", "- Experience building Python REST APIs")
-        pg.click("form[data-form=add] button[type=submit]"); pg.wait_for_selector(".hero h2")
+        pg.click("form[data-form=add] button[type=submit]")
+        pg.wait_for_selector("form[data-form=add]", state="detached")
         pg.click("[data-view=data]")
         pg.fill("[data-resume-form] textarea", "- Built a Python REST API with SQLite storage and an audit log (side project)")
         pg.click("[data-resume-form] button"); pg.wait_for_selector(".toast.on")
@@ -284,6 +294,7 @@ class UI(unittest.TestCase):
             "posted_on": "2026-10-01", "description": "- Strong SQL\n- Tableau", "url": url}})
         pg = self.page()
         pg.click("[data-add]")
+        self.more(pg)
         pg.fill("input[name=title]", "My own title")
         pg.fill("input[name=url]", "https://jobs.example/1")
         pg.click("[data-fill-link]")
@@ -295,6 +306,8 @@ class UI(unittest.TestCase):
         self.assertIn("kept what you typed for title", pg.inner_text("#toast"))
         pg.fill("input[name=source]", "Referral")
         pg.click("form[data-form=add] button[type=submit]")
+        pg.wait_for_selector("form[data-form=add]", state="detached")
+        pg.click(".card >> text=Initech")
         pg.wait_for_selector(".hero >> text=via Referral")
         self.assertEqual(self.errors, [])
 
@@ -336,6 +349,7 @@ class UI(unittest.TestCase):
     def test_validation_error_shown(self):
         pg = self.page()
         pg.click("[data-add]")
+        self.more(pg)
         pg.fill("input[name=company]", "X"); pg.fill("input[name=title]", "Y"); pg.fill("input[name=posted_on]", "2026-01-01")
         pg.evaluate("document.querySelector('input[name=url]').type='text'")
         pg.fill("input[name=url]", "ftp://nope")
@@ -657,10 +671,11 @@ class UI(unittest.TestCase):
             except TypeError:  # this Playwright predates emulation for this media feature
                 self.skipTest("playwright cannot emulate %s" % ", ".join(media))
             pg.click("[data-add]")
+            self.more(pg)
             pg.fill("input[name=company]", "Contrast Co"); pg.fill("input[name=title]", "Analyst")
             pg.fill("textarea[name=description]", "- Experience with SQL")
             pg.click("form[data-form=add] button[type=submit]")
-            pg.wait_for_selector(".hero h2")
+            pg.wait_for_selector("form[data-form=add]", state="detached")
             # a resume match gives the job view real .pill elements to measure
             pg.click("[data-view=data]")
             pg.fill("[data-resume-form] textarea", "- Built SQL reports")
@@ -768,12 +783,12 @@ class UI(unittest.TestCase):
         # the empty state's button opens the very same Add job form as the toolbar's
         first.locator("button[data-add]").click()
         pg.wait_for_selector("form[data-form=add]")
+        self.more(pg)
         pg.fill("input[name=company]", "Saved Co")
         pg.fill("input[name=title]", "Analyst")
         pg.select_option("select[name=stage]", label="Saved")
         pg.click("form[data-form=add] button[type=submit]")
-        pg.wait_for_selector(".hero h2")
-        pg.click("[data-go=board]")
+        pg.wait_for_selector("form[data-form=add]", state="detached")
         # first run is over: the block is gone, the one card sits in Saved, the rest still explain themselves
         self.assertEqual(pg.locator("[data-first-run]").count(), 0)
         self.assertEqual(pg.locator(".board .card").count(), 1)
