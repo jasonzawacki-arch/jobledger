@@ -556,6 +556,15 @@ class Tracker:
         f = self._contact_fields(d)
         with self.db.lock:
             self._row(job_id)
+            if f.get("email"):
+                duplicate = self.db.conn.execute(
+                    "SELECT id, name FROM contacts WHERE job_id = ? AND lower(trim(email)) = lower(?) ORDER BY id LIMIT 1",
+                    (job_id, f["email"]),
+                ).fetchone()
+                if duplicate:
+                    result = self.get_job(job_id)
+                    result["duplicate_contact"] = {"id": duplicate["id"], "name": duplicate["name"]}
+                    return result
             self.db.conn.execute("INSERT INTO contacts (job_id, name, role, email, last_contacted_on) VALUES (?, ?, ?, ?, ?)",
                                  (job_id, f["name"], f.get("role", ""), f.get("email", ""), f.get("last_contacted_on", "")))
             self._touch(job_id)

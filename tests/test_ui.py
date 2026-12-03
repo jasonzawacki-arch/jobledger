@@ -1,5 +1,5 @@
 """Browser tests: drive the real UI against a real server. Skipped when Playwright or the built UI is missing."""
-import json, os, sys, tempfile, unittest
+import json, os, re, sys, tempfile, unittest
 from pathlib import Path
 
 # `python3 tests/test_ui.py` puts tests/ (not the repo root) on sys.path; add the root so
@@ -82,6 +82,26 @@ class UI(unittest.TestCase):
         """The job as the board's own list endpoint returns it."""
         _, raw = self.s.call("GET", "/api/jobs")
         return next(x for x in json.loads(raw) if x["company"] == company)
+
+    def week_name(self, pg, day):
+        """A week's own date as the chart's label writes it: isoDay, in the browser's own locale."""
+        return pg.evaluate("""(iso) => {
+          const [y, m, d] = iso.split('-').map(Number);
+          return new Date(y, m - 1, d).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+        }""", day.isoformat())
+
+    def week_pairs(self, label):
+        """Issue #346: the chart label split into (week, count) pairs, after its 'first to last' span."""
+        span, colon, pairs = label.partition(": ")
+        self.assertTrue(colon, label)
+        self.assertTrue(span.startswith("Applications per week, "), label)
+        self.assertIn(" to ", span, label)
+        out = []
+        for pair in pairs.split("; "):
+            m = re.fullmatch(r"week of (.+), (\d+)", pair)
+            self.assertIsNotNone(m, "not a named week: %r in %r" % (pair, label))
+            out.append((m.group(1), int(m.group(2))))
+        return out
 
     def add(self, pg, company, title, stage="Applied"):
         pg.click("[data-add]")
@@ -259,6 +279,26 @@ class UI(unittest.TestCase):
         pg.click("[data-draft-close]")
         self.assertEqual(self.errors, [])
 
+    def test_duplicate_contact_offers_open_without_saving(self):
+        pg = self.page()
+        self.add(pg, "Duplicateco", "Analyst")
+        pg.click(".card >> text=Duplicateco"); pg.wait_for_selector("[data-contact-form]")
+        pg.fill("[data-contact-form] input[name=name]", "Dana Ruiz")
+        pg.fill("[data-contact-form] input[name=email]", "dana@example.com")
+        pg.click("[data-contact-form] button")
+        pg.wait_for_selector("text=Dana Ruiz")
+        pg.fill("[data-contact-form] input[name=name]", "Dana")
+        pg.fill("[data-contact-form] input[name=email]", "  DANA@EXAMPLE.COM  ")
+        pg.click("[data-contact-form] button")
+        pg.wait_for_selector("text=Already added: Dana Ruiz")
+        self.assertEqual(pg.locator(".contact-duplicate").count(), 1)
+        self.assertEqual(pg.locator("[data-contact-form] button").count(), 1)
+        self.assertEqual(len(self.listed("Duplicateco")["contacts"]), 1)
+        pg.click("[data-contact-open]")
+        self.assertEqual(pg.locator("[data-contact-row]").count(), 1)
+        self.assertEqual(pg.evaluate("document.activeElement.dataset.contactRow"), str(pg.locator("[data-contact-row]").get_attribute("data-contact-row")))
+        self.assertEqual(self.errors, [])
+
     def test_csv_import(self):
         pg = self.page()
         f = Path(tempfile.mkdtemp()) / "jobs.csv"; f.write_text("company,title,stage\nCsvco,Analyst,Screen\nOther Inc,Engineer,\n")
@@ -427,7 +467,7 @@ class UI(unittest.TestCase):
         pg.click("[data-view=pulse]")
         pg.wait_for_selector(".weeks")
         self.assertIn("1 application this week, 1 last week.", pg.inner_text("section:has(h3:text('Applications per week'))"))
-        self.assertEqual(pg.get_attribute(".weeks", "aria-label"), "Applications per week, last 8 weeks: 0, 0, 0, 0, 0, 0, 1, 1")
+        self.assertEqual([n for _, n in self.week_pairs(pg.get_attribute(".weeks", "aria-label"))], [0, 0, 0, 0, 0, 0, 1, 1])
         # Keep the time phrase fixed when its count is zero or plural.
         jobs[1]["created_at"] = int(dt.datetime.combine(previous_monday - dt.timedelta(days=7), dt.time(12), dt.timezone.utc).timestamp())
         jobs[1]["stage_changed_at"] = jobs[1]["created_at"]
@@ -448,6 +488,42 @@ class UI(unittest.TestCase):
         pg.reload()
         pg.click("[data-view=pulse]")
         self.assertIn("1 application this week, 2 last week.", pg.inner_text("section:has(h3:text('Applications per week'))"))
+        self.assertEqual(self.errors, [])
+
+    def test_pulse_week_chart_names_each_week(self):
+        # Issue #346: the chart is one role=img, so its label has to name every week and its number —
+        # a week with 0 applications included — instead of eight bare numbers. The last entry is the
+        # current week, and the sentence above the chart keeps its wording.
+        import datetime as dt
+        pg = self.page()
+        now = dt.date.today()
+        monday = now - dt.timedelta(days=now.weekday())
+        quiet_monday = monday - dt.timedelta(days=7)
+        three_weeks_back = monday - dt.timedelta(days=21)
+        # one application this week, one three weeks back: last week has 0 and must still be named
+        jobs, events = [], []
+        for i, (company, date) in enumerate((("This Week Co", monday), ("Three Weeks Co", three_weeks_back)), 1):
+            stamp = int(dt.datetime.combine(date, dt.time(12), dt.timezone.utc).timestamp())
+            jobs.append({"id": i, "company": company, "title": "Analyst", "location": "", "pay": "", "url": "",
+                         "posted_on": "", "description": "", "stage": 1, "max_stage": 1, "closed_reason": None,
+                         "follow_up_on": None, "stage_changed_at": stamp, "created_at": stamp, "updated_at": stamp, "source": ""})
+            events.append({"id": i, "job_id": i, "at": stamp, "kind": "created", "text": "Applied."})
+        self.s.call("POST", "/api/restore", {"app": "jobledger", "version": 1, "jobs": jobs, "events": events})
+        pg.reload()
+        pg.click("[data-view=pulse]")
+        pg.wait_for_selector(".weeks")
+        label = pg.get_attribute(".weeks", "aria-label")
+        pairs = self.week_pairs(label)
+        self.assertEqual(len(pairs), 8, label)
+        # the named span runs from the first week in the history to the current one
+        self.assertEqual(pairs[0][0], self.week_name(pg, monday - dt.timedelta(days=7 * 7)), label)
+        self.assertEqual(pairs[-1][0], self.week_name(pg, monday), label)
+        self.assertEqual(pairs[-1][1], 1, label)
+        # a week with no applications is named with its 0, not skipped
+        self.assertEqual(pairs[-2], (self.week_name(pg, quiet_monday), 0), label)
+        self.assertEqual(pairs[-4], (self.week_name(pg, three_weeks_back), 1), label)
+        # the sentence above the chart keeps its wording
+        self.assertIn("1 application this week, 0 last week.", pg.inner_text("section:has(h3:text('Applications per week'))"))
         self.assertEqual(self.errors, [])
 
     def test_past_interview_one_tap_follow_up(self):

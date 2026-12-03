@@ -848,9 +848,11 @@ export class Engine {
       return this.rewrite(id, (headers.get('x-anthropic-key') ?? '').trim(), body);
     }
     if (rest === '/contacts') {
-      const f = this.contactFields(body, false); this.row(id);
+      const f = this.contactFields(body, false), job = this.row(id);
+      const duplicate = f.email ? this.d.contacts.find((c) => c.job_id === id && c.email.trim().toLowerCase() === f.email!.toLowerCase()) : undefined;
+      if (duplicate) return { status: 200, json: { ...this.getJob(id), duplicate_contact: { id: duplicate.id, name: duplicate.name } } };
       this.d.contacts.push({ id: this.nextId(this.d.contacts), job_id: id, name: f.name!, role: f.role ?? '', email: f.email ?? '', last_contacted_on: f.last_contacted_on ?? '' });
-      this.touch(this.row(id));
+      this.touch(job);
       return this.changed(this.getJob(id), 201);
     }
     if ((s = /^\/contacts\/(\d+)$/.exec(rest))) {
