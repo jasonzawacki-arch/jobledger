@@ -409,6 +409,29 @@ class UI(unittest.TestCase):
         pg.wait_for_selector("text=No interviews scheduled yet.")
         self.assertEqual(self.errors, [])
 
+    def test_overlapping_interview_is_announced_but_can_be_saved(self):
+        pg = self.page()
+        self.add(pg, "Acme", "Analyst")
+        pg.click(".card >> text=Acme")
+        pg.fill('[data-interview-form] input[name="starts_at"]', "2031-05-06T10:00")
+        pg.select_option('[data-interview-form] select[name="minutes"]', "60")
+        pg.fill('[data-interview-form] input[name="label"]', "Screen")
+        pg.click('[data-interview-form] button[type="submit"]')
+        pg.wait_for_selector("text=Screen")
+        pg.click("[data-go=board]")
+        self.add(pg, "Globex", "Designer")
+        pg.click(".card >> text=Globex")
+        pg.fill('[data-interview-form] input[name="starts_at"]', "2031-05-06T10:30")
+        pg.select_option('[data-interview-form] select[name="minutes"]', "30")
+        pg.fill('[data-interview-form] input[name="label"]', "Technical")
+        note = pg.locator('[data-interview-conflicts]')
+        self.assertEqual(note.get_attribute("role"), "status")
+        self.assertIn("Overlaps Screen at Acme", note.inner_text())
+        self.assertTrue(pg.locator('[data-interview-form] button[type="submit"]').is_enabled())
+        pg.click('[data-interview-form] button[type="submit"]')
+        pg.wait_for_selector("text=Technical")
+        self.assertEqual(self.errors, [])
+
     def test_pulse_weekly_comparison_line(self):
         import datetime as dt
         pg = self.page()

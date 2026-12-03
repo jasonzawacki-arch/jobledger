@@ -1,4 +1,5 @@
 import { api, ApiError, getAiKey, getToken, setAiKey, setToken } from './api';
+import { interviewConflicts } from './engine/local';
 import { FREE_JOB_CAP, isPro, restoreGateMessage } from './pro';
 import { CLOSED_LABEL, Job, Match, Pulse, Rewrite, SOURCES, STAGES } from './types';
 import { checkForUpdate, snoozeVersion, ReleaseInfo } from './update';
@@ -37,12 +38,13 @@ interface State {
   showClosed: boolean; form: 'add' | 'edit' | null; confirmDelete: boolean; pendingRestore: any | null; confirmErase: boolean;
   needToken: boolean; error: string; importError: string; loaded: boolean; moveMenu: number | null; boardStage: number | null;
   rewrites: Record<string, Rewrite | 'busy'>; draft: boolean;
+  interviews: { id: number; job_id: number; starts_at: string; minutes: number; label: string; place: string; company: string }[];
   query: string; hits: Set<number> | null; whereError: boolean;
 }
 const S: State = {
   view: 'board', jobs: [], sel: null, detail: null, pulse: null, match: null, resume: '', showClosed: false, form: null,
   confirmDelete: false, pendingRestore: null, confirmErase: false, needToken: false, error: '', importError: '', loaded: false, moveMenu: null, boardStage: null, rewrites: {}, draft: false,
-  query: '', hits: null, whereError: false,
+  query: '', hits: null, whereError: false, interviews: [],
 };
 /* ---------- Issue #76: the board's how-to hint collapses after the first card open or move ---------- */
 // The user learns the board once. After they open or move a card, hide the how-to paragraph
@@ -172,6 +174,7 @@ async function refresh(): Promise<void> {
   const q = S.query.trim();
   const [jobs, pulse, resume, hits] = await Promise.all([api.jobs(), api.pulse(), api.resume(), q ? api.search(q) : Promise.resolve(null)]);
   S.jobs = jobs; S.pulse = pulse; S.resume = resume.text; S.loaded = true;
+  S.interviews = jobs.flatMap((job) => (job.interviews ?? []).map((iv) => ({ ...iv, job_id: job.id, company: job.company })));
   if (q === S.query.trim()) S.hits = hits ? new Set(hits.ids) : null;
   if (S.sel !== null) {
     if (!jobs.some((j) => j.id === S.sel)) { S.sel = null; S.detail = null; S.match = null; if (S.view === 'job') S.view = 'board'; }
@@ -348,13 +351,29 @@ function interviewsPanel(j: Job): string {
     return `<div class="fu${iv.past ? ' past' : ''}"><span><b>${esc(iv.label || 'Interview')}</b><br><small class="mute">${esc(whenLocal(iv.starts_at))} · ${iv.minutes} min${place ? ' · ' + place : ''}${iv.past ? ' · done' : ''}</small></span>
       <span class="btns">${nudge}${cal}<button class="btn danger" data-del-interview="${iv.id}" aria-label="Remove ${esc(iv.label || 'interview')}">Remove</button></span></div>`;
   }).join('');
+  const suggestedStart = nextInterviewAt();
+  const conflictNote = interviewConflictText(suggestedStart, 45);
   return `<section class="panel"><h3>Interviews</h3>${list || '<div class="empty">No interviews scheduled yet.</div>'}
     <form data-interview-form class="grid2"><label class="f">Date and time<input name="starts_at" type="datetime-local" required value="${esc(nextInterviewAt())}"></label>
       <label class="f">Length<select name="minutes">${[30, 45, 60, 90, 120].map((m) => `<option value="${m}" ${m === 45 ? 'selected' : ''}>${m} min</option>`).join('')}</select></label>
       <label class="f">What<input name="label" maxlength="120" placeholder="Phone screen with Dana"></label>
       <label class="f">Where<input name="place" maxlength="300" placeholder="Video link or address"></label>
+      <p class="hint" data-interview-conflicts role="status" style="grid-column:1/-1;margin:0">${esc(conflictNote)}</p>
       <div class="btns" style="grid-column:1/-1"><button class="btn pri" type="submit">Add interview</button></div></form>
     <span class="mute" style="font-size:12.5px">While an interview is coming up, this job is not flagged for a follow-up. The Data tab's calendar file includes interviews, with an alert an hour before.</span></section>`;
+}
+function updateInterviewConflictNote(form: HTMLFormElement): void {
+  const note = form.querySelector<HTMLElement>('[data-interview-conflicts]');
+  if (!note || !S.detail) return;
+  const startsAt = String(new FormData(form).get('starts_at') || ''), minutes = Number(new FormData(form).get('minutes') || 45);
+  note.textContent = interviewConflictText(startsAt, minutes);
+}
+function interviewConflictText(startsAt: string, minutes: number): string {
+  if (!startsAt || !S.detail) return '';
+  return interviewConflicts({ interviews: S.interviews }, startsAt, minutes).map((iv) => {
+    const other = S.interviews.find((item) => item.id === iv.id);
+    return `Overlaps ${iv.label || 'Interview'} at ${other?.company ?? 'another company'}, ${whenLocal(iv.starts_at)}`;
+  }).join('. ');
 }
 function prepPanel(j: Job): string {
   const items = (j.prep ?? []).map((p) => `<div class="fu"><label class="prep-row" style="display:flex;gap:10px;align-items:center;min-width:0"><input type="checkbox" data-prep="${p.id}" ${p.done ? 'checked' : ''}><span style="${p.done ? 'text-decoration:line-through;color:var(--mute)' : ''}">${esc(p.text)}</span></label><button class="btn danger" data-del-prep="${p.id}" aria-label="Remove item">Remove</button></div>`).join('');
@@ -972,10 +991,16 @@ async function runSearch(): Promise<void> {
 }
 document.addEventListener('input', (ev) => {
   const t = ev.target as HTMLInputElement;
+  if (t.closest('[data-interview-form]')) { updateInterviewConflictNote(t.closest('[data-interview-form]') as HTMLFormElement); return; }
   if (!t.matches('[data-search]')) return;
   S.query = t.value;
   clearTimeout(searchTimer);
   searchTimer = window.setTimeout(runSearch, 150);
+});
+document.addEventListener('change', (ev) => {
+  const t = ev.target as HTMLElement;
+  const form = t.closest<HTMLFormElement>('[data-interview-form]');
+  if (form) updateInterviewConflictNote(form);
 });
 document.addEventListener('keydown', (ev) => {
   const t = ev.target as HTMLInputElement;

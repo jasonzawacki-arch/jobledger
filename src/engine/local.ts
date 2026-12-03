@@ -116,6 +116,16 @@ export function prepProgress(prep: { job_id: number; done: boolean | number }[],
   return { prep_done: mine.filter((p) => !!p.done).length, prep_total: mine.length };
 }
 
+/** Interviews that overlap the proposed local-time span. Endpoints that touch are not conflicts. */
+export function interviewConflicts(data: Pick<Data, 'interviews'>, startsAt: string, minutes: number, excludeId: number | null = null): InterviewRow[] {
+  const start = parseLocal(startsAt).getTime(), end = start + minutes * 60000;
+  return data.interviews.filter((i) => {
+    if (i.id === excludeId) return false;
+    const otherStart = parseLocal(i.starts_at).getTime();
+    return start < otherStart + i.minutes * 60000 && otherStart < end;
+  });
+}
+
 /** The pulse's follow-ups due, most overdue first: by the day each came due (its own follow-up date,
  *  or the day the idle nudge fired), earliest first. Array.prototype.sort is stable, so jobs due the
  *  same day keep their order. The twin of the sort key in Tracker.pulse (jobledger/service.py); change
@@ -874,7 +884,8 @@ export class Engine {
     }
     if (rest === '/interviews') {
       const f = this.interviewFields(body, false); this.row(id);
-      this.d.interviews.push({ id: this.nextId(this.d.interviews), job_id: id, starts_at: f.starts_at!, minutes: f.minutes ?? 60, label: f.label ?? '', place: f.place ?? '' });
+      const minutes = f.minutes ?? 60;
+      this.d.interviews.push({ id: this.nextId(this.d.interviews), job_id: id, starts_at: f.starts_at!, minutes, label: f.label ?? '', place: f.place ?? '' });
       this.event(id, 'interview', `${f.label || 'Interview'} scheduled for ${when(f.starts_at!)}.`); this.touch(this.row(id));
       return this.changed(this.getJob(id), 201);
     }
@@ -884,7 +895,8 @@ export class Engine {
         this.d.interviews = this.d.interviews.filter((x) => x !== iv);
         this.event(id, 'interview', `${iv.label || 'Interview'} on ${when(iv.starts_at)} removed.`);
       } else {
-        const f = this.interviewFields(body, true); Object.assign(iv, f);
+        const f = this.interviewFields(body, true);
+        Object.assign(iv, f);
         if (f.starts_at) this.event(id, 'interview', `Interview moved to ${when(f.starts_at)}.`);
       }
       this.touch(this.row(id));

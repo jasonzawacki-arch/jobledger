@@ -135,6 +135,24 @@ class SearchHint(unittest.TestCase):
 
 
 @unittest.skipUnless(NODE, "needs node")
+class InterviewConflicts(unittest.TestCase):
+    def test_overlaps_touching_contained_and_excludes_the_edited_interview(self):
+        data = {"interviews": [
+            {"id": 1, "job_id": 1, "starts_at": "2027-02-10T10:00", "minutes": 60, "label": "Screen", "place": ""},
+            {"id": 2, "job_id": 2, "starts_at": "2027-02-10T11:00", "minutes": 30, "label": "Panel", "place": ""},
+            {"id": 3, "job_id": 3, "starts_at": "2027-02-10T09:00", "minutes": 180, "label": "Loop", "place": ""},
+        ]}
+        calls = [
+            [data, "2027-02-10T10:30", 30, None],  # overlap with Screen; contained by Loop
+            [data, "2027-02-10T11:00", 30, None],  # touches Screen, overlaps Panel and Loop
+            [data, "2027-02-10T10:00", 60, 1],    # editing Screen excludes itself
+            [data, "2027-02-10T12:00", 60, None],  # touches Loop's end
+        ]
+        got = run_ts("interviewConflicts", calls)
+        self.assertEqual([[x["id"] for x in row] for row in got], [[1, 3], [2, 3], [3], []])
+
+
+@unittest.skipUnless(NODE, "needs node")
 class Speed(unittest.TestCase):
     def test_2000_jobs_and_40000_events_answer_a_search_in_under_150_ms(self):
         """The item's own test: 2,000 jobs and 40,000 events must answer one search well under the
