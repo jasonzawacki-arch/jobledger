@@ -480,13 +480,56 @@ class UI(unittest.TestCase):
         pg.fill("[data-interview-form] input[name=starts_at]", "2031-05-06T14:30")
         pg.fill("[data-interview-form] input[name=label]", "Phone screen with Dana")
         pg.click("[data-interview-form] button[type=submit]")
-        pg.wait_for_selector("text=Phone screen with Dana")
+        # the job's history keeps a "scheduled for" line after removal, so wait on the interview row itself
+        pg.wait_for_selector(".fu b:text-is('Phone screen with Dana')")
         pg.click("[data-del-interview]")
-        pg.wait_for_selector("text=Phone screen with Dana", state="detached")
+        pg.wait_for_selector(".fu b:text-is('Phone screen with Dana')", state="detached")
         pg.click(".toast [data-undo]")
-        pg.wait_for_selector("text=Phone screen with Dana")
+        pg.wait_for_selector(".fu b:text-is('Phone screen with Dana')")
         got = self.detail("Undo Co")["interviews"]
         self.assertEqual([(i["label"], i["starts_at"]) for i in got], [("Phone screen with Dana", "2031-05-06T14:30")])
+        self.assertEqual(self.errors, [])
+
+    def test_board_card_shortcuts(self):
+        # Issue #46 (A-6): the two most frequent maintenance taps sit on the board card itself,
+        # so neither costs opening the job. Contacted is hidden until the job has a person on it.
+        pg = self.page()
+        self.add(pg, "Shortcut Co", "Analyst")
+        card = pg.locator(".card:has-text('Shortcut Co')")
+        self.assertEqual(card.locator("[data-card-contacted]").count(), 0)
+        self.assertEqual(card.locator("[data-card-fu]").count(), 1)
+        self.assertIn("Shortcut Co", card.locator("[data-card-fu]").get_attribute("aria-label"))
+        want = pg.evaluate("(() => { const t = new Date(); t.setDate(t.getDate() + 7);"
+                           " return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; })()")
+        # keyboard reachable, and the tap does not open the job
+        pg.focus(".card:has-text('Shortcut Co') [data-card-fu]")
+        pg.keyboard.press("Enter")
+        pg.wait_for_function("(w) => fetch('/api/jobs').then((r) => r.json())"
+                             ".then((js) => js.some((x) => x.company === 'Shortcut Co' && x.follow_up_on === w))", arg=want)
+        self.assertEqual(pg.locator(".board").count(), 1)  # still on the board
+        self.assertIn("Follow-up set for", pg.inner_text(".toast"))
+        # a job with a person gets the Contacted action; the stamp goes to that first contact
+        pg.click(".card >> text=Shortcut Co")
+        pg.wait_for_selector("[data-contact-form]")
+        pg.fill("[data-contact-form] input[name=name]", "Dana Lee")
+        pg.click("[data-contact-form] button")
+        pg.wait_for_selector("text=Dana Lee")
+        pg.click("[data-go=board]")
+        card = pg.locator(".card:has-text('Shortcut Co')")
+        self.assertEqual(card.locator("[data-card-contacted]").count(), 1)
+        self.assertIn("Dana Lee", card.locator("[data-card-contacted]").get_attribute("aria-label"))
+        today = pg.evaluate("(() => { const t = new Date();"
+                            " return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; })()")
+        pg.click(".card:has-text('Shortcut Co') [data-card-contacted]")
+        pg.wait_for_function("(t) => fetch('/api/jobs').then((r) => r.json())"
+                             ".then((js) => (js.find((x) => x.company === 'Shortcut Co').contacts[0] || {}).last_contacted_on === t)", arg=today)
+        self.assertEqual(pg.locator(".board").count(), 1)
+        self.assertIn("Marked Dana Lee contacted today", pg.inner_text(".toast"))
+        job = self.listed("Shortcut Co")
+        self.assertEqual(job["follow_up_on"], want)
+        self.assertEqual(job["contacts"][0]["last_contacted_on"], today)
+        # the card's other affordances still work: the Move menu opens on the same card
+        self.assertEqual(pg.locator("[data-move]").count(), 1)
         self.assertEqual(self.errors, [])
 
     def test_board_move_menu_keyboard_focus(self):
