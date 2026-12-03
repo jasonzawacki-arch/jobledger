@@ -517,6 +517,8 @@ class Phone(unittest.TestCase):
             const r = JSON.parse(localStorage.getItem('jobledger.data'));
             const j = r.jobs[0];
             j.follow_up_on = '2026-12-02';
+            j.reminder_on = '2026-12-02';
+            j.reminder_is_nudge = false;
             r.interviews = [{id: 1, job_id: j.id, starts_at: '2031-05-06T14:30', minutes: 45,
                 label: 'Panel', place: ''}];
             localStorage.setItem('jobledger.data', JSON.stringify(r));
