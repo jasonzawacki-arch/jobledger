@@ -10,16 +10,21 @@
   every ics and Google Calendar link made from an HTTPS:// job.
 * Closing a job writes the same words into its history in both engines, and those words are what the
   person reads ("No response.") — never the stored key the CSV status cell keeps (Issue #294).
+* A whole backup survives a restore with every collection populated: several jobs open and closed,
+  two contacts on one, a checklist with done and undone items and a gap in its positions, interviews
+  past and future, notes and a resume. Backup -> restore -> backup gives back equal records (child
+  ids are renumbered; order and content must match) in the Python service and in the phone engine,
+  and each engine restores a backup the other made (Issue #425).
 
 The TypeScript half is skipped when Node is not installed."""
-import json, shutil, subprocess, sys, unittest
+import datetime as dt, json, shutil, subprocess, sys, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))  # the repo root, so `python3 tests/test_engine_parity.py` runs like `unittest discover`
 from jobledger.db import Database  # noqa: E402
 from jobledger.reminders import _posting_line  # noqa: E402
-from jobledger.service import CLOSED_EVENT_TEXT, Tracker, ValidationError  # noqa: E402
+from jobledger.service import CLOSED_EVENT_TEXT, DAY, Tracker, ValidationError  # noqa: E402
 
 NODE = shutil.which("node")
 MESSAGE = "stage must be a number from 0 to 4"
@@ -305,6 +310,204 @@ class CloseEventTextParity(unittest.TestCase):
             self.assertNotIn("ghost", text.lower())
         # the button, pill and banner read 'No response'; the timeline entry says the same
         self.assertEqual(engine[self.REASONS.index("ghosted")], "No response.")
+
+
+# ---------- the whole-data round trip (Issue #425)
+#
+# One fixture with every record kind the app can hold, built the way a person builds it — add, move,
+# close, note, contact, checklist, interview — so the backup carries real event text and real dates
+# instead of hand-written rows. It must survive backup -> restore -> backup with equal records in the
+# service, in the phone engine, and across the two: restore renumbers child ids and re-reads every
+# collection, and the checklist's order is its `position`, so an id or position change that reordered
+# a checklist or dropped an interview shows up here as a differing record.
+RESUME = (
+    "Dana Whitfield\n"
+    "- Built weekly sales dashboards in Excel and SQL for the regional team\n"
+    "- Wrote Python scripts to clean survey data and cut manual work by six hours a week\n"
+)
+# The Initech checklist after the fixture deletes its second item: positions 1, 3 and 4, two of them done.
+INITECH_PREP = ["Re-read the posting", "Prepare questions", "Plan the return-to-work line"]
+INITECH_INTERVIEWS = ["2027-01-08T09:00", "2027-01-20T14:30", "2027-02-02T10:00"]
+INITECH_CONTACTS = ["Dana Ruiz", "Sam Okafor", "Priya Raman"]
+
+
+class Clock:
+    """A clock the fixture moves by whole days, so every event, note and interview keeps a real time."""
+    def __init__(self, t=CLOCK):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+    def advance(self, days):
+        self.t += days * DAY
+
+
+def full_backup():
+    """Every collection populated: jobs open and closed, three contacts on one, a checklist with done
+    and undone items and a gap in its positions, interviews past and future, notes and a resume."""
+    db = Database()
+    try:
+        clock = Clock()
+        t = Tracker(db, clock, tz=dt.timezone.utc)
+        t.set_resume(RESUME)
+        initech = t.add_job({
+            "company": "Initech", "title": "Data Analyst", "location": "Austin, TX", "pay": "$95k",
+            "url": "https://example.com/initech", "posted_on": "2027-01-04",
+            "description": "Requirements:\n- Strong SQL skills\n- Experience with Tableau",
+            "source": "Referral", "stage": 1,
+        })
+        clock.advance(2)
+        t.move(initech["id"], 3)
+        t.add_note(initech["id"], "Recruiter said the panel is three people.")
+        t.add_contact(initech["id"], {"name": "Dana Ruiz", "role": "Recruiter", "email": "dana@initech.example",
+                                      "last_contacted_on": "2027-01-12"})
+        t.add_contact(initech["id"], {"name": "Sam Okafor", "role": "Hiring manager", "email": "sam@initech.example"})
+        t.add_contact(initech["id"], {"name": "Priya Raman"})
+        for text in ("Re-read the posting", "Practise STAR stories", "Prepare questions", "Plan the return-to-work line"):
+            t.add_prep(initech["id"], text)
+        prep = t.get_job(initech["id"])["prep"]
+        t.set_prep_done(initech["id"], prep[0]["id"], True)
+        t.set_prep_done(initech["id"], prep[2]["id"], True)
+        t.delete_prep(initech["id"], prep[1]["id"])  # leaves positions 1, 3, 4 — a gap a restore must keep
+        clock.advance(1)
+        t.add_interview(initech["id"], {"starts_at": "2027-01-08T09:00", "minutes": 30, "label": "Recruiter call"})
+        t.add_interview(initech["id"], {"starts_at": "2027-01-20T14:30", "minutes": 45, "label": "Panel",
+                                         "place": "Room 4, 1 Main St"})
+        t.add_interview(initech["id"], {"starts_at": "2027-02-02T10:00", "label": "Onsite",
+                                         "place": "https://meet.example/onsite"})
+        clock.advance(1)
+        globex = t.add_job({"company": "Globex", "title": "Product Manager", "stage": 1, "source": "LinkedIn"})
+        t.update_job(globex["id"], {"follow_up_on": "2027-01-30"})
+        t.add_prep(globex["id"], "Read the product brief")
+        clock.advance(1)
+        hooli = t.add_job({"company": "Hooli", "title": "QA Engineer", "stage": 1})
+        t.move(hooli["id"], 2)
+        t.close(hooli["id"], "rejected")
+        clock.advance(1)
+        umbrella = t.add_job({"company": "Umbrella", "title": "Analyst", "stage": 1, "source": "Company site"})
+        t.move(umbrella["id"], 4)
+        t.add_note(umbrella["id"], "Offer call on Monday.")
+        t.add_job({"company": "Vandelay", "title": "Importer", "source": "Other"})  # saved, no children at all
+        return t.backup()
+    finally:
+        db.close()
+
+
+JOB_FIELDS = ("id", "company", "title", "location", "pay", "url", "posted_on", "description", "source",
+              "stage", "max_stage", "closed_reason", "follow_up_on", "stage_changed_at", "created_at", "updated_at")
+CHILD_FIELDS = {
+    "events": ("job_id", "at", "kind", "text"),
+    "contacts": ("job_id", "name", "role", "email", "last_contacted_on"),
+    "prep": ("job_id", "text", "done", "position"),
+    "interviews": ("job_id", "starts_at", "minutes", "label", "place"),
+}
+
+
+def records(backup):
+    """What a round trip must keep: every stored field, in the order its collection carries it.
+    Child ids are left out because a restore is allowed to renumber them (the phone engine does and
+    the service's autoincrement continues); job ids, the checklist's positions and every date stay
+    in, because order and content are the data."""
+    out = {"resume": backup["resume"], "jobs": [{f: j[f] for f in JOB_FIELDS} for j in backup["jobs"]]}
+    for name, fields in CHILD_FIELDS.items():
+        out[name] = [{f: r[f] for f in fields} for r in backup[name]]
+    return out
+
+
+# Restore a backup in a fresh phone engine, back it up again, restore that one too, and hand back the
+# Initech job as the engine's own view reads it. A backup file is what the engine's /api/restore route
+# takes, so this is the phone's restore path end to end (Engine.restore + Engine.backup).
+ENGINE_ROUND_TRIP = r'''const vm = require('node:vm'), fs = require('node:fs'), path = require('node:path');
+let ts; try { ts = require('typescript'); } catch { ts = require(process.env.TS_PATH || '/home/claude/.npm-global/lib/node_modules/typescript'); }
+const cache = new Map();
+function load(p) {
+  if (cache.has(p)) return cache.get(p).exports;
+  const mod = { exports: {} }; cache.set(p, mod);
+  const out = ts.transpileModule(fs.readFileSync(p, 'utf8'), { compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS } }).outputText;
+  const req = (s) => load(path.resolve(path.dirname(p), s.replace(/\.js$/, '') + '.ts'));
+  vm.runInThisContext(`(function(exports, require, module){${out}\n})`)(mod.exports, req, mod);
+  return mod.exports;
+}
+const { Engine } = load(process.argv[1]);
+const empty = () => ({ app: 'jobledger', version: 1, jobs: [], events: [], contacts: [], prep: [], interviews: [], resume: '' });
+const restore = (data) => { const e = new Engine(empty(), { now: () => 1800000000 }); return { e, counts: e.restore(data) }; };
+const fixture = JSON.parse(fs.readFileSync(0, 'utf8'));
+const first = restore(fixture), second = restore(first.e.backup());
+const job = second.e.d.jobs.find((j) => j.company === 'Initech'), view = second.e.getJob(job.id);
+console.log(JSON.stringify({ counts: first.counts, first: first.e.backup(), second: second.e.backup(),
+  view: { prep: view.prep.map((p) => p.text), done: view.prep.map((p) => p.done),
+    interviews: view.interviews.map((i) => i.starts_at), contacts: view.contacts.map((c) => c.name) } }));
+'''
+
+
+def engine_round_trip(backup):
+    out = subprocess.run([NODE, "-e", ENGINE_ROUND_TRIP, str(ROOT / "src/engine/local.ts")],
+                         input=json.dumps(backup), capture_output=True, text=True, timeout=120, cwd=ROOT)
+    if out.returncode:
+        raise AssertionError(out.stderr)
+    return json.loads(out.stdout)
+
+
+class BackupRoundTrip(unittest.TestCase):
+    """Issue #425: one full backup in, the same records out, through the service itself."""
+
+    def setUp(self):
+        db = Database()
+        self.addCleanup(db.close)
+        self.t = Tracker(db, lambda: CLOCK, tz=dt.timezone.utc)
+
+    def test_every_collection_survives_a_restore(self):
+        fixture = full_backup()
+        self.t.add_job({"company": "Old", "title": "Replaced by the restore", "stage": 1})  # a restore replaces, never merges
+        self.t.restore(json.loads(json.dumps(fixture)))
+        self.assertEqual(records(self.t.backup()), records(fixture))
+
+    def test_the_checklist_keeps_its_order_and_every_meeting_is_there(self):
+        fixture = full_backup()
+        self.t.restore(json.loads(json.dumps(fixture)))
+        initech = next(j["id"] for j in fixture["jobs"] if j["company"] == "Initech")
+        got = self.t.get_job(initech)
+        self.assertEqual([p["text"] for p in got["prep"]], INITECH_PREP)
+        self.assertEqual([p["done"] for p in got["prep"]], [True, True, False])
+        self.assertEqual([i["starts_at"] for i in got["interviews"]], INITECH_INTERVIEWS)
+        self.assertEqual([c["name"] for c in got["contacts"]], INITECH_CONTACTS)
+        self.assertEqual(len(self.t.list_jobs(include_closed=True)), len(fixture["jobs"]))
+
+    def test_a_restored_backup_restores_again(self):
+        # A restore renumbers the child ids; backing that up and restoring it again has to be steady.
+        fixture = full_backup()
+        self.t.restore(json.loads(json.dumps(fixture)))
+        once = self.t.backup()
+        self.t.restore(json.loads(json.dumps(once)))
+        self.assertEqual(records(once), records(fixture))
+        self.assertEqual(records(self.t.backup()), records(once))
+
+
+@unittest.skipUnless(NODE, "needs node")
+class BackupRoundTripParity(unittest.TestCase):
+    """Issue #425: the phone engine and the service carry each other's backups whole, and the checklist
+    order (which depends on position) and every interview survive a renumbered restore."""
+
+    def test_each_engine_restores_the_other_engines_backup(self):
+        fixture = full_backup()
+        out = engine_round_trip(fixture)
+        self.assertEqual(out["counts"], {"jobs": len(fixture["jobs"]), "events": len(fixture["events"])})
+        # the service's backup, restored by the phone engine, comes back as the same records
+        self.assertEqual(records(out["first"]), records(fixture))
+        # and the phone engine's own backup restores through the phone engine again unchanged
+        self.assertEqual(records(out["second"]), records(out["first"]))
+        # the checklist order the phone reads is the stored one, not a fresh numbering, and no interview is lost
+        self.assertEqual(out["view"]["prep"], INITECH_PREP)
+        self.assertEqual(out["view"]["done"], [True, True, False])
+        self.assertEqual(out["view"]["interviews"], INITECH_INTERVIEWS)
+        self.assertEqual(out["view"]["contacts"], INITECH_CONTACTS)
+        # and the service restores what the phone engine wrote
+        db = Database()
+        self.addCleanup(db.close)
+        t = Tracker(db, lambda: CLOCK, tz=dt.timezone.utc)
+        t.restore(json.loads(json.dumps(out["first"])))
+        self.assertEqual(records(t.backup()), records(fixture))
 
 
 if __name__ == "__main__":
