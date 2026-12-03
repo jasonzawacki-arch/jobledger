@@ -2,7 +2,7 @@ import { api, ApiError, getAiKey, getToken, setAiKey, setToken } from './api';
 import { FREE_JOB_CAP, isPro } from './pro';
 import { CLOSED_LABEL, Job, Match, Pulse, Rewrite, SOURCES, STAGES } from './types';
 import { checkForUpdate, snoozeVersion, ReleaseInfo } from './update';
-import { calLink, esc, haptic, userTimeZone, isoDay, plural, safeUrl, shortDate, tile, whenLocal } from './util';
+import { bareLinkUrl, calLink, esc, haptic, userTimeZone, isoDay, plural, safeUrl, shortDate, tile, whenLocal } from './util';
 
 /** Which build this is: served by the Python server, the installable phone app, the demo, or the Play build. */
 const BUILD: 'server' | 'phone' | 'demo' | 'play' = ((window as unknown as { __JL_MODE__?: string }).__JL_MODE__ as 'phone' | 'demo' | 'play') || 'server';
@@ -222,11 +222,24 @@ function contactsPanel(j: Job): string {
       <label class="f">Email<input name="email" type="email" maxlength="200"></label><label class="f">Last contacted<input name="last_contacted_on" type="date"></label>
       <div class="btns" style="grid-column:1/-1"><button class="btn pri" type="submit">Add person</button></div></form></section>`;
 }
+/* Issue #143: an interview's place reads as a link when it looks like one — an http(s) URL as
+   "Join link", a bare "host/path" (for example zoom.us/j/123) as "Open" through safeUrl — and
+   stays plain text otherwise; every place carries a 48px Copy button that copies the value. */
+function interviewPlace(raw: string): string {
+  const v = (raw || '').trim();
+  if (!v) return '';
+  const direct = safeUrl(v);
+  const url = direct || bareLinkUrl(v);
+  const open = url
+    ? `<a class="job-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${direct ? 'Join link' : 'Open'}</a>`
+    : esc(v);
+  return `<div class="place">${open}<button class="btn place-copy" type="button" data-copy-place="${esc(v)}" aria-label="Copy ${esc(v)}">Copy</button></div>`;
+}
 function interviewsPanel(j: Job): string {
   const list = (j.interviews ?? []).map((iv) => {
-    const place = iv.place ? (safeUrl(iv.place) ? `<a class="job-link" href="${esc(iv.place)}" target="_blank" rel="noopener noreferrer">Join link</a>` : esc(iv.place)) : '';
+    const place = interviewPlace(iv.place ?? '');
     const cal = !iv.past && calLink(iv.calendar_link) ? `<a class="btn" href="${esc(calLink(iv.calendar_link))}" target="_blank" rel="noopener noreferrer">Add to Google Calendar</a>` : '';
-    return `<div class="fu${iv.past ? ' past' : ''}"><span><b>${esc(iv.label || 'Interview')}</b><br><small class="mute">${esc(whenLocal(iv.starts_at))} · ${iv.minutes} min${place ? ' · ' + place : ''}${iv.past ? ' · done' : ''}</small></span>
+    return `<div class="fu${iv.past ? ' past' : ''}"><span><b>${esc(iv.label || 'Interview')}</b><br><small class="mute">${esc(whenLocal(iv.starts_at))} · ${iv.minutes} min${iv.past ? ' · done' : ''}</small>${place}</span>
       <span class="btns">${cal}<button class="btn danger" data-del-interview="${iv.id}" aria-label="Remove ${esc(iv.label || 'interview')}">Remove</button></span></div>`;
   }).join('');
   return `<section class="panel"><h3>Interviews</h3>${list || '<div class="empty">No interviews scheduled yet.</div>'}
@@ -512,7 +525,7 @@ function formData(f: HTMLFormElement): Record<string, unknown> {
 }
 
 document.addEventListener('click', async (ev) => {
-  const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-view],[data-open],[data-go],[data-add],[data-cancel-form],[data-toggle-closed],[data-stage],[data-advance],[data-close],[data-reopen],[data-edit],[data-delete],[data-delete-yes],[data-delete-no],[data-fu-clear],[data-export-csv],[data-backup],[data-restore-yes],[data-restore-no],[data-signout],[data-contacted],[data-del-contact],[data-del-prep],[data-prep-defaults],[data-draft],[data-draft-close],[data-copy-draft],[data-suggest],[data-copy-suggestion],[data-key-remove],[data-search-clear],[data-ics],[data-ics-all],[data-fill-link],[data-paste-posting],[data-del-interview],[data-use-phone],[data-gs-on],[data-gs-now],[data-gs-off],[data-gs-ch],[data-move],[data-move-to],[data-jump],[data-update-dismiss],[data-card-fu],[data-card-contacted]');
+  const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-view],[data-open],[data-go],[data-add],[data-cancel-form],[data-toggle-closed],[data-stage],[data-advance],[data-close],[data-reopen],[data-edit],[data-delete],[data-delete-yes],[data-delete-no],[data-fu-clear],[data-export-csv],[data-backup],[data-restore-yes],[data-restore-no],[data-signout],[data-contacted],[data-del-contact],[data-del-prep],[data-prep-defaults],[data-draft],[data-draft-close],[data-copy-draft],[data-copy-place],[data-suggest],[data-copy-suggestion],[data-key-remove],[data-search-clear],[data-ics],[data-ics-all],[data-fill-link],[data-paste-posting],[data-del-interview],[data-use-phone],[data-gs-on],[data-gs-now],[data-gs-off],[data-gs-ch],[data-move],[data-move-to],[data-jump],[data-update-dismiss],[data-card-fu],[data-card-contacted]');
   if (!t) return;
   const d = t.dataset;
   if (d.updateDismiss !== undefined) { // Issue #26: snooze this version; a newer one re-prompts
@@ -605,6 +618,11 @@ document.addEventListener('click', async (ev) => {
   else if (d.copySuggestion) {
     const r = S.rewrites[d.copySuggestion];
     if (r && r !== 'busy' && r.suggestion) { try { await navigator.clipboard.writeText(r.suggestion); toast('Copied.'); } catch { toast('Could not copy. Select the text and copy it.'); } }
+    return;
+  }
+  else if (d.copyPlace !== undefined) { // Issue #143: copy an interview's place value
+    try { await navigator.clipboard.writeText(d.copyPlace); toast('Copied.'); }
+    catch { toast('Could not copy. Select the text and copy it.'); }
     return;
   }
   else if (d.keyRemove !== undefined) { setAiKey(''); S.rewrites = {}; toast('Key removed.'); }

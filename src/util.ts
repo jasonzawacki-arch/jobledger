@@ -7,6 +7,16 @@ export const isoDay = (iso: string): string => {
   return new Date(y, m - 1, d).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 };
 export const safeUrl = (u: string): string => (/^https?:\/\//i.test(u) ? u : '');
+/** A host with a dot and an alphabetic top-level label, optionally a port and a path/query/hash.
+ *  Anchored, so an address with spaces never matches; `@` (an email) is rejected before this runs. */
+const HOSTLIKE = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}(?::\d+)?(?:[/?#]\S*)?$/i;
+/** A place value that reads as a bare "host/path" link (no scheme, for example "zoom.us/j/123"),
+ *  returned as an https URL through safeUrl; '' for anything else, so an address stays text. */
+export const bareLinkUrl = (s: string): string => {
+  const v = s.trim();
+  if (!v || /\s/.test(v) || v.includes('@') || !HOSTLIKE.test(v)) return '';
+  return safeUrl('https://' + v);
+};
 const HUES = [222, 168, 28, 285, 340];
 export const tile = (company: string, id: number): string => {
   const h = HUES[id % 5];
