@@ -34,14 +34,14 @@ const MODE: 'server' | 'phone' | 'demo' | 'play' = BUILD === 'phone' && REMOTE ?
 type View = 'board' | 'job' | 'pulse' | 'data';
 interface State {
   view: View; jobs: Job[]; sel: number | null; detail: Job | null; pulse: Pulse | null; match: Match | null; resume: string;
-  showClosed: boolean; form: 'add' | 'edit' | null; confirmDelete: boolean; pendingRestore: any | null;
+  showClosed: boolean; form: 'add' | 'edit' | null; confirmDelete: boolean; pendingRestore: any | null; confirmErase: boolean;
   needToken: boolean; error: string; importError: string; loaded: boolean; moveMenu: number | null; boardStage: number | null;
   rewrites: Record<string, Rewrite | 'busy'>; draft: boolean;
   query: string; hits: Set<number> | null; whereError: boolean;
 }
 const S: State = {
   view: 'board', jobs: [], sel: null, detail: null, pulse: null, match: null, resume: '', showClosed: false, form: null,
-  confirmDelete: false, pendingRestore: null, needToken: false, error: '', importError: '', loaded: false, moveMenu: null, boardStage: null, rewrites: {}, draft: false,
+  confirmDelete: false, pendingRestore: null, confirmErase: false, needToken: false, error: '', importError: '', loaded: false, moveMenu: null, boardStage: null, rewrites: {}, draft: false,
   query: '', hits: null, whereError: false,
 };
 /* ---------- Issue #76: the board's how-to hint collapses after the first card open or move ---------- */
@@ -140,6 +140,9 @@ function backupDaysAgo(iso: string | null): number | null {
 }
 function markBackup(): void {
   try { localStorage.setItem(BACKUP_KEY, todayIso()); } catch { /* ignore */ }
+}
+function forgetBackup(): void {
+  try { localStorage.removeItem(BACKUP_KEY); } catch { /* ignore */ }
 }
 
 async function guard<T>(fn: () => Promise<T>): Promise<T | undefined> {
@@ -554,6 +557,10 @@ function dataView(): string {
       <label class="f"><span class="sr">Backup file</span><input type="file" accept="application/json,.json" data-restore-file></label>
       ${pr ? `<div class="confirm" role="alert"><span>Replace everything with this backup (${pr.jobs.length} jobs)?${gsync()?.state.on ? ' <b>Sync is on:</b> the restored file replaces the data on this device only. The next sync reconciles with your Drive copy — newer changes from your other devices win over the restored file, and jobs deleted there stay deleted. Restoring never pushes the backup over newer synced changes.' : ''}${restoreGate ? ' ' + esc(restoreGate) : ''}</span><button class="btn danger" data-restore-yes>Replace my data</button><button class="btn" data-restore-no>Cancel</button></div>` : ''}
       ${S.error ? `<p class="err" role="alert">${esc(S.error)}</p>` : ''}
+      ${MODE === 'phone' || MODE === 'play' ? `<h3>Erase everything on this phone</h3>
+      <p class="hint" style="margin:0">Removes every job, its history, people, checklists, interviews, your resume and the last-backup date from this ${MODE === 'play' ? 'app' : 'browser'}. It cannot be undone.</p>
+      ${S.confirmErase ? `<div class="confirm" role="alert"><span>Erase everything on this phone? This removes ${plural(S.jobs.length, 'job')} and everything saved with them.</span><button class="btn" data-backup>Download a backup first</button><button class="btn danger" data-erase-yes>Erase</button><button class="btn" data-erase-no>Cancel</button></div>`
+        : '<div class="btns"><button class="btn danger" data-erase>Erase everything on this phone</button></div>'}` : ''}
     </section>
     <form class="panel" data-resume-form><h3>Your resume</h3>
       <p class="hint" style="margin:0">Paste your resume, one accomplishment per line (bullets are fine). It is stored only in your database and is used for matching on each job.</p>
@@ -632,7 +639,7 @@ function formData(f: HTMLFormElement): Record<string, unknown> {
 }
 
 document.addEventListener('click', async (ev) => {
-  const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-view],[data-open],[data-go],[data-add],[data-cancel-form],[data-toggle-closed],[data-stage],[data-advance],[data-close],[data-reopen],[data-edit],[data-delete],[data-delete-yes],[data-delete-no],[data-fu-clear],[data-follow-up-tomorrow],[data-export-csv],[data-backup],[data-restore-yes],[data-restore-no],[data-signout],[data-contacted],[data-del-contact],[data-del-prep],[data-prep-defaults],[data-draft],[data-draft-close],[data-copy-draft],[data-suggest],[data-copy-suggestion],[data-key-remove],[data-search-clear],[data-ics],[data-ics-all],[data-fill-link],[data-paste-posting],[data-del-interview],[data-use-phone],[data-gs-on],[data-gs-now],[data-gs-off],[data-gs-ch],[data-move],[data-move-to],[data-jump],[data-update-dismiss],[data-card-fu],[data-card-contacted]');
+  const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-view],[data-open],[data-go],[data-add],[data-cancel-form],[data-toggle-closed],[data-stage],[data-advance],[data-close],[data-reopen],[data-edit],[data-delete],[data-delete-yes],[data-delete-no],[data-fu-clear],[data-follow-up-tomorrow],[data-export-csv],[data-backup],[data-restore-yes],[data-restore-no],[data-erase],[data-erase-yes],[data-erase-no],[data-signout],[data-contacted],[data-del-contact],[data-del-prep],[data-prep-defaults],[data-draft],[data-draft-close],[data-copy-draft],[data-suggest],[data-copy-suggestion],[data-key-remove],[data-search-clear],[data-ics],[data-ics-all],[data-fill-link],[data-paste-posting],[data-del-interview],[data-use-phone],[data-gs-on],[data-gs-now],[data-gs-off],[data-gs-ch],[data-move],[data-move-to],[data-jump],[data-update-dismiss],[data-card-fu],[data-card-contacted]');
   if (!t) return;
   const d = t.dataset;
   if (d.followUpTomorrow !== undefined && S.sel !== null) {
@@ -761,6 +768,17 @@ document.addEventListener('click', async (ev) => {
     return;
   }
   else if (d.restoreNo !== undefined) S.pendingRestore = null;
+  else if (d.erase !== undefined) { S.confirmErase = true; focusSelector('[data-erase-no]'); } // Cancel is the default focus
+  else if (d.eraseNo !== undefined) S.confirmErase = false;
+  else if (d.eraseYes !== undefined && S.confirmErase) {
+    haptic('confirm'); // H-2: the erase confirm, once, when pressed
+    const r = await guard(() => api.erase());
+    S.confirmErase = false;
+    if (!r) return; // guard() re-rendered with S.error inside the panel
+    forgetBackup(); S.view = 'board'; S.sel = null; S.detail = null; S.pendingRestore = null; S.form = null;
+    toast('Everything on this phone is erased.');
+    await reload(); return;
+  }
   else if (d.restoreYes !== undefined && S.pendingRestore) {
     const r = await guard(() => api.restore(S.pendingRestore));
     // A failed restore keeps the confirm up (guard() re-rendered with S.error inside the panel),

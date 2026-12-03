@@ -65,6 +65,7 @@ export const api = {
   posting: (url: string) => json<{ source: 'posting' | 'page'; fields: Record<string, string> }>('POST', '/api/posting', { url }),
   search: (q: string) => json<{ ids: number[] }>('GET', `/api/search?q=${encodeURIComponent(q)}`),
   restore: (data: unknown) => json<{ jobs: number }>('POST', '/api/restore', data),
+  erase: () => json<{ jobs: number }>('POST', '/api/erase', {}),
   async download(path: string, filename: string): Promise<void> {
     const blob = await (await raw('GET', path)).blob();
     const a = document.createElement('a');
