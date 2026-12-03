@@ -57,6 +57,8 @@ function installable(dir, html, swFile) {
   const ver = String(html.length) + '-' + Date.now().toString(36);
   fs.writeFileSync(path.join(dir, 'sw.js'), fs.readFileSync(path.join(root, 'src/pwa', swFile), 'utf8').replace('__V__', ver));
   for (const f of ['manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png']) fs.copyFileSync(path.join(root, 'src/pwa', f), path.join(dir, f));
+  fs.mkdirSync(path.join(dir, 'screenshots'), { recursive: true });
+  fs.copyFileSync(path.join(root, 'docs', 'pulse-phone.png'), path.join(dir, 'screenshots', 'pulse-phone.png'));
 }
 const dist = path.join(root, 'dist');
 const server = page('src/app.ts');
