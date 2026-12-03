@@ -412,6 +412,8 @@ class UI(unittest.TestCase):
         # zero jobs: one short sentence, an Add your first job button of at least 44px that opens
         # the add form on the Board, and the analytics blocks hidden
         pg.click("[data-view=pulse]")
+        # the Pulse tab renders only after its refresh returns, so wait for the empty state
+        pg.wait_for_selector("[data-pulse-empty]")
         empty = pg.locator("[data-pulse-empty]")
         self.assertEqual(empty.count(), 1)
         self.assertEqual(pg.locator(".tiles").count(), 0)
@@ -438,7 +440,8 @@ class UI(unittest.TestCase):
         pg.click("[data-advance]")
         pg.wait_for_selector("[data-stage='1'][aria-pressed='true']")
         pg.click("[data-view=pulse]")
-        pg.wait_for_selector(".tiles")
+        # wait for the render that follows the refresh, not for a .tiles left over from before
+        pg.wait_for_function("() => { const t = document.querySelector('.tiles'); return !!t && t.innerText.includes('%'); }")
         text = pg.inner_text(".tiles")
         self.assertNotIn("Shows up after your first application", text)
         self.assertIn("%", text)
