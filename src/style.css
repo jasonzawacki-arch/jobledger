@@ -198,6 +198,8 @@ mark { background: var(--accent-soft); color: var(--ink); border-radius: 4px; pa
   .mono { font-size: 12px; }
   .tl .kind { font-size: 12px; }
   .wk small { font-size: 12px; }
+  /* #422: the Pulse tab's due count is the number a person most needs to read, so it takes the same 12px floor */
+  .tabcount { font-size: 12px; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 

@@ -1069,6 +1069,15 @@ class UI(unittest.TestCase):
         pg.focus("#strip div[data-jump='4']")
         pg.keyboard.press("Enter")
         self.assertEqual(pg.locator(".board .col:visible").get_attribute("aria-label"), "Offer")
+        # #422: the Pulse tab's due badge gets the same 12px floor; an overdue follow-up makes it show
+        self.add_with_follow_up(pg, "Due Co", "Role", "2020-01-01")
+        badge_fs = float(pg.evaluate("getComputedStyle(document.querySelector('[data-view=pulse] .tabcount')).fontSize").replace("px", ""))
+        self.assertGreaterEqual(badge_fs, 12, "tab count")
+        fit = pg.evaluate("(() => { const t = document.querySelector('[data-view=pulse]').getBoundingClientRect();"
+                          " const b = document.querySelector('[data-view=pulse] .tabcount').getBoundingClientRect();"
+                          " return [t.height, b.left >= t.left, b.right <= t.right, b.top >= t.top, b.bottom <= t.bottom]; })()")
+        self.assertGreaterEqual(fit[0], 48, "pulse tab height")
+        self.assertEqual(fit[1:], [True, True, True, True], "tab count fits inside the Pulse tab")
         # job view: stage steps reach the touch target too
         self.add(pg, "Phone Co", "Role")
         pg.click(".cardbody")
@@ -1081,6 +1090,8 @@ class UI(unittest.TestCase):
         pg2 = self.page(w=1280, h=900)
         btn_h2 = pg2.evaluate("document.querySelector('button.btn').getBoundingClientRect().height")
         self.assertLess(btn_h2, 44, "desktop button stays small")
+        badge_fs2 = float(pg2.evaluate("getComputedStyle(document.querySelector('[data-view=pulse] .tabcount')).fontSize").replace("px", ""))
+        self.assertEqual(badge_fs2, 11.5, "desktop tab count unchanged")
         snap2 = pg2.evaluate("getComputedStyle(document.querySelector('.board')).scrollSnapType")
         self.assertEqual(snap2, "none")
         self.assertEqual(self.errors, [])
