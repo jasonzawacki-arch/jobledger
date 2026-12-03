@@ -120,6 +120,15 @@ const plusDaysIso = (days: number): string => {
   t.setDate(t.getDate() + days);
   return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
 };
+/** Issue #411: the name a download saves as. It carries the day the file was made — the viewer's
+ *  own local day, not UTC's — and how many jobs it holds, closed ones included: a second backup
+ *  never lands as "jobledger-backup (1).json" with nobody able to tell which is newest when
+ *  restoring on a new phone, and one job reads "1job". Mirrors download_name() in
+ *  jobledger/service.py; change the two together. */
+function downloadName(kind: 'backup' | 'export', day: string, jobs: number): string {
+  const ext = kind === 'backup' ? 'json' : 'csv';
+  return `jobledger-${kind}-${day}-${jobs}job${jobs === 1 ? '' : 's'}.${ext}`;
+}
 /** Issue #311 (DESIGN W1, fewer taps): the add-interview date-time prefilled with the next weekday at
  *  10:00 in the viewer's own local time, as a datetime-local value. "Next weekday" is the day after
  *  today, so a Friday or a Saturday lands on Monday (the weekend is skipped); the person can still
@@ -583,7 +592,7 @@ function dataView(): string {
       <label class="f"><span class="sr">CSV file</span><input type="file" accept=".csv,text/csv" data-import-file></label>
       ${S.importError ? `<p class="err" role="alert" data-import-error>${esc(S.importError)}</p>` : ''}
       <h3>Restore from a backup</h3>
-      <p class="hint" style="margin:0">Restoring replaces all current jobs and history with the file's contents.</p>
+      <p class="hint" style="margin:0">Restoring replaces all current jobs and history with the file's contents. Any file name works — JobLedger names its own backups by date and job count, but a renamed copy restores the same.</p>
       <label class="f"><span class="sr">Backup file</span><input type="file" accept="application/json,.json" data-restore-file></label>
       ${pr ? `<div class="confirm" role="alert"><span>Replace everything with this backup (${pr.jobs.length} jobs)?${gsync()?.state.on ? ' <b>Sync is on:</b> the restored file replaces the data on this device only. The next sync reconciles with your Drive copy — newer changes from your other devices win over the restored file, and jobs deleted there stay deleted. Restoring never pushes the backup over newer synced changes.' : ''}${restoreGate ? ' ' + esc(restoreGate) : ''}</span><button class="btn danger" data-restore-yes>Replace my data</button><button class="btn" data-restore-no>Cancel</button></div>` : ''}
       ${S.error ? `<p class="err" role="alert">${esc(S.error)}</p>` : ''}
@@ -783,7 +792,7 @@ document.addEventListener('click', async (ev) => {
     return;
   }
   else if (d.keyRemove !== undefined) { setAiKey(''); S.rewrites = {}; toast('Key removed.'); }
-  else if (d.exportCsv !== undefined) { if (await guard(async () => { await api.download('/api/export.csv', 'jobledger.csv'); return true; })) toast('Spreadsheet downloaded.'); return; }
+  else if (d.exportCsv !== undefined) { if (await guard(async () => { await api.download('/api/export.csv', downloadName('export', todayIso(), S.jobs.length)); return true; })) toast('Spreadsheet downloaded.'); return; }
   else if (d.usePhone !== undefined) { (window as unknown as { __JL_CONNECT__?: { useThisPhone: () => void } }).__JL_CONNECT__?.useThisPhone(); location.reload(); return; }
   else if (d.delInterview && S.sel !== null) { const j = await guard(() => api.delInterview(S.sel!, Number(d.delInterview))); if (j) { setDetail(j); toast('Interview removed.'); await reload(); } return; }
   else if (d.fillLink !== undefined) { await fillFromLink(t as HTMLButtonElement); return; }
@@ -803,7 +812,7 @@ document.addEventListener('click', async (ev) => {
   else if (d.backup !== undefined) {
     // Issue #212: a successful download records today as the last backup, so the Data tab can show
     // when it was made and stop nudging until it goes stale. The demo build stores nothing.
-    if (await guard(async () => { await api.download('/api/backup', 'jobledger-backup.json'); return true; })) {
+    if (await guard(async () => { await api.download('/api/backup', downloadName('backup', todayIso(), S.jobs.length)); return true; })) {
       if (MODE !== 'demo') { markBackup(); render(); }
       toast('Backup downloaded.');
     }

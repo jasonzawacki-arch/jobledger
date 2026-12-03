@@ -1,4 +1,4 @@
-import json, threading, time, unittest, urllib.error, urllib.request
+import json, re, threading, time, unittest, urllib.error, urllib.request
 import uvicorn
 from jobledger.api import make_app
 
@@ -20,6 +20,13 @@ class Server:
         try:
             with urllib.request.urlopen(req) as r: raw = r.read(); return r.status, raw
         except urllib.error.HTTPError as e: return e.code, e.read()
+
+    def header(self, path, name):
+        """A response header value, or None. Used where the header is the thing under test."""
+        req = urllib.request.Request(self.base + path)
+        try:
+            with urllib.request.urlopen(req) as r: return r.headers.get(name)
+        except urllib.error.HTTPError as e: return e.headers.get(name)
 
 
 def j(res): return res[0], json.loads(res[1] or b"null")
@@ -104,6 +111,25 @@ class Api(unittest.TestCase):
     def test_ui_missing_is_clear(self):
         st, raw = self.s.call("GET", "/")
         self.assertIn(st, (200, 404))
+
+    def test_backup_and_export_headers_carry_the_local_name(self):
+        # Issue #411: the server's Content-Disposition names the file the way the app's own download
+        # saves it — the local day and the job count — so a curl download lands under the same name.
+        import datetime as dt
+        from jobledger.service import download_name
+        today = self.s.app.state.tracker._today()
+        st, raw = self.s.call("GET", "/api/backup")
+        self.assertEqual(st, 200)
+        jobs = len(json.loads(raw)["jobs"])
+        want = f'attachment; filename="{download_name("backup", today, jobs)}"'
+        self.assertEqual(self.s.header("/api/backup", "Content-Disposition"), want)
+        # the spreadsheet carries the same day and count, with a .csv suffix
+        self.assertEqual(self.s.header("/api/export.csv", "Content-Disposition"),
+                         f'attachment; filename="{download_name("export", today, jobs)}"')
+        # and the name shape pins the reading: jobledger-<kind>-YYYY-MM-DD-<N>jobs.<ext>
+        for kind, ext in (("backup", "json"), ("export", "csv")):
+            self.assertRegex(self.s.header("/api/backup" if kind == "backup" else "/api/export.csv", "Content-Disposition"),
+                             re.compile(rf'^attachment; filename="jobledger-{kind}-\d{{4}}-\d{{2}}-\d{{2}}-\d+jobs?\.{ext}"$'))
 
 
 class Auth(unittest.TestCase):

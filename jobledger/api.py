@@ -184,12 +184,14 @@ def make_app(db_path: str = ":memory:", token: Optional[str] = None, static_dir:
     async def pulse(req):
         return JSONResponse(tracker.pulse())
 
+    # Issue #411: the header names the file the way the app saves it (the local day and the job count),
+    # so a download taken with curl or a link lands under the same name as one taken in the page.
     async def export_csv(req):
         return PlainTextResponse(tracker.export_csv(), media_type="text/csv",
-                                 headers={"Content-Disposition": 'attachment; filename="jobledger.csv"'})
+                                 headers={"Content-Disposition": f'attachment; filename="{tracker.export_filename()}"'})
 
     async def backup(req):
-        return JSONResponse(tracker.backup(), headers={"Content-Disposition": 'attachment; filename="jobledger-backup.json"'})
+        return JSONResponse(tracker.backup(), headers={"Content-Disposition": f'attachment; filename="{tracker.backup_filename()}"'})
 
     async def restore(req):
         return JSONResponse(tracker.restore(await body(req)))
