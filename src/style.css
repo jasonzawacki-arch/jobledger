@@ -339,3 +339,12 @@ a.btn:not(.job-link) { color: var(--ink); } a.btn { display: inline-flex; align-
   button:focus-visible, a:focus-visible,
   input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
 }
+
+/* ---- Issue #263: the close toast offers Undo */
+/* The toast itself keeps pointer-events: none so a message never covers a control; only the Undo
+   button takes a tap. The button is a plain, labelled <button>, so Tab reaches it and TalkBack
+   reads its name like any other. */
+.toast.undo { display: flex; align-items: center; gap: 12px; text-align: left; }
+.toast-undo { pointer-events: auto; flex: none; border: 1px solid currentColor; background: none; color: inherit; font: inherit; font-weight: 600; border-radius: 8px; padding: 4px 10px; text-decoration: underline; text-underline-offset: 2px; }
+.toast-undo:focus-visible { outline: 2px solid var(--bg); outline-offset: 2px; }
+@media (max-width: 560px) { .toast-undo { min-height: 48px; min-width: 48px; } }

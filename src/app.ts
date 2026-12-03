@@ -69,6 +69,21 @@ const toastEl = document.getElementById('toast') as HTMLElement;
 const stColor = (i: number) => `var(--st${i})`;
 let toastTimer: number | undefined;
 let toastFrame: number | undefined;
+/** What the toast's Undo button does while it is on screen (Issue #263), or null when it has none. */
+let toastUndo: (() => void) | null = null;
+/** How long a toast that offers Undo stays: long enough to notice a mis-tap and reach the button. */
+const UNDO_MS = 6000;
+/** Clears the region now and forgets any pending Undo, so a button that is no longer on screen
+    can never fire. Cancels the pending frame and the dismiss timer, so no earlier call can cut
+    the next message short. */
+function clearToast(): void {
+  clearTimeout(toastTimer);
+  toastTimer = undefined;
+  if (toastFrame !== undefined) { window.cancelAnimationFrame(toastFrame); toastFrame = undefined; }
+  toastUndo = null;
+  toastEl.classList.remove('on', 'undo');
+  toastEl.textContent = '';
+}
 /* Issue #112: a role=status live region is announced only when its content changes, so the
    second of two identical messages ('Saved.', 'Saved.') went unspoken, and a message that
    replaced one still on screen could be swallowed with it. Clear the region now and set the
@@ -78,15 +93,26 @@ let toastFrame: number | undefined;
    The region is hidden while it is empty and shown in the same frame that sets its text, so
    a box with no words in it is never painted. */
 function toast(msg: string): void {
-  clearTimeout(toastTimer);
-  if (toastFrame !== undefined) window.cancelAnimationFrame(toastFrame);
-  toastEl.classList.remove('on');
-  toastEl.textContent = '';
+  clearToast();
   toastFrame = window.requestAnimationFrame(() => {
     toastFrame = undefined;
     toastEl.textContent = msg;
     toastEl.classList.add('on');
     toastTimer = window.setTimeout(() => toastEl.classList.remove('on'), Math.max(2200, msg.length * 45));
+  });
+}
+/** A toast that carries Undo (Issue #263). The button is a real, labelled control inside the same
+    status region, so Tab reaches it and TalkBack reads "Undo" with the message; the offer stands
+    for UNDO_MS rather than the plain message's shorter hold, because it is there to be taken. */
+function toastUndoable(msg: string, undo: () => void): void {
+  clearToast();
+  toastUndo = undo;
+  toastFrame = window.requestAnimationFrame(() => {
+    toastFrame = undefined;
+    toastEl.classList.add('undo');
+    toastEl.innerHTML = `${esc(msg)}<button class="toast-undo" type="button" data-toast-undo aria-label="Undo. ${esc(msg)}">Undo</button>`;
+    toastEl.classList.add('on');
+    toastTimer = window.setTimeout(clearToast, UNDO_MS);
   });
 }
 const active = () => S.jobs.filter((j) => !j.closed_reason);
@@ -595,6 +621,18 @@ async function moveTo(id: number, stage: number): Promise<void> {
   if (j) { setDetail(j); toast(`Moved to ${STAGES[stage]}.`); haptic('tick'); } // H-3: a stage move is a light tick
   await reload();
 }
+/* Issue #263: closing a job is one tap beside Edit and Delete, and easy to hit by mistake on a
+   phone, so the toast that follows it offers Undo for a few seconds. The undo is the ordinary
+   reopen: the job comes back at the stage it was in, and the history gains only the 'reopened'
+   event the Reopen button already writes, next to the 'closed' one. No haptic fires on the undo;
+   closing keeps whatever haptics it had. */
+function closeWithUndo(id: number, reason: string): void {
+  toastUndoable(`Marked ${CLOSED_LABEL[reason]}.`, async () => {
+    const j = await guard(() => api.reopen(id));
+    if (j) { if (S.sel === id) setDetail(j); toast('Back on your board.'); }
+    await reload();
+  });
+}
 /* Issue #19: render() replaces the board DOM, so a focused Move button or menu
    item is detached and focus would fall to <body>. Restore it explicitly:
    opening a menu (role="menu") moves focus to its first item — the ARIA menu
@@ -613,9 +651,15 @@ function formData(f: HTMLFormElement): Record<string, unknown> {
 }
 
 document.addEventListener('click', async (ev) => {
-  const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-view],[data-open],[data-go],[data-add],[data-cancel-form],[data-toggle-closed],[data-stage],[data-advance],[data-close],[data-reopen],[data-edit],[data-delete],[data-delete-yes],[data-delete-no],[data-fu-clear],[data-follow-up-tomorrow],[data-export-csv],[data-backup],[data-restore-yes],[data-restore-no],[data-signout],[data-contacted],[data-del-contact],[data-del-prep],[data-prep-defaults],[data-draft],[data-draft-close],[data-copy-draft],[data-suggest],[data-copy-suggestion],[data-key-remove],[data-search-clear],[data-ics],[data-ics-all],[data-fill-link],[data-paste-posting],[data-del-interview],[data-use-phone],[data-gs-on],[data-gs-now],[data-gs-off],[data-gs-ch],[data-move],[data-move-to],[data-jump],[data-update-dismiss],[data-card-fu],[data-card-contacted]');
+  const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-view],[data-open],[data-go],[data-add],[data-cancel-form],[data-toggle-closed],[data-stage],[data-advance],[data-close],[data-reopen],[data-edit],[data-delete],[data-delete-yes],[data-delete-no],[data-fu-clear],[data-follow-up-tomorrow],[data-export-csv],[data-backup],[data-restore-yes],[data-restore-no],[data-signout],[data-contacted],[data-del-contact],[data-del-prep],[data-prep-defaults],[data-draft],[data-draft-close],[data-copy-draft],[data-suggest],[data-copy-suggestion],[data-key-remove],[data-search-clear],[data-ics],[data-ics-all],[data-fill-link],[data-paste-posting],[data-del-interview],[data-use-phone],[data-gs-on],[data-gs-now],[data-gs-off],[data-gs-ch],[data-move],[data-move-to],[data-jump],[data-update-dismiss],[data-card-fu],[data-card-contacted],[data-toast-undo]');
   if (!t) return;
   const d = t.dataset;
+  if (d.toastUndo !== undefined) { // Issue #263: the toast's Undo; captured first because clearing dates it
+    const act = toastUndo;
+    clearToast();
+    if (act) void act();
+    return;
+  }
   if (d.followUpTomorrow !== undefined && S.sel !== null) {
     const when = plusDaysIso(1);
     const j = await guard(() => api.update(S.sel!, { follow_up_on: when }));
@@ -679,7 +723,12 @@ document.addEventListener('click', async (ev) => {
     if (!S.detail.closed_reason && S.detail.stage < STAGES.length - 1) await moveTo(S.sel, S.detail.stage + 1);
     return;
   }
-  else if (d.close && S.sel !== null) { const j = await guard(() => api.close(S.sel!, d.close!)); if (j) { setDetail(j); toast('Moved off your board.'); } await reload(); return; }
+  else if (d.close && S.sel !== null) {
+    const id = S.sel, reason = d.close;
+    const j = await guard(() => api.close(id, reason));
+    if (j) { setDetail(j); closeWithUndo(id, reason); }
+    await reload(); return;
+  }
   else if (d.reopen !== undefined && S.sel !== null) { const j = await guard(() => api.reopen(S.sel!)); if (j) { setDetail(j); toast('Back on your board.'); } await reload(); return; }
   else if (d.edit !== undefined) { S.form = 'edit'; S.error = ''; }
   else if (d.delete !== undefined) S.confirmDelete = true;

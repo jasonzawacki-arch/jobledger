@@ -161,6 +161,88 @@ class UI(unittest.TestCase):
         self.assertEqual(pg.locator(".card").count(), 0)
         self.assertEqual(self.errors, [])
 
+    def test_close_offers_undo_to_reopen(self):
+        # Issue #263: closing a job is one tap beside other buttons, easy to hit by mistake on
+        # a phone. The toast that follows carries a labelled Undo for ~6 seconds; tapping it
+        # runs the ordinary reopen, so the job comes back at the stage it was in and the history
+        # gains only the close and reopen the user would have written by hand. The close today
+        # fires no haptic (RB-1 lists it as still owing one), and the Undo fires none either.
+        stub = """
+            window.__vibes = [];
+            Object.defineProperty(navigator, 'vibrate', { configurable: true,
+                value: function (pattern) { window.__vibes.push(pattern); return true; } });
+        """
+        ctx = self.browser.new_context(viewport={"width": 1280, "height": 900})
+        ctx.add_init_script(script=stub)
+        pg = ctx.new_page()
+        pg.on("pageerror", lambda e: self.errors.append(str(e)))
+        pg.goto(self.s.base + "/")
+        pg.wait_for_selector(".board")
+        try:
+            self.add(pg, "Undo Co", "Analyst")
+            pg.click(".card >> text=Undo Co")
+            pg.click("[data-stage='2']")
+            pg.wait_for_selector(".tl >> text=Moved from Applied to Screen")
+            # close as rejected; the toast carries the exact words plus an Undo action
+            pg.click("[data-close=rejected]")
+            pg.wait_for_function("document.getElementById('toast').textContent.startsWith('Marked Rejected.')")
+            undo = pg.locator("[data-toast-undo]")
+            self.assertTrue(undo.is_visible())
+            self.assertEqual(undo.inner_text(), "Undo")
+            self.assertIn("Undo", undo.get_attribute("aria-label"))
+            # the close keeps its current behaviour: no haptic fired (nothing to preserve)
+            self.assertEqual(pg.evaluate("window.__vibes.slice()"), [])
+            closed = self.listed("Undo Co")
+            self.assertEqual((closed["closed_reason"], closed["stage"]), ("rejected", 2))
+            # tap Undo: the job is back on the board at Screen, the reason is gone
+            undo.click()
+            pg.wait_for_function("!document.querySelector('[data-toast-undo]')")
+            self.assertEqual(pg.evaluate("window.__vibes.slice()"), [])  # and Undo never fires one
+            back = self.listed("Undo Co")
+            self.assertEqual((back["closed_reason"], back["stage"]), (None, 2))
+            pg.wait_for_selector("#toast >> text=Back on your board.")
+            # only the close and reopen are in the history: no invented event from the Undo path
+            _, raw = self.s.call("GET", "/api/jobs/%d" % back["id"])
+            kinds = [e["kind"] for e in json.loads(raw)["events"] if e["kind"] in ("closed", "reopened")]
+            self.assertEqual(kinds, ["reopened", "closed"])  # newest first, the API's own order
+        finally:
+            ctx.close()
+        self.assertEqual(self.errors, [])
+
+    def test_close_undo_is_keyboard_reachable(self):
+        # Issue #263: the Undo is a real labelled button, so Tab reaches it and Enter activates
+        # it — a keyboard path, not a mouse-only shortcut.
+        pg = self.page()
+        self.add(pg, "Kbd Undo Co", "Analyst")
+        pg.click(".card >> text=Kbd Undo Co")
+        pg.click("[data-close=ghosted]")
+        pg.wait_for_function("document.querySelector('[data-toast-undo]')")
+        pg.focus("[data-toast-undo]")
+        self.assertTrue(pg.evaluate("document.activeElement.matches('[data-toast-undo]')"))
+        pg.keyboard.press("Enter")
+        pg.wait_for_function("!document.querySelector('[data-toast-undo]')")
+        self.assertEqual(self.listed("Kbd Undo Co")["closed_reason"], None)
+        self.assertEqual(self.errors, [])
+
+    def test_close_undo_offer_expires_on_its_own(self):
+        # Issue #263: the Undo offer stands for about six seconds. Left alone, it clears itself
+        # so the toast cannot sit forever, and the close stands.
+        pg = self.page()
+        self.add(pg, "Expire Co", "Analyst")
+        pg.click(".card >> text=Expire Co")
+        pg.click("[data-close=withdrawn]")
+        pg.wait_for_function("document.querySelector('[data-toast-undo]')")
+        start = pg.evaluate("performance.now()")
+        # four seconds in, the offer is still there to be tapped
+        pg.wait_for_function("(t) => performance.now() - t >= 4000", arg=start)
+        self.assertTrue(pg.locator("[data-toast-undo]").is_visible())
+        # six seconds in, it is gone without anyone tapping, and the close stands
+        pg.wait_for_function("!document.querySelector('[data-toast-undo]')", timeout=5000)
+        elapsed = pg.evaluate("(t) => performance.now() - t", arg=start)
+        self.assertGreaterEqual(elapsed, 5500)
+        self.assertEqual(self.listed("Expire Co")["closed_reason"], "withdrawn")
+        self.assertEqual(self.errors, [])
+
     def test_resume_match_flow(self):
         pg = self.page()
         pg.click("[data-add]")
