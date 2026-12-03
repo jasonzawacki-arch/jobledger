@@ -5,6 +5,7 @@
 import { match as runMatch } from './matcher';
 import { DEFAULT_MODEL, SYSTEM, diffParts, guard } from './rewrite';
 import { gateMessage, importGateMessage, isPro } from '../pro';
+import { userTimeZone } from '../util';
 
 export interface JobRow {
   id: number; company: string; title: string; location: string; pay: string; url: string; posted_on: string; description: string; source: string;
@@ -118,6 +119,11 @@ const compact = (d: Date): string => `${d.getFullYear()}${pad(d.getMonth() + 1)}
 const utcStamp = (d: Date): string => d.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
 
 // ---------- calendar
+/** The zone an interview's calendar file names: the tz the app sent with the download, else this
+ *  device's own zone — the one the floating local times were typed in. */
+export const calendarZone = (tz?: string | null): string => (tz ?? '').trim() || userTimeZone() || 'unknown';
+/** The DESCRIPTION line an interview event adds, so a reminder that moved after a trip says why. */
+export const interviewZoneNote = (zone: string): string => `Time shown in your phone's zone when exported: ${zone}`;
 function gcal(text: string, start: Date, end: Date, details: string, location?: string): string {
   const q = new URLSearchParams({ action: 'TEMPLATE', text, dates: `${compact(start)}/${compact(end)}`, details });
   if (location) q.set('location', location);
@@ -276,10 +282,11 @@ export class Engine {
     lines.push('From JobLedger.');
     return lines.join('\n');
   }
-  private interviewDetails(i: InterviewRow, url: string): string {
+  private interviewDetails(i: InterviewRow, url: string, zone?: string): string {
     const lines: string[] = [];
     if (i.place) lines.push(`Where: ${i.place}`);
     if (/^https?:\/\//.test(url)) lines.push(`Posting: ${url}`);
+    if (zone) lines.push(interviewZoneNote(zone));
     lines.push('From JobLedger.');
     return lines.join('\n');
   }
@@ -512,7 +519,8 @@ export class Engine {
   matchJob(id: number) { return runMatch(this.row(id).description, this.d.resume); }
 
   // ---------- files
-  calendar(jobId: number | null): string {
+  calendar(jobId: number | null, tz?: string | null): string {
+    const zone = calendarZone(tz);
     let jobs: ReturnType<Engine['getJob']>[], interviews: ReturnType<Engine['upcoming']>;
     if (jobId !== null) {
       const job = this.getJob(jobId);
@@ -533,8 +541,9 @@ export class Engine {
     }
     for (const iv of interviews) {
       const s = parseLocal(iv.starts_at), e = new Date(s.getTime() + iv.minutes * 60000), title = `${iv.label || 'Interview'}: ${iv.title} at ${iv.company}`;
+      const details = this.interviewDetails(iv as unknown as InterviewRow, iv.url, zone);
       L.push('BEGIN:VEVENT', `UID:jobledger-interview-${iv.id}@jobledger.local`, `DTSTAMP:${stamp}`, `DTSTART:${utcStamp(s)}`, `DTEND:${utcStamp(e)}`,
-        `SUMMARY:${icsEsc(title)}`, `DESCRIPTION:${icsEsc(this.interviewDetails(iv as unknown as InterviewRow, iv.url))}`);
+        `SUMMARY:${icsEsc(title)}`, `DESCRIPTION:${icsEsc(details)}`);
       if (iv.place) L.push(`LOCATION:${icsEsc(iv.place)}`);
       L.push('BEGIN:VALARM', 'ACTION:DISPLAY', `DESCRIPTION:${icsEsc(title)}`, 'TRIGGER:-PT60M', 'END:VALARM', 'END:VEVENT');
     }
@@ -772,7 +781,7 @@ export class Engine {
     if (path === '/api/restore') { if (this.demo) sandbox('Restoring a backup'); const c = this.restore(body); this.restoredSync = true; return this.changed(c); }
     if (path === '/api/export.csv') { if (this.demo) sandbox('Downloading files'); return { status: 200, text: this.exportCsv(), type: 'text/csv', filename: 'jobledger.csv' }; }
     if (path === '/api/backup') { if (this.demo) sandbox('Downloading files'); return { status: 200, text: JSON.stringify(this.backup()), type: 'application/json', filename: 'jobledger-backup.json' }; }
-    if (path === '/api/calendar.ics') { if (this.demo) sandbox('Downloading files'); return { status: 200, text: this.calendar(null), type: 'text/calendar', filename: 'jobledger-follow-ups.ics' }; }
+    if (path === '/api/calendar.ics') { if (this.demo) sandbox('Downloading files'); return { status: 200, text: this.calendar(null, q.get('tz')), type: 'text/calendar', filename: 'jobledger-follow-ups.ics' }; }
     const m = /^\/api\/jobs\/(\d+)(\/.*)?$/.exec(path);
     if (!m) throw new Missing();
     const id = Number(m[1]), rest = m[2] ?? '';
@@ -786,7 +795,7 @@ export class Engine {
     if (rest === '/close') return this.changed(this.close(id, (body as { reason?: unknown } | null)?.reason));
     if (rest === '/reopen') { const r = this.row(id); return this.changed(r.closed_reason !== null ? this.move(id, r.stage) : this.getJob(id)); }
     if (rest === '/match') return { status: 200, json: this.matchJob(id) };
-    if (rest === '/calendar.ics') { if (this.demo) sandbox('Downloading files'); return { status: 200, text: this.calendar(id), type: 'text/calendar', filename: `jobledger-follow-up-${id}.ics` }; }
+    if (rest === '/calendar.ics') { if (this.demo) sandbox('Downloading files'); return { status: 200, text: this.calendar(id, q.get('tz')), type: 'text/calendar', filename: `jobledger-follow-up-${id}.ics` }; }
     if (rest === '/rewrite') {
       if (this.demo) throw new Bad('Wording suggestions need the phone app or the full app, with your own API key.');
       return this.rewrite(id, (headers.get('x-anthropic-key') ?? '').trim(), body);

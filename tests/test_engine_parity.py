@@ -2,7 +2,7 @@
 what a stage value is: a whole number from 0 to 4. Anything else — a string, a float, a boolean, a
 number past either end — is refused with the same words, whichever route carries it and whatever the
 job's status. The TypeScript half is skipped when Node is not installed."""
-import json, shutil, subprocess, sys, unittest
+import json, os, shutil, subprocess, sys, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -15,6 +15,15 @@ MESSAGE = "stage must be a number from 0 to 4"
 
 BAD = [5, -1, 4.5, -0.5, 2.5, "2", "0", True, False, None, [], {}]
 GOOD = [0, 1, 2, 3, 4]
+
+
+def run_ts(fn, calls, env=None):
+    """Run a module function on JSON input through tools/ts_eval.mjs, the same way the parity tests do."""
+    out = subprocess.run([NODE, str(ROOT / "tools/ts_eval.mjs"), str(ROOT / "src/engine/local.ts"), fn],
+                         input=json.dumps(calls), capture_output=True, text=True, timeout=120, cwd=ROOT, env=env)
+    if out.returncode:
+        raise AssertionError(out.stderr)
+    return json.loads(out.stdout)
 
 
 class StageRule(unittest.TestCase):
@@ -74,11 +83,27 @@ class StageRuleParity(unittest.TestCase):
     def test_the_phone_engine_refuses_the_same_values_with_the_same_words(self):
         """Engine.move and Engine.updateJob throw exactly what stageError() names, so proving it here
         proves what /api/jobs/:id/move and a PATCH answer on the phone."""
-        out = subprocess.run([NODE, str(ROOT / "tools/ts_eval.mjs"), str(ROOT / "src/engine/local.ts"), "stageError"],
-                             input=json.dumps([[v] for v in BAD + GOOD]), capture_output=True, text=True, timeout=120, cwd=ROOT)
-        if out.returncode:
-            raise AssertionError(out.stderr)
-        self.assertEqual(json.loads(out.stdout), [MESSAGE] * len(BAD) + [None] * len(GOOD))
+        self.assertEqual(run_ts("stageError", [[v] for v in BAD + GOOD]), [MESSAGE] * len(BAD) + [None] * len(GOOD))
+
+
+@unittest.skipUnless(NODE, "needs node")
+class InterviewZoneNote(unittest.TestCase):
+    """An interview's .ics DESCRIPTION now names the zone its floating local times belong to, so a
+    reminder that moved after a trip has its cause on record. The zone is the tz the app sends with
+    the download, else the device's own resolved zone — read from Intl, fixed here through TZ."""
+
+    def test_the_note_states_the_zone_in_the_words_the_item_asks_for(self):
+        self.assertEqual(run_ts("interviewZoneNote", [["America/New_York"], ["UTC"]]), [
+            "Time shown in your phone's zone when exported: America/New_York",
+            "Time shown in your phone's zone when exported: UTC",
+        ])
+
+    def test_the_zone_is_the_one_the_download_carries_and_else_the_device_zone(self):
+        # A tz parameter wins: it is the zone the app showed the times in. Without one, the device's
+        # own resolved zone is named — fixed here with the same TZ hook, not guessed from the caller.
+        env = {**os.environ, "TZ": "Asia/Tokyo"}
+        self.assertEqual(run_ts("calendarZone", [["Europe/Paris"], [""], [None]], env=env),
+                         ["Europe/Paris", "Asia/Tokyo", "Asia/Tokyo"])
 
 
 if __name__ == "__main__":
