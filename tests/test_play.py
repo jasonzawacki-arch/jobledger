@@ -2,16 +2,25 @@
 server-connect / install-instructions / API-key / sync panels are hidden (N-5, Req. 6), and the
 free-tier Pro gate fires at addJob in the Play build only (Req. 5). Skipped when Playwright or
 the built files are missing."""
-import functools, http.server, json, threading, unittest
+import functools, http.server, json, re, threading, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PLAY = ROOT / "dist" / "play"
 PHONE = ROOT / "dist" / "app"
+PRO_TS = ROOT / "src" / "pro.ts"
+LISTING = ROOT / "docs" / "play-listing-copy.md"
+# docs/DESIGN.md, Decision log 2026-12-02: $9.99 launch, $12.99 list, one-time, no subscription.
+LAUNCH_PRICE = "9.99"
 try:
     from playwright.sync_api import sync_playwright
 except ImportError:  # pragma: no cover
     sync_playwright = None
+
+
+def prices_in(text):
+    """Every $X.XX amount in a text, as bare strings (e.g. '12.99')."""
+    return set(re.findall(r"\$(\d+\.\d{2})", text))
 
 
 class Static:
@@ -304,3 +313,40 @@ class PrivacyPage(unittest.TestCase):
         ]:
             self.assertIn(claim, text, f"privacy page must state: {claim}")
         self.assertNotIn("AI-powered", text)
+
+
+@unittest.skipUnless(LISTING.exists(), "needs docs/play-listing-copy.md")
+class ListingCopy(unittest.TestCase):
+    """The Play listing must quote the same Pro price and free cap as the app (#385). A store page
+    quoting one price while the Pro gate in src/pro.ts quotes another (or a different cap) makes the
+    two disagree. src/pro.ts is the source of truth for the list price and FREE_JOB_CAP; the launch
+    price is Jason's 2026-12-02 ruling (docs/DESIGN.md: $9.99 launch, $12.99 list)."""
+
+    def setUp(self):
+        self.listing = LISTING.read_text(encoding="utf-8")
+
+    def test_list_price_matches_pro_ts(self):
+        # The list price the listing names must be the price src/pro.ts ships (PRO_PRICE_TEXT from
+        # #362 once it lands, else the literal in the gate messages).
+        m = re.search(r"list price is \$(\d+\.\d{2})", self.listing)
+        self.assertIsNotNone(m, "the listing must note the list price that applies after launch")
+        self.assertIn(m.group(1), prices_in(PRO_TS.read_text(encoding="utf-8")),
+                      "the listing's list price must match the price in src/pro.ts")
+
+    def test_names_the_launch_price(self):
+        self.assertRegex(self.listing, r"\$" + re.escape(LAUNCH_PRICE) + r"\s+launch price",
+                         "the listing must state the $9.99 launch price and mark it 'launch price'")
+
+    def test_free_cap_matches_pro_ts(self):
+        cap = re.search(r"FREE_JOB_CAP\s*=\s*(\d+)", PRO_TS.read_text(encoding="utf-8"))
+        self.assertIsNotNone(cap, "src/pro.ts must define FREE_JOB_CAP")
+        m = re.search(r"up to (\d+) tracked applications", self.listing)
+        self.assertIsNotNone(m, "the listing must state the free-tier application cap")
+        self.assertEqual(int(m.group(1)), int(cap.group(1)),
+                         "the listing's free cap must match FREE_JOB_CAP in src/pro.ts")
+
+    def test_copy_rules_preserved(self):
+        # item 13: no "AI-powered"; the matching claim stays the 80% held-out eval number.
+        self.assertNotIn("AI-powered", self.listing)
+        self.assertIn("80% of the time", self.listing)
+        self.assertIn("held-out", self.listing)
