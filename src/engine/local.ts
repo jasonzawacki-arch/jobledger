@@ -50,6 +50,15 @@ export const DEFAULT_PREP = [
   'Plan how you will say you are returning to work after a break',
 ];
 const STAGE_MOVE = /^Moved from (\w+) to (\w+)\.$/;
+/** What a refused stage value says. The Python service (Tracker._check_stage) answers with these same words. */
+export const STAGE_ERROR = 'stage must be a number from 0 to 4';
+
+/** Why a stage value is not one of the five stages, or null when it is. The one rule for a stage value,
+ *  so every route rejects the same things with the same message — the twin of Tracker._check_stage:
+ *  a string, a float, a boolean or a number past either end is refused, on /api/jobs/:id/move and on a PATCH alike. */
+export function stageError(stage: unknown): string | null {
+  return typeof stage === 'number' && Number.isInteger(stage) && stage >= 0 && stage <= 4 ? null : STAGE_ERROR;
+}
 
 class Bad extends Error { status = 400; }
 class Missing extends Error { status = 404; constructor(m = 'Not found') { super(m); } }
@@ -165,10 +174,10 @@ export class Engine {
     if (typeof v !== 'string' || !isDate(v)) throw new Bad('follow_up_on must be a date like 2026-10-24');
     return v;
   }
-  /** The one rule for a stage value, so every caller rejects the same things with the same message. */
   private static stage(stage: unknown): number {
-    if (typeof stage !== 'number' || !Number.isInteger(stage) || stage < 0 || stage > 4) throw new Bad('stage must be a number from 0 to 4');
-    return stage;
+    const why = stageError(stage);
+    if (why !== null) throw new Bad(why);
+    return stage as number; // stageError clears only a whole number from 0 to 4
   }
 
   // ---------- views (same fields as Tracker._view and get_job)
