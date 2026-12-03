@@ -20,6 +20,17 @@ export const whenLocal = (iso: string, withWeekday = true): string => {
   const [hh, mm] = (t || '00:00').split(':').map(Number);
   return new Date(y, m - 1, day, hh, mm).toLocaleString(undefined, { ...(withWeekday ? { weekday: 'short' } : {}), month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 };
+/** Date label for a local wall-clock timestamp: Today, Tomorrow, or the usual weekday/date. */
+export const relativeDay = (iso: string, now = new Date()): string => {
+  const [d] = iso.split('T');
+  const [y, m, day] = d.split('-').map(Number);
+  const target = new Date(y, m - 1, day);
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const delta = Math.round((target.getTime() - today.getTime()) / 86400000);
+  if (delta === 0) return 'Today';
+  if (delta === 1) return 'Tomorrow';
+  return target.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+};
 /** The viewer's own time zone, e.g. "America/New_York"; empty if the browser does not say. */
 export const userTimeZone = (): string => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch { return ''; } };
 /** "20261017T090000" read as wall-clock time where the viewer is -> "20261017T130000Z" (UTC). */

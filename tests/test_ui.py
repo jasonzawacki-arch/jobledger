@@ -1,5 +1,6 @@
 """Browser tests: drive the real UI against a real server. Skipped when Playwright or the built UI is missing."""
 import json, os, re, sys, tempfile, unittest
+import subprocess
 from pathlib import Path
 
 # `python3 tests/test_ui.py` puts tests/ (not the repo root) on sys.path; add the root so
@@ -50,6 +51,19 @@ def utc_stamp(pg, y, mo, d, h, mi):
     import datetime as dt, zoneinfo
     tz = pg.evaluate("Intl.DateTimeFormat().resolvedOptions().timeZone")
     return dt.datetime(y, mo, d, h, mi, tzinfo=zoneinfo.ZoneInfo(tz)).astimezone(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+
+
+class RelativeDay(unittest.TestCase):
+    def test_injected_now_midnight_and_month_end(self):
+        source = Path(__file__).resolve().parent.parent / "src" / "util.ts"
+        script = r'''const fs=require("fs"),vm=require("vm"),ts=require("typescript");
+const code=ts.transpileModule(fs.readFileSync(process.argv[1],"utf8"),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText;
+const exports={}; vm.runInNewContext(code,{exports,require});
+const f=exports.relativeDay;
+const now=new Date(2026,0,31,23,59);
+process.stdout.write([f("2026-01-31T23:59",now),f("2026-02-01T00:00",now),f("2026-02-02T00:00",now)].join("\n"));'''
+        result = subprocess.run(["node", "-e", script, str(source)], check=True, capture_output=True, text=True)
+        self.assertEqual(result.stdout.splitlines(), ["Today", "Tomorrow", "Mon, Feb 2"])
 
 
 @unittest.skipUnless(sync_playwright and DIST.exists(), "needs playwright and `npm run build`")
@@ -447,6 +461,34 @@ class UI(unittest.TestCase):
         pg.click("[data-view=board]"); pg.click(".card >> text=Initech")
         pg.click("[data-del-interview]")
         pg.wait_for_selector("text=No interviews scheduled yet.")
+        self.assertEqual(self.errors, [])
+
+    def test_pulse_interview_relative_day_and_soon(self):
+        import datetime as dt
+        pg = self.page()
+        self.add(pg, "Pulse date Co", "Analyst")
+        job = self.listed("Pulse date Co")
+        now = dt.datetime.now().replace(second=0, microsecond=0)
+        today = now.replace(hour=min(now.hour + 1, 23))
+        tomorrow = (now + dt.timedelta(days=1)).replace(hour=10, minute=0)
+        later = (now + dt.timedelta(days=4)).replace(hour=10, minute=0)
+        interviews = [today, tomorrow, later]
+        # Use the real endpoint so the Pulse rows exercise the same stored wall-clock timestamps.
+        for when in interviews:
+            status, _ = self.s.call("POST", f"/api/jobs/{job['id']}/interviews", {"starts_at": when.strftime("%Y-%m-%dT%H:%M"), "minutes": 30})
+            self.assertEqual(status, 201)
+        pg.reload(); pg.wait_for_selector(".board")
+        pg.click("[data-view=pulse]")
+        pg.wait_for_selector("section:has(h3:text('Coming up')) .fu")
+        rows = pg.locator("section:has(h3:text('Coming up')) .fu")
+        self.assertEqual(rows.count(), 3)
+        texts = [rows.nth(i).inner_text() for i in range(3)]
+        self.assertIn("Today", texts[0])
+        self.assertIn("Soon", texts[0])
+        self.assertIn("Tomorrow", texts[1])
+        self.assertNotIn("Soon", texts[1])
+        self.assertNotIn("Today", texts[2])
+        self.assertNotIn("Tomorrow", texts[2])
         self.assertEqual(self.errors, [])
 
     def test_pulse_weekly_comparison_line(self):
