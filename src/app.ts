@@ -608,7 +608,7 @@ document.addEventListener('click', async (ev) => {
     return;
   }
   else if (d.keyRemove !== undefined) { setAiKey(''); S.rewrites = {}; toast('Key removed.'); }
-  else if (d.exportCsv !== undefined) { await guard(() => api.download('/api/export.csv', 'jobledger.csv')); return; }
+  else if (d.exportCsv !== undefined) { if (await guard(async () => { await api.download('/api/export.csv', 'jobledger.csv'); return true; })) toast('Spreadsheet downloaded.'); return; }
   else if (d.usePhone !== undefined) { (window as unknown as { __JL_CONNECT__?: { useThisPhone: () => void } }).__JL_CONNECT__?.useThisPhone(); location.reload(); return; }
   else if (d.delInterview && S.sel !== null) { const j = await guard(() => api.delInterview(S.sel!, Number(d.delInterview))); if (j) { setDetail(j); toast('Interview removed.'); await reload(); } return; }
   else if (d.fillLink !== undefined) { await fillFromLink(t as HTMLButtonElement); return; }
@@ -620,7 +620,7 @@ document.addEventListener('click', async (ev) => {
     }
     return;
   }
-  else if (d.ics !== undefined && S.sel !== null) { await guard(() => api.download(`/api/jobs/${S.sel}/calendar.ics?tz=${encodeURIComponent(userTimeZone())}`, `jobledger-follow-up-${S.sel}.ics`)); return; }
+  else if (d.ics !== undefined && S.sel !== null) { if (await guard(async () => { await api.download(`/api/jobs/${S.sel}/calendar.ics?tz=${encodeURIComponent(userTimeZone())}`, `jobledger-follow-up-${S.sel}.ics`); return true; })) toast('Calendar file downloaded.'); return; }
   else if (d.icsAll !== undefined) {
     if (!S.jobs.some((j) => !j.closed_reason && j.reminder_on)) { toast('No open jobs have a follow-up yet.'); return; }
     if (await guard(async () => { await api.download(`/api/calendar.ics?tz=${encodeURIComponent(userTimeZone())}`, 'jobledger-follow-ups.ics'); return true; })) toast('Calendar file downloaded.'); return;
