@@ -449,6 +449,45 @@ class UI(unittest.TestCase):
         pg.wait_for_selector("text=No interviews scheduled yet.")
         self.assertEqual(self.errors, [])
 
+    def test_interview_where_without_a_scheme_is_a_join_link(self):
+        # Issue #423: people paste the Where as their invite worded it ('meet.google.com/abc-defg-hij',
+        # 'zoom.us/j/123456'), so a scheme-less video host is a Join link opening over https — while a
+        # street address, or anything with a space in it, stays plain text. Only the rendering changes:
+        # the stored place, the Google Calendar link and the .ics LOCATION keep the raw string.
+        from urllib.parse import urlparse, parse_qs
+        pg = self.page()
+        self.add(pg, "Meetco", "Analyst")
+        pg.click(".card >> text=Meetco")
+        pg.fill("[data-interview-form] input[name=starts_at]", "2031-05-06T14:30")
+        pg.fill("[data-interview-form] input[name=place]", "meet.google.com/abc-defg-hij")
+        pg.click("[data-interview-form] button[type=submit]")
+        pg.wait_for_selector("text=Join link")
+        link = pg.locator("section:has(h3:text('Interviews')) a:has-text('Join link')")
+        self.assertEqual(link.count(), 1)
+        self.assertEqual(link.get_attribute("href"), "https://meet.google.com/abc-defg-hij")
+        self.assertEqual(link.get_attribute("target"), "_blank")
+        self.assertEqual(link.get_attribute("rel"), "noopener noreferrer")
+        # the stored place is the raw string the person pasted
+        job_id = self.listed("Meetco")["id"]
+        _, raw = self.s.call("GET", f"/api/jobs/{job_id}")
+        self.assertEqual(json.loads(raw)["interviews"][0]["place"], "meet.google.com/abc-defg-hij")
+        # the Google Calendar link carries the same raw place as its location
+        cal = urlparse(pg.get_attribute("section:has(h3:text('Interviews')) a.btn", "href"))
+        self.assertEqual(parse_qs(cal.query)["location"], ["meet.google.com/abc-defg-hij"])
+        # and the calendar file's LOCATION is the stored string, not the https:// the page opened
+        _, ics = self.s.call("GET", "/api/calendar.ics")
+        self.assertIn(b"LOCATION:meet.google.com/abc-defg-hij", ics)
+        # a street address is left as text: no Join link, the words are shown
+        pg.click("[data-go=board]")
+        self.add(pg, "Streetco", "Analyst")
+        pg.click(".card >> text=Streetco")
+        pg.fill("[data-interview-form] input[name=starts_at]", "2031-05-07T10:00")
+        pg.fill("[data-interview-form] input[name=place]", "12 Main St")
+        pg.click("[data-interview-form] button[type=submit]")
+        pg.wait_for_selector("text=12 Main St")
+        self.assertEqual(pg.locator("section:has(h3:text('Interviews')) a:has-text('Join link')").count(), 0)
+        self.assertEqual(self.errors, [])
+
     def test_pulse_weekly_comparison_line(self):
         import datetime as dt
         pg = self.page()
