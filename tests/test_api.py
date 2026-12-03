@@ -72,7 +72,8 @@ class Api(unittest.TestCase):
         self.assertTrue(j(c("PATCH", f"/api/jobs/{i}/prep/{pid}", {"done": True}))[1]["prep"][0]["done"])
         self.assertEqual(j(c("POST", f"/api/jobs/{i}/prep", {"text": "One more"}))[0], 201)
         self.assertEqual(c("DELETE", f"/api/jobs/{i}/prep/99999")[0], 404)
-        self.assertEqual(j(c("POST", "/api/import", {"csv": "company,title\nImported Co,Analyst\n"}))[1], {"imported": 1})
+        self.assertEqual(j(c("POST", "/api/import", {"csv": "company,title\nImported Co,Analyst\n"}))[1], {"imported": 1, "skipped": 0})
+        self.assertEqual(j(c("POST", "/api/import", {"csv": "company,title\nImported Co,Analyst\n"}))[1], {"imported": 0, "skipped": 1})
         self.assertEqual(j(c("POST", "/api/import", {"csv": "nope"}))[0], 400)
 
     def test_listed_jobs_carry_their_people(self):
