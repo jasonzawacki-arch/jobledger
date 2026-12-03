@@ -70,7 +70,9 @@ class Api(unittest.TestCase):
         self.assertEqual(j(c("POST", "/api/restore", snap))[0], 200)
         after = j(c("GET", f"/api/jobs/{i}"))[1]
         self.assertEqual(after["closed_reason"], "ghosted")
-        self.assertIn(("note", "Went with an internal candidate"), [(e["kind"], e["text"]) for e in after["events"]])
+        timeline = [(e["kind"], e["text"]) for e in after["events"]]
+        self.assertEqual(timeline.count(("note", "Went with an internal candidate")), 1)
+        self.assertEqual([e["kind"] for e in after["events"]].count("note"), 1)
 
     def test_resume_and_match(self):
         c = self.s.call

@@ -93,6 +93,40 @@ class PhoneAndPythonAgree(unittest.TestCase):
         self.assertEqual(got, want)
 
 
+    def test_contact_interview_and_note_text_finds_its_job_in_both_engines(self):
+        """Item #270: a job found only through a contact name, an interview label or a note must come back
+        from both engines with the same id. Job 4 is closed, so the same answer also shows that closed jobs
+        are searched (the app's 'including closed ones' hint counts them)."""
+        data = sample_data()
+        data["jobs"].append(job(4, "Umbra Labs", "Engineer", location="", stage=2, closed="withdrawn"))
+        data["contacts"].append({"id": 2, "job_id": 4, "name": "Priya Raman", "role": "Hiring manager",
+                                 "email": "priya@umbra.example", "last_contacted_on": ""})
+        data["interviews"].append({"id": 2, "job_id": 4, "starts_at": "2027-01-20T10:00", "minutes": 45,
+                                   "label": "panel loop", "place": "Video"})
+        data["events"].append({"id": 2, "job_id": 4, "at": 1_700_000_000, "kind": "note",
+                               "text": "recruiter said Tuesday"})
+        queries = ["priya raman", "raman", "panel loop", "recruiter said tuesday", "tuesday panel"]
+        got = run_ts("searchJobs", [[data, q] for q in queries])
+        db = Database()
+        self.addCleanup(db.close)
+        t = Tracker(db, lambda: 1_700_000_000.0)
+        t.restore(copy.deepcopy(data))
+        want = [t.search(q) for q in queries]
+        self.assertEqual(want, [[4]] * len(queries))  # the fixture is unambiguous: only job 4 holds these
+        self.assertEqual(got, want)
+
+
+class SearchHint(unittest.TestCase):
+    def test_closed_matches_are_counted_in_the_including_closed_hint(self):
+        """The hint must name closed jobs whenever closed matches are in the count. It used to be hidden
+        whenever the closed list was open, and runSearch opens that list on any closed match, so the hint
+        never appeared on the typing path. Source check, like tests/test_move_guards.py: the hint lives in
+        the browser bundle, which these unit tests do not run."""
+        src = (ROOT / "src/app.ts").read_text()
+        self.assertIn("${c.length ? ', including closed ones' : ''}", src)
+        self.assertNotIn("!S.showClosed ? ', including closed ones'", src)
+
+
 @unittest.skipUnless(NODE, "needs node")
 class Speed(unittest.TestCase):
     def test_2000_jobs_and_40000_events_answer_a_search_in_under_150_ms(self):

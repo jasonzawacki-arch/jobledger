@@ -162,5 +162,46 @@ class FollowUpsDueOrderParity(unittest.TestCase):
         self.assertEqual(ordered, [3, 2, 1])
 
 
+@unittest.skipUnless(NODE, "needs node")
+class UpcomingPrepParity(unittest.TestCase):
+    """Pulse upcoming rows: the phone's prepProgress and Tracker.upcoming_interviews give the same
+    prep_done / prep_total for none, partial and all done, and ignore another job's checklist."""
+
+    def setUp(self):
+        db = Database()
+        self.addCleanup(db.close)
+        self.t = Tracker(db, lambda: CLOCK)
+        self.j = self.t.add_job({"company": "Acme", "title": "Analyst", "stage": 1})
+        self.t.add_interview(self.j["id"], {"starts_at": "2027-01-18T14:30"})
+        self.other = self.t.add_job({"company": "Other", "title": "Dev", "stage": 1})
+        self.t.add_prep(self.other["id"], "Not this job")
+
+    def _engine(self, prep, job_id):
+        out = subprocess.run([NODE, str(ROOT / "tools/ts_eval.mjs"), str(ROOT / "src/engine/local.ts"), "prepProgress"],
+                             input=json.dumps([[prep, job_id]]), capture_output=True, text=True, timeout=120, cwd=ROOT)
+        if out.returncode:
+            raise AssertionError(out.stderr)
+        return json.loads(out.stdout)[0]
+
+    def test_none_partial_and_all_done_match_across_engines(self):
+        jid = self.j["id"]
+        steps = [("none", []), ("partial", [0]), ("all", [0, 1, 2])]
+        for label, done_idx in steps:
+            with self.subTest(label):
+                if label == "none":
+                    for text in ("Research the team", "Practise STAR stories", "Prepare questions"):
+                        self.t.add_prep(jid, text)
+                for n, item in enumerate(self.t.get_job(jid)["prep"]):
+                    self.t.set_prep_done(jid, item["id"], n in done_idx)
+                row = self.t.upcoming_interviews()[0]
+                prep = [{"job_id": jid, "done": p["done"]} for p in self.t.get_job(jid)["prep"]]
+                expected = {"none": (0, 3), "partial": (1, 3), "all": (3, 3)}[label]
+                self.assertEqual((row["prep_done"], row["prep_total"]), expected)
+                self.assertEqual(self._engine(prep, jid), {"prep_done": expected[0], "prep_total": expected[1]})
+        # another job's checklist is not this job's, and a job with no checklist shows nothing
+        self.assertEqual(self._engine([{"job_id": self.other["id"], "done": 1}], jid), {"prep_done": 0, "prep_total": 0})
+        self.assertEqual(self._engine([], jid), {"prep_done": 0, "prep_total": 0})
+
+
 if __name__ == "__main__":
     unittest.main()
