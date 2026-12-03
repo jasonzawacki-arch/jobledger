@@ -2,6 +2,8 @@
 
 These tests read src/style.css directly, so they run without Playwright or a built bundle.
 Issue #112: the toast live region is checked the same way, against src/app.ts and the page template.
+Issue #305: the phone text floor for the pulse chart's week labels is measured through a small
+cascade model over the same file, so the ordering that decides it is checked without a browser.
 """
 import re
 import unittest
@@ -57,6 +59,149 @@ def luminance(hexcolor):
 
     r, g, b = channel(0), channel(2), channel(4)
     return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+# ---- Issue #305: just enough cascade to ask "what font-size does this element get here?" ----
+# src/style.css is flat: plain rules and single-feature @media blocks, no !important, no nesting
+# beyond one level, and no combinator beyond the descendant space. The helpers below model
+# exactly that: a rule counts when its media condition holds and its selector matches, the
+# highest specificity wins, and the later rule wins a tie — the order the browser uses.
+RULE_DECL = re.compile(r"([-\w]+)\s*:\s*([^;]+)")
+MEDIA_WIDTH = re.compile(r"\((max|min)-width:\s*(\d+)px\)")
+COMPOUND = re.compile(r"([a-z][a-z0-9]*)?((?:\.[\w-]+)*)")
+PX = re.compile(r"([\d.]+)px")
+
+
+def nested_blocks(css):
+    """(prelude, body) for every {...} block of a comment-free stylesheet, one level deep."""
+    out, prelude, body, depth = [], "", "", 0
+    for ch in css:
+        if depth == 0:
+            if ch == "{":
+                depth, body = 1, ""
+            else:
+                prelude += ch
+        elif ch == "{":
+            depth += 1
+            body += ch
+        elif ch == "}":
+            depth -= 1
+            if depth:
+                body += ch
+            else:
+                out.append((prelude.strip(), body))
+                prelude = ""
+        else:
+            body += ch
+    if depth:
+        raise AssertionError("src/style.css has an unclosed block")
+    return out
+
+
+def sheet_rules(css):
+    """(media condition or None, selector, declarations) for every rule, in source order.
+
+    A rule inside an @media block keeps the condition's text so the caller can decide whether it
+    holds at a given width; the sheet nests no deeper than that.
+    """
+    out = []
+    for prelude, body in nested_blocks(re.sub(r"/\*.*?\*/", "", css, flags=re.S)):
+        if prelude.startswith("@media"):
+            for inner, inner_body in nested_blocks(body):
+                if inner.startswith("@"):
+                    raise AssertionError("src/style.css nests %s inside an @media block" % inner)
+                out.append((prelude[len("@media"):].strip(), inner, dict(RULE_DECL.findall(inner_body))))
+        elif prelude.startswith("@"):
+            raise AssertionError("src/style.css carries an at-rule this test cannot read: %s" % prelude)
+        else:
+            out.append((None, prelude, dict(RULE_DECL.findall(body))))
+    return out
+
+
+def descendant_parts(selector):
+    """The compounds of a descendant selector, or None for a selector this model doesn't read."""
+    if re.search(r"[>+~*#\[:(]", selector):
+        return None
+    return selector.split()
+
+
+def compound_matches(compound, tag, classes):
+    m = COMPOUND.fullmatch(compound)
+    if not m:
+        return False
+    name, found = m.group(1), re.findall(r"\.([\w-]+)", m.group(2))
+    if name and name != tag:
+        return False
+    return set(found) <= classes
+
+
+def specificity(selector):
+    """(ids, classes/attributes/pseudo-classes, elements) of a selector, as CSS counts them."""
+    ids = len(re.findall(r"#[\w-]+", selector))
+    classes = len(re.findall(r"\.[\w-]+|\[[^\]]*\]|:(?!:)[\w-]+", selector))
+    tags = len(re.findall(r"(?:^|[\s>+~])([a-z][a-z0-9]*)", selector))
+    return (ids, classes, tags)
+
+
+def selects(selector, chain):
+    """Whether a descendant selector matches an element given as [(tag, classes), ...], outermost first."""
+    parts = descendant_parts(selector)
+    if not parts:
+        return False
+
+    def walk(part, at):
+        tag, classes = chain[at]
+        if not compound_matches(parts[part], tag, classes):
+            return False
+        if part == 0:
+            return True
+        return any(walk(part - 1, above) for above in range(at))
+
+    return walk(len(parts) - 1, len(chain) - 1)
+
+
+def media_applies(condition, width):
+    """Whether a rule's media condition holds at a viewport of this width, in CSS px.
+
+    src/style.css writes single-feature conditions. A width query is measured against the
+    viewport; every other feature (prefers-color-scheme, prefers-contrast, forced-colors,
+    prefers-reduced-motion) is treated as off, the state these font measurements are taken in.
+    """
+    if condition is None:
+        return True
+    m = MEDIA_WIDTH.fullmatch(condition)
+    if not m:
+        return False
+    bound, limit = m.group(1), int(m.group(2))
+    return width <= limit if bound == "max" else width >= limit
+
+
+def computed(css, chain, prop, width):
+    """The value the cascade gives prop on that element at that viewport width, or None.
+
+    Only rules whose media condition holds and whose selector matches count; the highest
+    specificity wins, and the later rule wins a tie.
+    """
+    winner, best = None, None
+    for condition, selector, declarations in sheet_rules(css):
+        if prop not in declarations or not media_applies(condition, width):
+            continue
+        for part in selector.split(","):
+            part = part.strip()
+            if not selects(part, chain):
+                continue
+            rank = specificity(part)
+            if best is None or rank >= best:
+                winner, best = declarations[prop].strip(), rank
+    return winner
+
+
+def px_length(value):
+    """A px length as a float; any other value fails the measurement rather than passing silently."""
+    m = PX.fullmatch((value or "").strip())
+    if not m:
+        raise AssertionError("%r is not a px length" % value)
+    return float(m.group(1))
 
 
 def toast_body(src):
@@ -115,6 +260,30 @@ class FlatSurfaces(unittest.TestCase):
         for theme, tokens in self.themes():
             for fg, bg in UI_PAIRS:
                 self.assertGreaterEqual(self.contrast(tokens, fg, bg), 3.0, "%s on %s (%s theme)" % (fg, bg, theme))
+
+
+class PhoneTextFloor(unittest.TestCase):
+    """Issue #305: U-3's 12px phone floor for the pulse chart's week labels.
+
+    The floor was declared in the max-width 560px block, but the base .wk small rule (10.5px) is
+    written later in the file at the same specificity, so it won at every width and a phone still
+    painted the labels at desktop size. These measure the declaration the cascade actually hands
+    the label at a phone width, at the breakpoint, and on desktop."""
+
+    def size(self, width):
+        """The winning font-size, in px, for the small label inside a .wk column at this width."""
+        chain = [("div", {"weeks"}), ("div", {"wk"}), ("small", set())]
+        return px_length(computed(CSS_PATH.read_text(), chain, "font-size", width))
+
+    def test_phone_week_labels_reach_the_12px_floor(self):
+        self.assertGreaterEqual(self.size(390), 12, "390px viewport: .wk small stays under the U-3 floor")
+
+    def test_desktop_week_labels_keep_the_base_size(self):
+        self.assertEqual(self.size(1280), 10.5, "above 560px .wk small keeps its base size")
+
+    def test_the_floor_starts_at_the_560px_breakpoint(self):
+        self.assertGreaterEqual(self.size(560), 12, "the 560px phone block applies at 560")
+        self.assertEqual(self.size(561), 10.5, "one pixel above the phone block keeps the base size")
 
 
 class ToastAnnouncements(unittest.TestCase):

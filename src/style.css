@@ -192,12 +192,12 @@ mark { background: var(--accent-soft); color: var(--ink); border-radius: 4px; pa
   .strip div[data-jump] { cursor: pointer; }
   .strip div[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); border-top-color: var(--c); }
   .strip div[data-jump]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  /* Req. 12 (U-3): small-text floor — 12px labels, 13px hints — at phone widths */
+  /* Req. 12 (U-3): small-text floor — 12px labels, 13px hints — at phone widths.
+     The pulse chart's week labels take that floor further down the file, below their base rule. */
   .strip span { font-size: 12px; }
   .step { font-size: 12px; }
   .mono { font-size: 12px; }
   .tl .kind { font-size: 12px; }
-  .wk small { font-size: 12px; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 
@@ -293,6 +293,11 @@ a.btn:not(.job-link) { color: var(--ink); } a.btn { display: inline-flex; align-
   /* The text controls' 48px width floor, declared after the base input rule above (which
      says min-width: 0) so it is not undone by that rule's later position in the file. */
   input, select, textarea { min-width: 48px; }
+  /* Issue #305: the same ordering trap for the pulse chart's week labels. Their base rule
+     (.wk small, 10.5px) sits above this block at equal specificity, after the U-3 phone block
+     in the theme section, so restating U-3's 12px floor here — below that base rule — is what
+     lets the phone size win. */
+  .wk small { font-size: 12px; }
 }
 
 /* ---- Issue #75: keyboard focus ring, high contrast, and forced colors */
