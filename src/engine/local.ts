@@ -193,6 +193,18 @@ export class Engine {
   }
 
   // ---------- views (same fields as Tracker._view and get_job)
+  /** When each job's latest event happened, keyed by job id, from one pass over the events. Issue #166:
+   *  listJobs used to rescan every event for every job — jobs × events per board render, about 5e8 steps
+   *  at the restore limits (5000 jobs, 100000 events). The board builds this Map once per call and hands
+   *  it to view(), so a render costs jobs + events. */
+  private lastEvents(): Map<number, number> {
+    const last = new Map<number, number>();
+    for (const e of this.d.events) {
+      const seen = last.get(e.job_id);
+      if (seen === undefined || e.at > seen) last.set(e.job_id, e.at);
+    }
+    return last;
+  }
   private nextInterview(jobId: number): string | null {
     const t = this.nowDate();
     let best: string | null = null;
@@ -202,10 +214,10 @@ export class Engine {
     }
     return best;
   }
-  private view(r: JobRow) {
+  private view(r: JobRow, lastEvents: Map<number, number>) {
     const n = this.now();
-    let last = r.created_at;
-    for (const e of this.d.events) if (e.job_id === r.id && e.at > last) last = e.at;
+    const newest = lastEvents.get(r.id);
+    const last = newest !== undefined && newest > r.created_at ? newest : r.created_at;
     const closed = r.closed_reason !== null;
     const idle = Math.floor((n - last) / DAY);
     let due = false, remind: string | null = null;
@@ -243,7 +255,7 @@ export class Engine {
     return gcal(`${i.label || 'Interview'}: ${j.title} at ${j.company}`, s, new Date(s.getTime() + i.minutes * 60000), this.interviewDetails(i, j.url), i.place || undefined);
   }
   getJob(id: number) {
-    const r = this.row(id), v = this.view(r);
+    const r = this.row(id), lastEvent = this.lastEvents(), v = this.view(r, lastEvent);
     const contacts = this.d.contacts.filter((c) => c.job_id === id);
     const t = this.nowDate();
     const out = {
@@ -263,8 +275,9 @@ export class Engine {
     return out;
   }
   listJobs(includeClosed: boolean) {
+    const lastEvent = this.lastEvents();
     return this.d.jobs.filter((j) => includeClosed || j.closed_reason === null)
-      .sort((a, b) => a.stage - b.stage || b.stage_changed_at - a.stage_changed_at || b.id - a.id).map((r) => this.view(r));
+      .sort((a, b) => a.stage - b.stage || b.stage_changed_at - a.stage_changed_at || b.id - a.id).map((r) => this.view(r, lastEvent));
   }
 
   // ---------- jobs
