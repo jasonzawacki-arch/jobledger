@@ -589,3 +589,47 @@ class Extras(unittest.TestCase):
         self.assertEqual(len(got["prep"]), len(t.get_job(j["id"])["prep"]))
         snap["contacts"][0]["job_id"] = 999
         with self.assertRaises(ValidationError): t2.restore(snap)
+
+
+class RestoreChecklist(unittest.TestCase):
+    """Issue #420: restore refuses a checklist item that add_prep would refuse, so a damaged or
+    hand-edited backup cannot put a blank or over-long row on the job view. Refused whole, before any
+    of the existing data is touched."""
+
+    def test_a_blank_or_over_long_checklist_item_is_refused_whole(self):
+        t, _ = make()
+        j = t.add_job({"company": "keep", "title": "me"})
+        t.add_prep(j["id"], "Bring references")
+        good = json.loads(json.dumps(t.backup()))
+        before = json.loads(json.dumps(t.backup()))
+        for text, want in (("", "A checklist item cannot be empty"),
+                           ("   ", "A checklist item cannot be empty"),
+                           ("x" * 201, "A checklist item can be up to 200 characters")):
+            bad = json.loads(json.dumps(good))
+            bad["prep"][0]["text"] = text
+            with self.assertRaises(ValidationError, msg=repr(text)) as cm:
+                t.restore(bad)
+            self.assertEqual(str(cm.exception), want)
+            self.assertIn("checklist item", str(cm.exception).lower())  # names the checklist to fix
+            self.assertEqual(json.loads(json.dumps(t.backup())), before)  # the existing data is untouched
+
+    def test_two_hundred_characters_survives_the_round_trip(self):
+        t, _ = make()
+        j = t.add_job({"company": "A", "title": "x"})
+        t.add_prep(j["id"], "Bring references")
+        good = json.loads(json.dumps(t.backup()))
+        good["prep"][0]["text"] = "  " + "y" * 200 + "  "  # whitespace padded, 200 once trimmed
+        t2, _ = make()
+        t2.restore(good)
+        self.assertEqual(t2.get_job(j["id"])["prep"][0]["text"], "y" * 200)
+
+    def test_a_full_checklist_from_the_current_build_restores_unchanged(self):
+        t, _ = make()
+        j = t.add_job({"company": "A", "title": "x", "stage": 1})
+        t.add_default_prep(j["id"])
+        t.add_prep(j["id"], "z" * 200)  # the boundary the app itself allows
+        good = json.loads(json.dumps(t.backup()))
+        t2, _ = make()
+        t2.restore(good)
+        self.assertEqual([p["text"] for p in t2.get_job(j["id"])["prep"]],
+                         [p["text"] for p in t.get_job(j["id"])["prep"]])

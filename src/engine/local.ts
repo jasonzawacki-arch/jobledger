@@ -752,7 +752,12 @@ export class Engine {
     });
     const outPrep: PrepRow[] = (prep as unknown as Record<string, unknown>[]).map((p, i) => {
       if (!p || typeof p !== 'object' || !ids.has(p.job_id as number) || typeof p.text !== 'string' || ![0, 1, true, false].includes(p.done as number | boolean)) throw new Bad('A checklist item in the backup is invalid');
-      return { id: childId(i), job_id: p.job_id as number, text: (p.text as string).slice(0, 200), done: !!p.done, position: typeof p.position === 'number' ? p.position : i };
+      // Issue #420: addPrep refuses a blank or over-long item, so a hand-edited or damaged backup
+      // must not put one on the job view either. Refused whole, before this.d is touched.
+      const text = (p.text as string).trim();
+      if (!text) throw new Bad('A checklist item cannot be empty');
+      if (text.length > 200) throw new Bad('A checklist item can be up to 200 characters');
+      return { id: childId(i), job_id: p.job_id as number, text, done: !!p.done, position: typeof p.position === 'number' ? p.position : i };
     });
     this.d = { app: 'jobledger', version: 1, jobs: outJobs, events: outEvents, contacts: outContacts, prep: outPrep, interviews: outInterviews, resume: resume.trim() };
     return { jobs: outJobs.length, events: outEvents.length };
