@@ -461,6 +461,32 @@ function syncPanel(): string {
       <div class="btns"><button class="btn pri" data-gs-now ${s.busy ? 'disabled' : ''}>${s.busy ? 'Syncing…' : 'Sync now'}</button><button class="btn" data-gs-off>Turn off on this device</button></div>`;
   return `<section class="panel" style="grid-column:1/-1"><h3>Sync with Google Drive</h3>${body}${s.msg ? `<p class="hint" role="status" style="margin:0">${esc(s.msg)}</p>` : ''}</section>`;
 }
+/* Issue #184: the import hint has to name every column the CSV importer reads, in plain words, or
+   someone preparing a spreadsheet by hand cannot discover them (source and description were read
+   but never named). The words sit beside the header names here so the two cannot drift apart one
+   way; tests/test_ui.py holds this list to the columns the importer itself reads
+   (jobledger/service.py, src/engine/local.ts) the other way. furthest_stage is named too: the
+   app's own export writes it. */
+const IMPORT_COLUMNS: { header: string; plain: string; required?: boolean }[] = [
+  { header: 'company', plain: 'company', required: true },
+  { header: 'title', plain: 'title', required: true },
+  { header: 'location', plain: 'location' },
+  { header: 'pay', plain: 'pay' },
+  { header: 'url', plain: 'posting link' },
+  { header: 'posted_on', plain: 'posted date' },
+  { header: 'source', plain: 'where you found it' },
+  { header: 'description', plain: 'posting text' },
+  { header: 'stage', plain: 'current stage' },
+  { header: 'status', plain: 'status' },
+  { header: 'follow_up_on', plain: 'follow-up date' },
+  { header: 'furthest_stage', plain: 'furthest stage' },
+];
+function importHint(): string {
+  const words = (required: boolean) => IMPORT_COLUMNS.filter((c) => !!c.required === required).map((c) => c.plain);
+  const optional = words(false);
+  return `<p class="hint" style="margin:0" data-import-hint>A CSV with ${words(true).join(' and ')} columns. `
+    + `Optional columns: ${optional.slice(0, -1).join(', ')} and ${optional[optional.length - 1]}. Your own export works too.</p>`;
+}
 function dataView(): string {
   const theme = (() => { try { return localStorage.getItem('jobledger.theme') || 'system'; } catch { return 'system'; } })();
   const pr = S.pendingRestore;
@@ -479,7 +505,7 @@ function dataView(): string {
       <p class="hint" style="margin:0">One calendar file with a 9:00 AM event and alert for every open job's follow-up (your date, or the day its idle nudge fires). Import it into Google Calendar on the web, Outlook or Apple Calendar so reminders reach you while JobLedger is closed. Importing again updates events in calendars that support it.</p>
       <div class="btns"><button class="btn" data-ics-all>Download all follow-ups (.ics)</button></div>
       <h3>Import from a spreadsheet</h3>
-      <p class="hint" style="margin:0">A CSV with company and title columns. Optional columns: location, pay, url, posted_on, stage, status, follow_up_on. Your own export works too.</p>
+      ${importHint()}
       <label class="f"><span class="sr">CSV file</span><input type="file" accept=".csv,text/csv" data-import-file></label>
       ${S.importError ? `<p class="err" role="alert" data-import-error>${esc(S.importError)}</p>` : ''}
       <h3>Restore from a backup</h3>
