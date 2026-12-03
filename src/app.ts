@@ -2,7 +2,7 @@ import { api, ApiError, getAiKey, getToken, setAiKey, setToken } from './api';
 import { FREE_JOB_CAP, isPro } from './pro';
 import { CLOSED_LABEL, Job, Match, Pulse, Rewrite, SOURCES, STAGES } from './types';
 import { checkForUpdate, snoozeVersion, ReleaseInfo } from './update';
-import { calLink, esc, userTimeZone, isoDay, plural, safeUrl, shortDate, tile, whenLocal } from './util';
+import { calLink, esc, haptic, userTimeZone, isoDay, plural, safeUrl, shortDate, tile, whenLocal } from './util';
 
 /** Which build this is: served by the Python server, the installable phone app, the demo, or the Play build. */
 const BUILD: 'server' | 'phone' | 'demo' | 'play' = ((window as unknown as { __JL_MODE__?: string }).__JL_MODE__ as 'phone' | 'demo' | 'play') || 'server';
@@ -503,7 +503,7 @@ async function open(id: number): Promise<void> {
 async function moveTo(id: number, stage: number): Promise<void> {
   markHintSeen(); // Issue #76: a move from the board also retires the how-to hint
   const j = await guard(() => api.move(id, stage));
-  if (j) { setDetail(j); toast(`Moved to ${STAGES[stage]}.`); }
+  if (j) { setDetail(j); toast(`Moved to ${STAGES[stage]}.`); haptic('tick'); } // H-3: a stage move is a light tick
   await reload();
 }
 /* Issue #19: render() replaces the board DOM, so a focused Move button or menu
@@ -591,7 +591,7 @@ document.addEventListener('click', async (ev) => {
   else if (d.deleteNo !== undefined) S.confirmDelete = false;
   else if (d.deleteYes !== undefined && S.sel !== null) {
     await guard(() => api.remove(S.sel!));
-    S.sel = null; S.detail = null; S.confirmDelete = false; S.view = 'board'; toast('Job deleted.');
+    S.sel = null; S.detail = null; S.confirmDelete = false; S.view = 'board'; toast('Job deleted.'); haptic('confirm'); // H-2: the delete confirm
     await reload(); return;
   } else if (d.fuClear !== undefined && S.sel !== null) { const j = await guard(() => api.update(S.sel!, { follow_up_on: null })); if (j) setDetail(j); await reload(); return; }
   else if (d.contacted && S.sel !== null) {
@@ -620,7 +620,7 @@ document.addEventListener('click', async (ev) => {
     return;
   }
   else if (d.keyRemove !== undefined) { setAiKey(''); S.rewrites = {}; toast('Key removed.'); }
-  else if (d.exportCsv !== undefined) { await guard(() => api.download('/api/export.csv', 'jobledger.csv')); return; }
+  else if (d.exportCsv !== undefined) { if (await guard(async () => { await api.download('/api/export.csv', 'jobledger.csv'); return true; })) toast('Spreadsheet downloaded.'); return; }
   else if (d.usePhone !== undefined) { (window as unknown as { __JL_CONNECT__?: { useThisPhone: () => void } }).__JL_CONNECT__?.useThisPhone(); location.reload(); return; }
   else if (d.delInterview && S.sel !== null) { const j = await guard(() => api.delInterview(S.sel!, Number(d.delInterview))); if (j) { setDetail(j); toast('Interview removed.'); await reload(); } return; }
   else if (d.fillLink !== undefined) { await fillFromLink(t as HTMLButtonElement); return; }
@@ -632,7 +632,7 @@ document.addEventListener('click', async (ev) => {
     }
     return;
   }
-  else if (d.ics !== undefined && S.sel !== null) { await guard(() => api.download(`/api/jobs/${S.sel}/calendar.ics?tz=${encodeURIComponent(userTimeZone())}`, `jobledger-follow-up-${S.sel}.ics`)); return; }
+  else if (d.ics !== undefined && S.sel !== null) { if (await guard(async () => { await api.download(`/api/jobs/${S.sel}/calendar.ics?tz=${encodeURIComponent(userTimeZone())}`, `jobledger-follow-up-${S.sel}.ics`); return true; })) toast('Calendar file downloaded.'); return; }
   else if (d.icsAll !== undefined) {
     if (!S.jobs.some((j) => !j.closed_reason && j.reminder_on)) { toast('No open jobs have a follow-up yet.'); return; }
     if (await guard(async () => { await api.download(`/api/calendar.ics?tz=${encodeURIComponent(userTimeZone())}`, 'jobledger-follow-ups.ics'); return true; })) toast('Calendar file downloaded.'); return;
@@ -707,10 +707,10 @@ document.addEventListener('submit', async (ev) => {
   }
   if (f.dataset.form === 'add') {
     const j = await guard(() => api.add(formData(f)));
-    if (j) { S.form = null; toast('Job added.'); await open(j.id); await guard(refresh); render(); } else render();
+    if (j) { S.form = null; toast('Job added.'); haptic('confirm'); await open(j.id); await guard(refresh); render(); } else render(); // H-2: saving a job
   } else if (f.dataset.form === 'edit' && S.sel !== null) {
     const j = await guard(() => api.update(S.sel!, formData(f)));
-    if (j) { setDetail(j); S.form = null; toast('Saved.'); focusSelector('[data-edit]'); await reload(); } else render();
+    if (j) { setDetail(j); S.form = null; toast('Saved.'); haptic('confirm'); focusSelector('[data-edit]'); await reload(); } else render(); // H-2: saving a job
   }
 });
 
@@ -718,7 +718,7 @@ document.addEventListener('change', async (ev) => {
   const t = ev.target as HTMLInputElement;
   if (t.matches('[data-fu]') && S.sel !== null) {
     const j = await guard(() => api.update(S.sel!, { follow_up_on: t.value || null }));
-    if (j) { setDetail(j); toast(t.value ? 'Follow-up date set.' : 'Follow-up date cleared.'); }
+    if (j) { setDetail(j); toast(t.value ? 'Follow-up date set.' : 'Follow-up date cleared.'); if (t.value) haptic('confirm'); } // H-2: a follow-up is set
     await reload();
   } else if (t.matches('[data-theme]')) {
     try { localStorage.setItem('jobledger.theme', t.value); } catch { /* ignore */ }

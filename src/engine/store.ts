@@ -1,8 +1,11 @@
 // Saves the phone app's data in the browser's own database (IndexedDB), with localStorage as a fallback.
-// The whole data set is one record in backup format, written after every change.
+// The whole data set is one record in backup format, written after every change. Each save also records
+// when it was written, so a load can tell the newer of the two copies apart instead of trusting IndexedDB.
 import { Data, emptyData } from './local';
 
 const DB = 'jobledger', STORE = 'state', KEY = 'data', LS = 'jobledger.data';
+/** When each copy was saved: the record's companion key in IndexedDB, and its own localStorage key. */
+const AT = 'saved_at', LS_AT = 'jobledger.data.at';
 /** Where a saved record that could not be read is kept, untouched, so the next save cannot lose it. */
 const CORRUPT = 'jobledger.data.corrupt';
 
@@ -13,6 +16,26 @@ function open(): Promise<IDBDatabase> {
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
   });
+}
+
+/** The time a save happened, never repeating or going backwards: a fallback written in the same
+ * millisecond as the IndexedDB record before it must still count as the newer of the two. */
+let lastStamp = 0;
+function stamp(): number {
+  const t = Date.now();
+  lastStamp = t > lastStamp ? t : lastStamp + 1;
+  return lastStamp;
+}
+
+/** A save time, or 0 for a record saved before saves carried one. */
+function timeOf(raw: unknown): number {
+  return typeof raw === 'number' && Number.isFinite(raw) ? raw : 0;
+}
+
+/** The time the localStorage copy was saved, or 0 when it carries none: a copy from before saves were
+ * time-stamped is older than any IndexedDB record that has a time. */
+function localTime(): number {
+  try { return timeOf(Number(localStorage.getItem(LS_AT))); } catch { return 0; }
 }
 
 /** A saved record the engine can use, or undefined when it is partial, from another version, or not a
@@ -61,47 +84,68 @@ function announce(): void {
 
 export async function load(): Promise<Data> {
   let bad = '';
+  let fromDb: Data | undefined;
+  let dbAt = 0;
   try {
     const db = await open();
-    const raw = await new Promise<unknown>((resolve, reject) => {
-      const req = db.transaction(STORE, 'readonly').objectStore(STORE).get(KEY);
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error);
+    const [raw, savedAt] = await new Promise<[unknown, unknown]>((resolve, reject) => {
+      const store = db.transaction(STORE, 'readonly').objectStore(STORE);
+      const get = store.get(KEY), getAt = store.get(AT);
+      get.onsuccess = () => {
+        getAt.onsuccess = () => resolve([get.result, getAt.result]);
+        getAt.onerror = () => reject(getAt.error);
+      };
+      get.onerror = () => reject(get.error);
     });
     if (raw !== undefined) {
       const d = read(raw);
-      if (d) return d;
-      bad = textOf(raw);
+      if (d) { fromDb = d; dbAt = timeOf(savedAt); }
+      else bad = textOf(raw);
     }
   } catch { /* fall through to localStorage */ }
+  let fromLs: Data | undefined;
   try {
     const raw = localStorage.getItem(LS);
     if (raw !== null) {
       let d: Data | undefined;
       try { d = read(JSON.parse(raw)); } catch { d = undefined; }
-      if (d) { if (keep(bad)) announce(); return d; }
-      if (!bad) bad = raw;
+      if (d) fromLs = d;
+      else if (!fromDb && !bad) bad = raw;
     }
   } catch { /* nothing readable saved */ }
+  const lsAt = localTime();
+  lastStamp = Math.max(lastStamp, dbAt, lsAt);
+  // A transient IndexedDB failure leaves the fallback holding edits the database record never got:
+  // it wins whenever it was saved after that record. An older fallback is not even offered as a copy.
+  if (fromLs && (!fromDb || lsAt > dbAt)) { if (keep(bad)) announce(); return fromLs; }
+  if (fromDb) return fromDb;
   if (keep(bad)) announce();
   return emptyData();
 }
 
 let pending: Promise<void> = Promise.resolve();
-/** Saves in order; a failed save is reported once on the page. */
+/** Saves in order; a failed save is reported once on the page. A successful IndexedDB save retires the
+ * localStorage fallback, which is now the older copy. */
 export function save(d: Data): Promise<void> {
   const copy = JSON.parse(JSON.stringify(d)) as Data;
   pending = pending.then(async () => {
     try {
       const db = await open();
+      const at = stamp();
       await new Promise<void>((resolve, reject) => {
         const tx = db.transaction(STORE, 'readwrite');
-        tx.objectStore(STORE).put(copy, KEY);
+        const store = tx.objectStore(STORE);
+        store.put(copy, KEY);
+        store.put(at, AT);
         tx.oncomplete = () => resolve();
         tx.onerror = () => reject(tx.error);
       });
+      try { localStorage.removeItem(LS); localStorage.removeItem(LS_AT); } catch { /* nothing to retire */ }
     } catch {
-      try { localStorage.setItem(LS, JSON.stringify(copy)); } catch { window.dispatchEvent(new CustomEvent('jobledger:save-failed')); }
+      try {
+        localStorage.setItem(LS, JSON.stringify(copy));
+        localStorage.setItem(LS_AT, String(stamp()));
+      } catch { window.dispatchEvent(new CustomEvent('jobledger:save-failed')); }
     }
   });
   return pending;

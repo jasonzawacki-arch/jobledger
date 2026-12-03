@@ -405,6 +405,29 @@ class UI(unittest.TestCase):
             pg.click("[data-export-csv]")
         self.assertTrue(Path(dl.value.path()).read_text().startswith("company"))
 
+    def test_downloads_toast_their_result(self):
+        # Issue #111: on a phone the tap alone gives no feedback, so both download handlers
+        # have to confirm. A failed export must still show the server's error, not a success.
+        pg = self.page()
+        self.add(pg, "Toast Co", "Analyst")
+        pg.click(".card >> text=Toast Co")
+        pg.wait_for_selector("[data-ics]")
+        with pg.expect_download() as dl:
+            pg.click("[data-ics]")
+        self.assertIn("BEGIN:VEVENT", Path(dl.value.path()).read_text())
+        pg.wait_for_selector("#toast >> text=Calendar file downloaded.")
+        pg.click("[data-view=data]")
+        with pg.expect_download() as dl:
+            pg.click("[data-export-csv]")
+        pg.wait_for_selector("#toast >> text=Spreadsheet downloaded.")
+        # the error path still wins: a failing export toasts the failure and never the success
+        pg.route("**/api/export.csv", lambda route: route.fulfill(
+            status=500, content_type="application/json", body='{"error":"Export failed."}'))
+        pg.click("[data-export-csv]")
+        pg.wait_for_selector("#toast >> text=Export failed.")
+        self.assertNotIn("Spreadsheet downloaded.", pg.inner_text("#toast"))
+        self.assertEqual(self.errors, [])
+
     def test_bad_backup_file_rejected(self):
         pg = self.page()
         pg.click("[data-view=data]")

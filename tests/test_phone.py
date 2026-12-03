@@ -90,6 +90,19 @@ class Phone(unittest.TestCase):
         pg.wait_for_selector(".hero h2")
         pg.click("[data-go=board]")
 
+    def saved_record(self, pg):
+        """The phone database's data record, read the way the engine does."""
+        return pg.evaluate("""() => new Promise((resolve, reject) => {
+            const req = indexedDB.open('jobledger', 1);
+            req.onupgradeneeded = () => req.result.createObjectStore('state');
+            req.onsuccess = () => {
+                const get = req.result.transaction('state', 'readonly').objectStore('state').get('data');
+                get.onsuccess = () => resolve(get.result);
+                get.onerror = () => reject(get.error);
+            };
+            req.onerror = () => reject(req.error);
+        })""")
+
     def test_data_is_saved_on_the_phone(self):
         pg = self.open()
         pg.wait_for_selector("[data-first-run]")  # the first-run block replaced "Nothing tracked yet" (Issue #73)
@@ -184,6 +197,40 @@ class Phone(unittest.TestCase):
         pg.wait_for_selector(".card >> text=Fallback")
         self.assertIn("could not be read", pg.inner_text("#corrupt-banner"))
         self.assertEqual(json.loads(pg.evaluate("localStorage.getItem('jobledger.data.corrupt')")), bad)
+        self.assertEqual((self.errors, self.api_calls), ([], []))
+
+    def test_newer_fallback_survives_a_transient_idb_failure(self):
+        # Item #108: after an IndexedDB write failure the edits land only in localStorage, but load()
+        # used to return the older IndexedDB record whenever one existed, silently losing them.
+        pg = self.open()
+        self.add(pg, "Initech", "Analyst")
+        pg.wait_for_timeout(300)
+        self.assertEqual([j["company"] for j in self.saved_record(pg)["jobs"]], ["Initech"])
+        self.assertIsNone(pg.evaluate("localStorage.getItem('jobledger.data')"))  # a good save leaves no fallback
+        # the next writes fail at IndexedDB, the way a transient failure does
+        pg.evaluate("""() => {
+            IDBObjectStore.prototype.put = function () { throw new DOMException('transient failure', 'UnknownError'); };
+        }""")
+        self.add(pg, "Hooli", "PM")
+        pg.wait_for_timeout(300)
+        fallback = json.loads(pg.evaluate("localStorage.getItem('jobledger.data')"))
+        self.assertEqual([j["company"] for j in fallback["jobs"]], ["Initech", "Hooli"])
+        self.assertEqual([j["company"] for j in self.saved_record(pg)["jobs"]], ["Initech"])  # phone record is older
+        # a fresh launch loads the newer fallback, not the stale phone record
+        pg.reload(); pg.wait_for_selector(".card >> text=Hooli")
+        board = pg.inner_text(".board")
+        self.assertIn("Initech", board); self.assertIn("Hooli", board)
+        self.assertEqual(pg.locator(".board .card").count(), 2)
+        # and the next successful phone save retires the fallback
+        self.add(pg, "Globex", "QA")
+        pg.wait_for_timeout(300)
+        self.assertEqual([j["company"] for j in self.saved_record(pg)["jobs"]], ["Initech", "Hooli", "Globex"])
+        self.assertIsNone(pg.evaluate("localStorage.getItem('jobledger.data')"))
+        self.assertIsNone(pg.evaluate("localStorage.getItem('jobledger.data.at')"))
+        pg.reload(); pg.wait_for_selector(".card >> text=Globex")
+        board = pg.inner_text(".board")
+        self.assertIn("Initech", board); self.assertIn("Hooli", board)
+        self.assertEqual(pg.locator(".board .card").count(), 3)
         self.assertEqual((self.errors, self.api_calls), ([], []))
 
     def test_rejected_patch_changes_nothing_in_the_phone_engine(self):
@@ -407,6 +454,57 @@ class Phone(unittest.TestCase):
         self.assertIn("Strong SQL skills", pg.inner_text(".panel:has(h3:text('How the posting matches'))"))
         ctx.close()
         self.assertEqual((self.errors, self.api_calls), ([], []))
+
+    def test_haptics_fire_only_on_confirms_and_steppers(self):
+        # RB-1 / item #115: one confirm haptic on save, delete and follow-up; a light tick on a
+        # stage move; nothing on passive surfaces (switching tabs). A stubbed navigator.vibrate
+        # records each pattern so the test sees exactly which sites fired.
+        stub = """
+            window.__vibes = [];
+            Object.defineProperty(navigator, 'vibrate', {
+                configurable: true,
+                value: function (pattern) { window.__vibes.push(pattern); return true; },
+            });
+        """
+        ctx = self.browser.new_context(viewport={"width": 390, "height": 844})
+        ctx.add_init_script(script=stub)
+        pg = ctx.new_page()
+        pg.on("pageerror", lambda e: self.errors.append(str(e)))
+        pg.goto(self.site.base); pg.wait_for_selector(".board")
+        pg.click("[data-view=data]"); pg.click("[data-view=board]")
+        self.assertEqual(pg.evaluate("window.__vibes.slice()"), [])  # H-4: tabs are a passive surface
+
+        pg.click("[data-add]")
+        pg.fill("input[name=company]", "Initech"); pg.fill("input[name=title]", "Analyst")
+        pg.click("form[data-form=add] button[type=submit]")
+        pg.wait_for_selector(".hero h2")
+        self.assertEqual(pg.evaluate("window.__vibes.slice()"), [20])  # H-2: save job
+
+        pg.click('[data-stage="2"]')
+        pg.wait_for_selector("#toast >> text=Moved to Screen")
+        self.assertEqual(pg.evaluate("window.__vibes.slice()"), [20, 10])  # H-3: stage move is a light tick
+
+        pg.fill("[data-fu]", "2031-05-06")
+        pg.wait_for_selector("#toast >> text=Follow-up date set")
+        self.assertEqual(pg.evaluate("window.__vibes.slice()"), [20, 10, 20])  # H-2: follow-up set
+
+        pg.click("[data-delete]")
+        self.assertEqual(pg.evaluate("window.__vibes.slice()"), [20, 10, 20])  # opening the confirm is not the confirm
+        pg.click("[data-delete-yes]")
+        pg.wait_for_selector(".board")
+        self.assertEqual(pg.evaluate("window.__vibes.slice()"), [20, 10, 20, 20])  # H-2: delete confirmed
+        ctx.close()
+
+        # reduced motion silences the whole thing; the toast/visual signal is unchanged
+        ctx = self.browser.new_context(viewport={"width": 390, "height": 844}, reduced_motion="reduce")
+        ctx.add_init_script(script=stub)
+        pg = ctx.new_page()
+        pg.on("pageerror", lambda e: self.errors.append(str(e)))
+        pg.goto(self.site.base); pg.wait_for_selector(".board")
+        self.add(pg, "Initech", "Analyst")
+        self.assertEqual(pg.evaluate("window.__vibes.slice()"), [])
+        ctx.close()
+        self.assertEqual(self.errors, [])
 
 
 @unittest.skipUnless(sync_playwright and (ROOT / "dist" / "preview.html").exists(), "needs playwright and the preview build")
