@@ -353,6 +353,43 @@ class UI(unittest.TestCase):
         pg.wait_for_selector("text=No interviews scheduled yet.")
         self.assertEqual(self.errors, [])
 
+    def test_past_interview_one_tap_follow_up(self):
+        import datetime as dt
+        pg = self.page(w=390, h=844)
+        self.add(pg, "Follow-up Co", "Analyst")
+        pg.click(".card >> text=Follow-up Co")
+        pg.fill("[data-interview-form] input[name=starts_at]", "2020-01-02T10:00")
+        pg.click("[data-interview-form] button[type=submit]")
+        button = pg.locator("[data-follow-up-tomorrow]")
+        button.wait_for()
+        box = button.bounding_box()
+        self.assertGreaterEqual(box["width"], 48)
+        self.assertGreaterEqual(box["height"], 48)
+        tomorrow = (dt.date.today() + dt.timedelta(days=1)).isoformat()
+        button.click()
+        pg.wait_for_selector("#toast >> text=Follow-up date set.")
+        pg.wait_for_selector("[data-follow-up-tomorrow]", state="detached")
+        self.assertEqual(self.listed("Follow-up Co")["follow_up_on"], tomorrow)
+
+        pg.click("[data-go=board]")
+        self.add(pg, "Future follow-up Co", "Analyst")
+        pg.click(".card >> text=Future follow-up Co")
+        pg.fill("[data-interview-form] input[name=starts_at]", "2020-01-02T10:00")
+        pg.click("[data-interview-form] button[type=submit]")
+        pg.fill("[data-fu]", tomorrow)
+        pg.dispatch_event("[data-fu]", "change")
+        pg.wait_for_selector("[data-follow-up-tomorrow]", state="detached")
+
+        pg.click("[data-go=board]")
+        self.add(pg, "Closed interview Co", "Analyst")
+        pg.click(".card >> text=Closed interview Co")
+        pg.fill("[data-interview-form] input[name=starts_at]", "2020-01-02T10:00")
+        pg.click("[data-interview-form] button[type=submit]")
+        pg.click("[data-close=ghosted]")
+        pg.wait_for_selector(".banner")
+        self.assertEqual(pg.locator("[data-follow-up-tomorrow]").count(), 0)
+        self.assertEqual(self.errors, [])
+
     def test_pulse_tab_counts_due_follow_ups(self):
         # Issue #144: the Pulse tab carries the engine's own due count as a badge, so a due
         # follow-up is visible without opening the tab. The count is pulse.follow_ups_due's
