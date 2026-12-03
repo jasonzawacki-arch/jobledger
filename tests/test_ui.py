@@ -581,11 +581,20 @@ class UI(unittest.TestCase):
         self.assert_ring(self.ring(pg), ".menui")
         pg.keyboard.press("Escape")
         pg.wait_for_selector(".movemenu", state="detached")
-        # job view: the stage track's steps
+        # job view: the stage track's steps. A programmatic focus() after a mouse click keeps
+        # Chromium in pointer modality, so :focus-visible never matches there — Tab is the
+        # only honest way to land on the step with the keyboard ring the stylesheet promises.
         pg.click(".cardbody")
         pg.wait_for_selector(".hero")
-        pg.focus(".step")
-        self.assert_ring(self.ring(pg), ".step")
+        step_ring = None
+        for _ in range(40):
+            pg.keyboard.press("Tab")
+            ring = self.ring(pg)
+            if ring and ".step" in ring["matches"]:
+                step_ring = ring
+                break
+        self.assertIsNotNone(step_ring, "tabbing never reached .step")
+        self.assert_ring(step_ring, ".step")
         self.assertEqual(self.errors, [])
 
     def test_forced_colors_and_prefers_contrast_borders(self):
