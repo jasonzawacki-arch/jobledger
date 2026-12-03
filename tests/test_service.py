@@ -453,47 +453,6 @@ class Extras(unittest.TestCase):
         with self.assertRaises(ValidationError): t2.import_csv("company,title\nGood,Row\n,Bad\n")
         self.assertEqual(len(t2.list_jobs(include_closed=True)), before)  # all or nothing
 
-    def test_export_carries_every_description_through_a_round_trip(self):
-        # Issue #210: the Python export was missing the description column the phone engine gained in
-        # Issue #169, so a spreadsheet round trip (or a new phone) dropped every posting and the resume
-        # match that runs on it went blank. The column sits where exportCsv puts it, and the formula
-        # guard covers it like every other text cell.
-        t, _ = make()
-        t.add_job({"company": "Acme", "title": "Analyst", "stage": 1,
-                   "description": "Requirements:\n- Python and REST APIs\n- =SUM(A1)"})
-        t.add_job({"company": "Plain", "title": "Role", "description": "=HYPERLINK(\"http://x\")"})
-        t.add_job({"company": "Empty", "title": "Role"})
-        text = t.export_csv()
-        rows = list(csv.reader(io.StringIO(text)))
-        self.assertIn("description", rows[0])
-        col = rows[0].index("description")
-        self.assertEqual(next(r for r in rows[1:] if r[0] == "Plain")[col], "'=HYPERLINK(\"http://x\")")  # guarded, as exportCsv writes it
-        t2, _ = make()
-        self.assertEqual(t2.import_csv(text), {"imported": 3, "skipped": 0})
-        self.assertEqual({j["company"]: j["description"] for j in t2.list_jobs(include_closed=True)},
-                         {"Acme": "Requirements:\n- Python and REST APIs\n- =SUM(A1)",
-                          "Plain": "=HYPERLINK(\"http://x\")", "Empty": ""})
-
-    def test_importing_the_same_file_twice_adds_nothing_and_skips_every_row(self):
-        # Issue #170: a second import of the same export used to double every job. Rows are matched on
-        # company+title+url, trimmed and case-insensitive, including rows repeated earlier in the file.
-        t, _ = make()
-        t.add_job({"company": "Acme", "title": "Analyst", "url": "https://example.com/1", "description": "Keep me", "stage": 1})
-        t.add_job({"company": "Beta", "title": "Engineer"})
-        text = t.export_csv()
-        t2, _ = make()
-        self.assertEqual(t2.import_csv(text), {"imported": 2, "skipped": 0})
-        events = t2.db.conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
-        self.assertEqual(t2.import_csv(text), {"imported": 0, "skipped": 2})
-        self.assertEqual(t2.db.conn.execute("SELECT COUNT(*) FROM events").fetchone()[0], events)  # a no-op import writes nothing
-        self.assertEqual(len(t2.list_jobs(include_closed=True)), 2)
-        self.assertEqual([j["description"] for j in t2.list_jobs(include_closed=True) if j["company"] == "Acme"], ["Keep me"])
-        # A hand-written file counts the row that matches a job already there, and the row that repeats
-        # an earlier row of the same file; only the genuinely new one is added.
-        self.assertEqual(t2.import_csv("company,title,url\n  acme , ANALYST ,https://example.com/1\nNew Co,New Role,\nNew Co,New Role,\n"),
-                         {"imported": 1, "skipped": 2})
-        self.assertEqual(len(t2.list_jobs(include_closed=True)), 3)
-
     def test_import_undoes_only_the_formula_guard(self):
         # Issue #168: export prefixes a quote only when a cell starts with = + - or @ (the formula
         # guard), so import must take off only that quote. A company named 'Tis Hiring used to lose
@@ -513,6 +472,47 @@ class Extras(unittest.TestCase):
         self.assertEqual(t2.import_csv(text)["imported"], 2)
         self.assertEqual(sorted((j["company"], j["title"]) for j in t2.list_jobs(include_closed=True)),
                          [("'Tis Hiring", "=Lead Analyst"), ("Plain", "-Dash Role")])
+
+    def test_export_keeps_descriptions_in_the_engines_columns(self):
+        # Issue #169: the posting text travels with the export, in the column the phone engine writes
+        # it to (exportCsv in src/engine/local.ts), guarded against a spreadsheet running it as a formula.
+        t, _ = make()
+        posting = 'Requirements:\n- Python, SQL and "Tableau"\n- =HYPERLINK("http://x")'
+        j = t.add_job({"company": "Acme", "title": "Analyst", "location": "Boston", "pay": "$80k", "url": "https://acme.example/1",
+                       "posted_on": "2027-01-02", "source": "Referral", "description": posting, "stage": 1})
+        t.move(j["id"], 2)
+        t.add_job({"company": "Beta", "title": "Engineer", "description": "=cmd|' /C calc'!A0"})
+        reader = csv.DictReader(io.StringIO(t.export_csv()))
+        self.assertEqual(reader.fieldnames, ["company", "title", "location", "pay", "url", "posted_on", "source", "description",
+                                             "stage", "furthest_stage", "status", "follow_up_on", "days_in_stage", "created_utc"])
+        rows = {r["company"]: r for r in reader}
+        self.assertEqual(rows["Acme"]["description"], posting)  # commas, quotes and newlines survive the spreadsheet
+        self.assertEqual(rows["Beta"]["description"], "'=cmd|' /C calc'!A0")  # one quote stops the formula
+        self.assertEqual({k: rows["Acme"][k] for k in ("title", "location", "pay", "url", "posted_on", "source", "stage", "furthest_stage", "status", "follow_up_on", "days_in_stage", "created_utc")},
+                         {"title": "Analyst", "location": "Boston", "pay": "$80k", "url": "https://acme.example/1", "posted_on": "2027-01-02",
+                          "source": "Referral", "stage": "Screen", "furthest_stage": "Screen", "status": "active", "follow_up_on": "",
+                          "days_in_stage": "0", "created_utc": "2027-01-15 08:00"})
+        t2, _ = make()
+        self.assertEqual(t2.import_csv(t.export_csv()), {"imported": 2, "skipped": 0})
+        self.assertEqual({j["company"]: j["description"] for j in t2.list_jobs(include_closed=True)},
+                         {"Acme": posting, "Beta": "=cmd|' /C calc'!A0"})  # every description, guard undone
+
+    def test_import_skips_rows_it_already_has(self):
+        # Issue #170, the twin of importCsv in the phone engine: importing the same file twice used to
+        # double every job. A row whose company, title and url already match — trimmed and
+        # case-insensitive, counting earlier rows of the same file — is skipped and counted instead.
+        t, _ = make()
+        t.add_job({"company": "Acme", "title": "Analyst", "url": "https://acme.example/1", "stage": 1})
+        b = t.add_job({"company": "Beta", "title": "Engineer", "url": "https://beta.example/2"})
+        t.close(b["id"], "rejected")
+        self.assertEqual(t.import_csv(t.export_csv()), {"imported": 0, "skipped": 2})  # a closed job still counts
+        self.assertEqual(len(t.list_jobs(include_closed=True)), 2)
+        text = ("company,title,url\n"
+                "ACME, analyst ,HTTPS://ACME.EXAMPLE/1\n"  # the same job: trimmed, case-insensitive
+                "Gamma,Analyst,https://gamma.example/3\n"
+                "gamma,analyst,https://GAMMA.example/3\n")  # a repeat of the row before it
+        self.assertEqual(t.import_csv(text), {"imported": 1, "skipped": 2})
+        self.assertEqual(sorted(j["company"] for j in t.list_jobs()), ["Acme", "Gamma"])
 
     def test_import_errors_name_the_row_and_column(self):
         # Issue #139: a rejected import says which 1-based row and which column to fix, so a reader

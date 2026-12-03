@@ -2,7 +2,13 @@
 // app's own files is enough. New versions are picked up on the next launch after they finish downloading.
 const CACHE = 'jobledger-app-__V__';
 const FILES = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './icon-maskable-512.png'];
-self.addEventListener('install', (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting())); });
+// Each file is cached on its own, so one missing icon (a 404 after a bad deploy) does not reject the whole install.
+// index.html is the only required file: if it cannot be cached, install fails and the old worker keeps serving.
+self.addEventListener('install', (e) => {
+  e.waitUntil(caches.open(CACHE)
+    .then((c) => Promise.all(FILES.map((f) => c.add(f).catch((err) => { if (f === './index.html') throw err; }))))
+    .then(() => self.skipWaiting()));
+});
 self.addEventListener('activate', (e) => {
   e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k.startsWith('jobledger-app-') && k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
 });

@@ -1,9 +1,8 @@
 """The phone engine (src/engine/local.ts) and the Python service (jobledger/service.py) must agree on
 what a stage value is: a whole number from 0 to 4. Anything else — a string, a float, a boolean, a
 number past either end — is refused with the same words, whichever route carries it and whatever the
-job's status. They must also write a CSV with the same columns in the same order (Issue #210), so a
-file exported by either side imports on the other. The half that runs the TypeScript engine is skipped
-when Node is not installed; the export check reads the TS source itself."""
+job's status. They must agree on the spreadsheet too: the same columns in the same order, the posting
+text among them, guarded the same way. The TypeScript half is skipped when Node is not installed."""
 import csv, io, json, re, shutil, subprocess, sys, unittest
 from pathlib import Path
 
@@ -83,25 +82,34 @@ class StageRuleParity(unittest.TestCase):
         self.assertEqual(json.loads(out.stdout), [MESSAGE] * len(BAD) + [None] * len(GOOD))
 
 
-class ExportColumns(unittest.TestCase):
-    """Issue #210: Tracker.export_csv writes exportCsv's columns, in exportCsv's order, description
-    included (#169), so a file exported by either side imports on the other. The columns are read from
-    the TS source itself, so the two lists cannot drift apart silently."""
+class CsvTwin(unittest.TestCase):
+    """Issue #169/#170: the download and the importer are twins of exportCsv and importCsv in
+    src/engine/local.ts. The column check reads the engine's own list rather than restating it here,
+    so a column added, moved or renamed on one side without the other goes red here instead of
+    surfacing as a mangled spreadsheet. Needs no Node: it compares against the engine's source."""
 
-    def test_the_python_export_writes_the_phone_engines_columns_in_order(self):
-        ts = (ROOT / "src/engine/local.ts").read_text("utf-8")
-        header = re.search(r"const rows = \[\[(.*?)\]\]", ts, re.S)
-        self.assertIsNotNone(header, "exportCsv's header row moved; point this check at it again")
-        columns = [c.strip().strip("'\"") for c in header.group(1).split(",")]
-        self.assertIn("description", columns)
+    def setUp(self):
         db = Database()
         self.addCleanup(db.close)
-        t = Tracker(db, lambda: 1_800_000_000.0)
-        t.add_job({"company": "Acme", "title": "Analyst", "stage": 1, "description": "Posting text"})
-        rows = list(csv.reader(io.StringIO(t.export_csv())))
-        self.assertEqual(rows[0], columns)
-        self.assertEqual(rows[1][columns.index("description")], "Posting text")
-        self.assertEqual(len(rows[1]), len(columns))
+        self.t = Tracker(db, lambda: 1_800_000_000.0)
+
+    def test_the_export_uses_the_engines_columns_in_the_engines_order(self):
+        source = (ROOT / "src/engine/local.ts").read_text("utf-8")
+        body = source[source.index("exportCsv(): string {"):]
+        start = body.index("const rows = [[")
+        engine_header = re.findall(r"'([a-z_]+)'", body[start:body.index("]]", start)])
+        self.assertIn("description", engine_header)  # Issue #169: the posting text rides along
+        self.t.add_job({"company": "Acme", "title": "Analyst", "description": "=SUM(A1)"})
+        reader = csv.DictReader(io.StringIO(self.t.export_csv()))
+        self.assertEqual(reader.fieldnames, engine_header)
+        # The formula guard on the posting text, in the column the engine writes it to.
+        self.assertEqual(next(reader)["description"], "'=SUM(A1)")
+        # A file this exporter wrote imports back whole: description kept, the reply in the engine's shape.
+        db2 = Database()
+        self.addCleanup(db2.close)
+        t2 = Tracker(db2, lambda: 1_800_000_000.0)
+        self.assertEqual(t2.import_csv(self.t.export_csv()), {"imported": 1, "skipped": 0})
+        self.assertEqual(t2.list_jobs()[0]["description"], "=SUM(A1)")  # the guard undone on import
 
 
 if __name__ == "__main__":
