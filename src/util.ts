@@ -41,3 +41,16 @@ export const calLink = (url: string | null | undefined): string => {
   if (tz && !u.searchParams.has('ctz')) u.searchParams.set('ctz', tz);
   return u.toString();
 };
+
+/** The two haptic kinds the standard names (SPEC "Haptics standard", H-1). */
+export type HapticKind = 'confirm' | 'tick';
+/** RB-1 haptics: one confirm buzz per primary confirm (H-2), a light tick on steppers (H-3).
+ *  A no-op where the device has no vibrator and for anyone who asked for reduced motion, and
+ *  never the only signal for an outcome (H-5: the toast or visual change carries it too). */
+export const haptic = (kind: HapticKind): void => {
+  try {
+    if (typeof navigator === 'undefined' || typeof navigator.vibrate !== 'function') return;
+    if (typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    navigator.vibrate(kind === 'confirm' ? 20 : 10);
+  } catch { /* haptics are never load-bearing */ }
+};

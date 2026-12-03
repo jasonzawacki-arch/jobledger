@@ -384,6 +384,57 @@ class Phone(unittest.TestCase):
         ctx.close()
         self.assertEqual((self.errors, self.api_calls), ([], []))
 
+    def test_haptics_fire_only_on_confirms_and_steppers(self):
+        # RB-1 / item #115: one confirm haptic on save, delete and follow-up; a light tick on a
+        # stage move; nothing on passive surfaces (switching tabs). A stubbed navigator.vibrate
+        # records each pattern so the test sees exactly which sites fired.
+        stub = """
+            window.__vibes = [];
+            Object.defineProperty(navigator, 'vibrate', {
+                configurable: true,
+                value: function (pattern) { window.__vibes.push(pattern); return true; },
+            });
+        """
+        ctx = self.browser.new_context(viewport={"width": 390, "height": 844})
+        ctx.add_init_script(script=stub)
+        pg = ctx.new_page()
+        pg.on("pageerror", lambda e: self.errors.append(str(e)))
+        pg.goto(self.site.base); pg.wait_for_selector(".board")
+        pg.click("[data-view=data]"); pg.click("[data-view=board]")
+        self.assertEqual(pg.evaluate("window.__vibes.slice()"), [])  # H-4: tabs are a passive surface
+
+        pg.click("[data-add]")
+        pg.fill("input[name=company]", "Initech"); pg.fill("input[name=title]", "Analyst")
+        pg.click("form[data-form=add] button[type=submit]")
+        pg.wait_for_selector(".hero h2")
+        self.assertEqual(pg.evaluate("window.__vibes.slice()"), [20])  # H-2: save job
+
+        pg.click("[data-stage=2]")
+        pg.wait_for_selector("#toast >> text=Moved to Screen")
+        self.assertEqual(pg.evaluate("window.__vibes.slice()"), [20, 10])  # H-3: stage move is a light tick
+
+        pg.fill("[data-fu]", "2031-05-06")
+        pg.wait_for_selector("#toast >> text=Follow-up date set")
+        self.assertEqual(pg.evaluate("window.__vibes.slice()"), [20, 10, 20])  # H-2: follow-up set
+
+        pg.click("[data-delete]")
+        self.assertEqual(pg.evaluate("window.__vibes.slice()"), [20, 10, 20])  # opening the confirm is not the confirm
+        pg.click("[data-delete-yes]")
+        pg.wait_for_selector(".board")
+        self.assertEqual(pg.evaluate("window.__vibes.slice()"), [20, 10, 20, 20])  # H-2: delete confirmed
+        ctx.close()
+
+        # reduced motion silences the whole thing; the toast/visual signal is unchanged
+        ctx = self.browser.new_context(viewport={"width": 390, "height": 844}, reduced_motion="reduce")
+        ctx.add_init_script(script=stub)
+        pg = ctx.new_page()
+        pg.on("pageerror", lambda e: self.errors.append(str(e)))
+        pg.goto(self.site.base); pg.wait_for_selector(".board")
+        self.add(pg, "Initech", "Analyst")
+        self.assertEqual(pg.evaluate("window.__vibes.slice()"), [])
+        ctx.close()
+        self.assertEqual(self.errors, [])
+
 
 @unittest.skipUnless(sync_playwright and (ROOT / "dist" / "preview.html").exists(), "needs playwright and the preview build")
 class Demo(unittest.TestCase):
