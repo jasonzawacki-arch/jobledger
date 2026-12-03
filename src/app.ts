@@ -398,6 +398,17 @@ function reminderPanel(j: Job): string {
    reads exactly like a new one — nothing is rewritten, and the key stays in the stored event. */
 const LEGACY_EVENT_TEXT: Record<string, string> = { 'No response. Marked as ghosted.': 'No response.' };
 const eventText = (text: string): string => LEGACY_EVENT_TEXT[text] ?? text;
+/* Issue #381: a job just moved to Interview has no interview recorded, so Pulse's upcoming list
+   (and the card's next-interview pill) has nothing to show for it — the moment that matters most
+   leaves no trace. While the job is open, at Interview, and has no interview yet, the job view
+   offers one calm line and a way in instead of asking the person to find the Interviews section.
+   The line is a hint (no toast, no haptic, no red) and it disappears the moment an interview
+   exists, the job closes, or the stage moves on. */
+const INTERVIEW_PROMPT_STAGE = 3;
+function interviewPrompt(j: Job): string {
+  if (j.closed_reason || j.stage !== INTERVIEW_PROMPT_STAGE || (j.interviews ?? []).length) return '';
+  return `<div class="interview-prompt"><span>No interview time saved yet</span><button class="btn" type="button" data-interview-prompt>Add the time</button></div>`;
+}
 function jobView(): string {
   const j = S.detail;
   if (!j) return `<div class="empty">Pick a job from the board to see its details.</div>`;
@@ -419,6 +430,7 @@ function jobView(): string {
     <div class="hero-top"><div class="ch" style="gap:14px">${tile(j.company, j.id)}<span><span class="mono mute">${esc(j.company)}</span><h2>${esc(j.title)}</h2></span></div>
       <div class="chips">${j.location ? `<span class="chip">${esc(j.location)}</span>` : ''}${j.pay ? `<span class="chip">${esc(j.pay)}</span>` : ''}${j.posted_on ? `<span class="chip">Posted ${esc(isoDay(j.posted_on))}</span>` : ''}${j.source ? `<span class="chip">via ${esc(j.source)}</span>` : ''}${j.follow_up_due ? '<span class="pill warn">Follow-up due</span>' : ''}</div></div>
     ${reopenBar}
+    ${interviewPrompt(j)}
     <div class="track" role="group" aria-label="Stage">${STAGES.map((n, i) => `<button class="step ${i < j.stage ? 'done' : ''}" style="--c:${stColor(i)}" data-stage="${i}" aria-pressed="${j.stage === i}"><i></i>${n}</button>`).join('')}</div>
     ${advance}
     <div class="btns"><button class="btn" data-edit>Edit details</button>${url ? `<a class="btn job-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer">Open posting</a>` : ''}</div>
@@ -668,10 +680,22 @@ function formData(f: HTMLFormElement): Record<string, unknown> {
   return o;
 }
 
+/* Issue #381: the prompt's button scrolls the interview date field into view and puts keyboard
+   focus in it, so one tap lands the person where they need to type. preventScroll keeps the
+   smooth scroll from being cancelled by the focus jump; the field is then focused with the
+   caret already in place. */
+function focusInterviewDate(): void {
+  const el = document.querySelector<HTMLInputElement>('[data-interview-form] input[name=starts_at]');
+  if (!el) return;
+  el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  el.focus({ preventScroll: true });
+}
+
 document.addEventListener('click', async (ev) => {
-  const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-view],[data-open],[data-go],[data-add],[data-cancel-form],[data-toggle-closed],[data-stage],[data-advance],[data-close],[data-reopen],[data-edit],[data-delete],[data-delete-yes],[data-delete-no],[data-fu-clear],[data-follow-up-tomorrow],[data-export-csv],[data-backup],[data-restore-yes],[data-restore-no],[data-erase],[data-erase-yes],[data-erase-no],[data-signout],[data-contacted],[data-del-contact],[data-del-prep],[data-prep-defaults],[data-draft],[data-draft-close],[data-copy-draft],[data-suggest],[data-copy-suggestion],[data-key-remove],[data-search-clear],[data-ics],[data-ics-all],[data-fill-link],[data-paste-posting],[data-del-interview],[data-use-phone],[data-gs-on],[data-gs-now],[data-gs-off],[data-gs-ch],[data-move],[data-move-to],[data-jump],[data-update-dismiss],[data-card-fu],[data-card-contacted],[data-contact-open]');
+  const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-view],[data-open],[data-go],[data-add],[data-cancel-form],[data-toggle-closed],[data-stage],[data-advance],[data-close],[data-reopen],[data-edit],[data-delete],[data-delete-yes],[data-delete-no],[data-fu-clear],[data-follow-up-tomorrow],[data-export-csv],[data-backup],[data-restore-yes],[data-restore-no],[data-erase],[data-erase-yes],[data-erase-no],[data-signout],[data-contacted],[data-del-contact],[data-del-prep],[data-prep-defaults],[data-draft],[data-draft-close],[data-copy-draft],[data-suggest],[data-copy-suggestion],[data-key-remove],[data-search-clear],[data-ics],[data-ics-all],[data-fill-link],[data-paste-posting],[data-del-interview],[data-use-phone],[data-gs-on],[data-gs-now],[data-gs-off],[data-gs-ch],[data-move],[data-move-to],[data-jump],[data-update-dismiss],[data-card-fu],[data-card-contacted],[data-contact-open],[data-interview-prompt]');
   if (!t) return;
   const d = t.dataset;
+  if (d.interviewPrompt !== undefined) { focusInterviewDate(); return; }
   if (d.contactOpen !== undefined) {
     const id = Number(d.contactOpen);
     S.duplicateContact = null;

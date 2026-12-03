@@ -929,6 +929,69 @@ class UI(unittest.TestCase):
         self.assertEqual(self.errors, [])
         pg.context.close()
 
+    def test_interview_prompt_on_new_interview_stage_job(self):
+        # Issue #381: a job moved to Interview with no interview recorded is the moment that
+        # matters most, yet Pulse's upcoming list and the card's pill have nothing to show for
+        # it. The job view offers one calm line and a 48px 'Add the time' button that scrolls to
+        # and focuses the interview date field. The prompt goes away the moment an interview
+        # exists, the job closes, or the stage moves on; it is a hint, not an alarm.
+        pg = self.page(w=375, h=812)
+        self.add(pg, "Prompt Co", "Data Analyst")
+        pg.click(".card >> text=Prompt Co")
+        pg.wait_for_selector(".hero")
+        self.assertEqual(pg.locator(".interview-prompt").count(), 0)  # not at Interview yet
+        pg.click("[data-advance]")
+        pg.wait_for_selector("[data-stage='2'][aria-pressed='true']")
+        pg.click("[data-advance]")
+        pg.wait_for_selector("[data-stage='3'][aria-pressed='true']")
+        prompt = pg.locator(".interview-prompt")
+        prompt.wait_for()
+        self.assertIn("No interview time saved yet", prompt.inner_text())
+        # the prompt is not an alarm: no warn/danger tone, no red, no toast on arrival
+        self.assertEqual(prompt.get_attribute("class"), "interview-prompt")
+        self.assertEqual(pg.locator(".interview-prompt .err, .interview-prompt .pill.warn, .interview-prompt .pill.bad").count(), 0)
+        # 48px target at phone width, verified by the box it paints
+        add_time = pg.locator("[data-interview-prompt]")
+        self.assertEqual(add_time.inner_text(), "Add the time")
+        box = add_time.bounding_box()
+        self.assertGreaterEqual(box["width"], 48)
+        self.assertGreaterEqual(box["height"], 48)
+        # pressing it lands keyboard focus in the date field, ready to type
+        add_time.click()
+        self.assertTrue(pg.evaluate("document.activeElement.matches('[data-interview-form] input[name=starts_at]')"))
+        # the field is scrolled into view, not just focused off-screen
+        in_view = pg.evaluate("""() => {
+          const el = document.activeElement;
+          const r = el.getBoundingClientRect();
+          return r.top >= 0 && r.bottom <= (window.innerHeight || document.documentElement.clientHeight);
+        }""")
+        self.assertTrue(in_view, "the interview date field is not scrolled into view")
+        # saving a time clears the prompt and puts the interview on the record
+        pg.fill("[data-interview-form] input[name=starts_at]", "2031-05-06T14:30")
+        pg.click("[data-interview-form] button[type=submit]")
+        pg.wait_for_selector("text=Phone screen with Dana", state="detached")
+        pg.fill("[data-interview-form] input[name=label]", "Phone screen with Dana")
+        pg.click("[data-interview-form] button[type=submit]")
+        pg.wait_for_selector("section:has(h3:text('Interviews')) >> text=Phone screen with Dana")
+        self.assertEqual(pg.locator(".interview-prompt").count(), 0)
+        # a second job: closing it at Interview hides the prompt, and other stages never show it
+        pg.click("[data-go=board]")
+        self.add(pg, "Closed Prompt Co", "Analyst", stage="Interview")
+        pg.click(".card >> text=Closed Prompt Co")
+        pg.wait_for_selector(".interview-prompt")
+        pg.click("[data-close=withdrawn]")
+        pg.wait_for_selector(".banner")
+        self.assertEqual(pg.locator(".interview-prompt").count(), 0)
+        # moving back to Screen also hides it (the prompt is only for the Interview stage)
+        pg.click("[data-reopen]")
+        pg.wait_for_selector(".banner", state="detached")
+        pg.wait_for_selector(".interview-prompt")
+        pg.click("[data-stage='2']")
+        pg.wait_for_selector("[data-stage='2'][aria-pressed='true']")
+        self.assertEqual(pg.locator(".interview-prompt").count(), 0)
+        self.assertEqual(self.errors, [])
+        pg.context.close()
+
     def test_board_move_menu_keyboard_focus(self):
         # Issue #19: render() replaces the board DOM; opening/closing the Move
         # menu must not drop keyboard focus to <body>.

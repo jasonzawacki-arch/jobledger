@@ -254,8 +254,16 @@ a.btn:not(.job-link) { color: var(--ink); } a.btn { display: inline-flex; align-
 .srct th { text-align: left; font-weight: 600; color: var(--mute); font-size: 12px; padding: 4px 6px; border-bottom: 1px solid var(--rule); }
 .srct td { padding: 6px; border-bottom: 1px solid var(--rule); }
 .srct .num { text-align: right; font-variant-numeric: tabular-nums; }
-.pill.good { background: var(--good-soft, var(--accent-soft)); color: var(--good); }
+.sug .btns a.btn { white-space: nowrap; }
 .fu .btns a.btn { white-space: nowrap; }
+
+/* Issue #381: a job at Interview with no time saved yet — one calm line in the job view's hero,
+   with a way into the interview form. Flat token surfaces, no red, no toast, no haptic: it is a
+   nudge, not a warning. The button reaches the 48px phone floor at phone widths only, matching
+   .btn's existing rule. */
+.interview-prompt { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; justify-content: space-between; background: var(--panel-2); border: 1px solid var(--line); border-radius: 12px; padding: 9px 13px; font-size: 13.5px; color: var(--ink); }
+.interview-prompt span { min-width: 0; }
+.interview-prompt .btn { white-space: nowrap; }
 
 /* Issue #76: at phone widths the toolbar stacks — the search takes its own row,
    Add job is full-width on a 48px target, and the Play build's Free tier counter
@@ -309,7 +317,7 @@ a.btn:not(.job-link) { color: var(--ink); } a.btn { display: inline-flex; align-
   /* Every surface already carries a solid border; with "more contrast" asked for, it goes
      to full ink at double width and the drop shadow is dropped. */
   .tabs, .hero, .panel, .tile, .chip, .sug, .guard, .toast, .movebtn, .movemenu,
-  .card, .col { border: 2px solid var(--ink); box-shadow: none; }
+  .card, .col, .interview-prompt { border: 2px solid var(--ink); box-shadow: none; }
   .strip div { border: 2px solid var(--ink); border-top: 3px solid var(--c); box-shadow: none; }
   .btn, input, select, textarea { border: 2px solid var(--ink); }
   .btn.pri { border-color: var(--ink); }
@@ -328,7 +336,7 @@ a.btn:not(.job-link) { color: var(--ink); } a.btn { display: inline-flex; align-
      CanvasText, ring focus in Highlight, and paint state (selection, stage fills) with
      the Highlight pair so color-only cues survive the substitution. */
   .tabs, .strip div, .hero, .panel, .tile, .col, .card, .sug, .btn, .chip, .toast, .guard,
-  .empty, .movebtn, .movemenu, .menui { border: 1px solid CanvasText; box-shadow: none; }
+  .empty, .movebtn, .movemenu, .menui, .interview-prompt { border: 1px solid CanvasText; box-shadow: none; }
   .step, .pill, .tabcount { border: 1px solid CanvasText; }
   input, select, textarea { border: 1px solid CanvasText; background: Canvas; color: CanvasText; }
   .btn.pri { background: Highlight; color: HighlightText; border-color: CanvasText; }
