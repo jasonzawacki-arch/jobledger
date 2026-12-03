@@ -33,8 +33,8 @@ applications live in the app on your device, and nothing leaves it except what y
 - **Backup and restore** — your whole dataset as one file you control.
 
 **Free and Pro.** Free covers the full pipeline, matching, backup/restore, and calendar export for up
-to 20 tracked applications (closed jobs count). One **$12.99** purchase unlocks unlimited
-applications, forever — no subscription.
+to 20 tracked applications (closed jobs count). A one-time **$9.99 launch price** unlocks unlimited
+applications, forever — no subscription; the list price is $12.99 after launch.
 
 ## Data safety (PROVISIONAL — regenerate from the final Play build)
 
