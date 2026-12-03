@@ -500,6 +500,53 @@ class UI(unittest.TestCase):
         self.assertEqual(pg.evaluate("document.activeElement.getAttribute('data-move')"), move_id)
         self.assertEqual(self.errors, [])
 
+    def test_view_focus_and_tablist_keys(self):
+        # Focus follows view changes into #view (once per change), the tablist works from the keyboard,
+        # and closing the add/edit form returns focus to the control that opened it.
+        pg = self.page()
+        self.add(pg, "Acme Corp", "Data Analyst")
+        pg.focus("[data-col='1'] .cardbody")
+        pg.keyboard.press("Enter")  # open the job with the keyboard
+        pg.wait_for_selector(".hero h2")
+        self.assertTrue(pg.evaluate("document.getElementById('view').contains(document.activeElement)"))
+        self.assertEqual(pg.get_attribute("#view", "role"), "tabpanel")
+        self.assertEqual(pg.get_attribute("#view", "aria-labelledby"), "tab-job")
+        self.assertEqual(pg.get_attribute("#tab-board", "aria-controls"), "view")
+        self.assertEqual(pg.get_attribute("[data-view=job]", "tabindex"), "0")
+        self.assertEqual(pg.get_attribute("[data-view=board]", "tabindex"), "-1")
+        # Edit form: cancelling returns focus to Edit details.
+        pg.focus("[data-edit]")
+        pg.keyboard.press("Enter")
+        pg.wait_for_selector("form[data-form=edit]")
+        pg.focus("form[data-form=edit] [data-cancel-form]")
+        pg.keyboard.press("Enter")
+        pg.wait_for_selector("form[data-form=edit]", state="detached")
+        self.assertTrue(pg.evaluate("document.activeElement.matches('[data-edit]')"))
+        # Arrow keys, Home and End move focus between tabs; they wrap at both ends.
+        pg.focus("[data-view=job]")
+        pg.keyboard.press("ArrowRight")
+        self.assertEqual(pg.evaluate("document.activeElement.dataset.view"), "pulse")
+        pg.keyboard.press("End")
+        self.assertEqual(pg.evaluate("document.activeElement.dataset.view"), "data")
+        pg.keyboard.press("ArrowRight")
+        self.assertEqual(pg.evaluate("document.activeElement.dataset.view"), "board")
+        pg.keyboard.press("ArrowLeft")
+        self.assertEqual(pg.evaluate("document.activeElement.dataset.view"), "data")
+        pg.keyboard.press("Home")
+        self.assertEqual(pg.evaluate("document.activeElement.dataset.view"), "board")
+        # Activating a tab switches the view and moves focus into #view.
+        pg.keyboard.press("Enter")
+        pg.wait_for_selector(".board")
+        self.assertTrue(pg.evaluate("document.getElementById('view').contains(document.activeElement)"))
+        # Cancelling the add form returns focus to Add job.
+        pg.click("[data-add]")
+        pg.wait_for_selector("form[data-form=add]")
+        pg.focus("form[data-form=add] [data-cancel-form]")
+        pg.keyboard.press("Enter")
+        pg.wait_for_selector("form[data-form=add]", state="detached")
+        self.assertTrue(pg.evaluate("document.activeElement.matches('[data-add]')"))
+        self.assertEqual(self.errors, [])
+
     def test_touch_board_hint(self):
         # Req. 9: on touch devices the board hint must not describe drag-and-drop
         ctx = self.browser.new_context(viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
