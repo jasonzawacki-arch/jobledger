@@ -103,11 +103,8 @@ Every design or UX decision goes here, dated, with who decided it and where it i
 
 ### Open decisions (needs Jason)
 
-- **Liquid glass vs the portfolio flat rule (visual direction):** JobLedger ships liquid glass over a gradient (README, `src/style.css`), while the portfolio decision of 2026-12-02 is flat token surfaces with no glass or blur under data. Until Jason answers, builders keep JobLedger as built and neither add nor remove glass.
-- **Drive sync in v1:** Option A (on, opt-in, with OAuth verification) or Option B (file-only) (`BRIEF.md` open question 1; scope).
 - **Pro gate:** free application cap and whether job-fit matching is Pro or free (`BRIEF.md` open question 2; pricing).
 - **Pro price point** inside $9.99 to $14.99 one-time (`BRIEF.md` open question 3; pricing).
-- **Listing name:** plain "JobLedger", subject to the Play Store collision check (`BRIEF.md` open question 4; brand).
 
 | Date | Decision | Decided by | Source | Supersedes |
 |---|---|---|---|---|
@@ -117,3 +114,6 @@ Every design or UX decision goes here, dated, with who decided it and where it i
 | 2026-12-02 | Haptic vocabulary: tapLight/confirmSuccess/selectionTick canonical + warn + toggle added | Jason | ops-seat chat 2026-12-02 | supersedes the earlier confirm/tick/toggle/warn row and the "nothing outside these three tokens ships" line (Wow Substrate Spec v1.2 W-HAPTIC; amended in the Daily Lift copy, summarised in docs/design/wow-substrate-spec.md) |
 | 2026-12-02 | Ship gate: beat the incumbent on UX/UI, built from award-winning Android and iPhone design; ships when Jason would be happy to use it | Jason | ops-seat chat 2026-12-02 | any advisory reading of the incumbent comparison |
 | 2026-12-02 | Jobledger has no incumbent to beat; the bar is that it looks great and is easy to use, modelled on award-winning Android and iPhone apps | Jason | ops-seat chat 2026-12-02 | the proposed Huntr/Teal/Simplify incumbents |
+| 2026-12-02 | Jobledger follows the portfolio flat rule: flat token surfaces, no glass or blur; glass stays Hero Widgets' and Dockside's identity | Jason (rec. accepted) | ops-seat chat 2026-12-02 | the liquid-glass-over-gradient look in README and src/style.css |
+| 2026-12-02 | Drive sync is not in v1: file-only backup and restore (no Google sign-in, no OAuth verification) | Jason (rec. accepted) | ops-seat chat 2026-12-02 | BRIEF.md open question 1 |
+| 2026-12-02 | Listing name is plain 'JobLedger', subject to a Play Store collision check the seat runs | Jason (rec. accepted) | ops-seat chat 2026-12-02 | BRIEF.md open question 4 |
