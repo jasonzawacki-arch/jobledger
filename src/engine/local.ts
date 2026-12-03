@@ -96,6 +96,13 @@ export function searchJobs(d: Pick<Data, 'jobs' | 'events' | 'contacts' | 'inter
   }).map((j) => j.id);
 }
 
+/** A job's checklist count for the Pulse's upcoming rows: prep_done of prep_total. The twin of the
+ *  prep_done / prep_total subqueries in Tracker.upcoming_interviews; change the two together. */
+export function prepProgress(prep: { job_id: number; done: boolean | number }[], jobId: number): { prep_done: number; prep_total: number } {
+  const mine = prep.filter((p) => p.job_id === jobId);
+  return { prep_done: mine.filter((p) => !!p.done).length, prep_total: mine.length };
+}
+
 /** The pulse's follow-ups due, most overdue first: by the day each came due (its own follow-up date,
  *  or the day the idle nudge fired), earliest first. Array.prototype.sort is stable, so jobs due the
  *  same day keep their order. The twin of the sort key in Tracker.pulse (jobledger/service.py); change
@@ -495,7 +502,7 @@ export class Engine {
       const s = parseLocal(i.starts_at);
       if (s > until || new Date(s.getTime() + i.minutes * 60000) < t) continue;
       out.push({ id: i.id, job_id: j.id, starts_at: i.starts_at, minutes: i.minutes, label: i.label, place: i.place, company: j.company, title: j.title,
-        url: j.url, stage: j.stage, calendar_link: this.interviewLink(i, j) });
+        url: j.url, stage: j.stage, calendar_link: this.interviewLink(i, j), ...prepProgress(this.d.prep, j.id) });
     }
     return out.sort((a, b) => (a.starts_at < b.starts_at ? -1 : a.starts_at > b.starts_at ? 1 : a.id - b.id));
   }
