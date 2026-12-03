@@ -578,6 +578,37 @@ class Phone(unittest.TestCase):
         self.assertEqual(shortcut["name"], "Add job")
         self.assertEqual(shortcut["url"], "./?add=1")
         self.assertEqual(shortcut["icons"][0]["src"], "icon-192.png")
+        self.assertEqual(manifest["share_target"], {
+            "action": "./?add=1", "method": "GET", "enctype": "application/x-www-form-urlencoded",
+            "params": {"title": "title", "text": "text", "url": "url"},
+        })
+
+    def test_share_target_prefills_add_form_and_cleans_query(self):
+        pg = self.ctx.new_page()
+        pg.on("pageerror", lambda e: self.errors.append(str(e)))
+        # Explicit URL and text are both carried into their corresponding add fields.
+        pg.goto(self.site.base + "?add=1&url=https%3A%2F%2Fx.test%2Fjob&text=Acme%20Engineer")
+        pg.wait_for_selector("form[data-form=add]")
+        self.assertEqual(pg.input_value('input[name="url"]'), "https://x.test/job")
+        self.assertEqual(pg.input_value('textarea[name="description"]'), "Acme Engineer")
+        self.assertEqual(pg.evaluate("location.search"), "")
+
+        # A text-only share extracts the posting URL from the shared text.
+        pg.goto(self.site.base + "?add=1&text=Acme%20Engineer%20https%3A%2F%2Fx.test%2Frole")
+        pg.wait_for_selector("form[data-form=add]")
+        self.assertEqual(pg.input_value('input[name="url"]'), "https://x.test/role")
+        self.assertEqual(pg.input_value('textarea[name="description"]'), "Acme Engineer https://x.test/role")
+        self.assertEqual(pg.evaluate("location.search"), "")
+
+        # An unsafe explicit URL is ignored, and hostile shared text remains form text, not markup.
+        hostile = "<img src=x onerror=alert(1)>"
+        pg.goto(self.site.base + "?add=1&url=javascript%3Aalert(1)&text=%3Cimg%20src%3Dx%20onerror%3Dalert(1)%3E")
+        pg.wait_for_selector("form[data-form=add]")
+        self.assertEqual(pg.input_value('input[name="url"]'), "")
+        self.assertEqual(pg.input_value('textarea[name="description"]'), hostile)
+        self.assertEqual(pg.locator("form[data-form=add] textarea img").count(), 0)
+        self.assertEqual(pg.evaluate("location.search"), "")
+        self.assertEqual(self.errors, [])
 
     def test_add_job_shortcut_opens_the_form_once(self):
         # Issue #239: the manifest's Add job shortcut lands on ./?add=1. The form opens on load and
