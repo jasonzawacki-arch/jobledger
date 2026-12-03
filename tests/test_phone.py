@@ -1,6 +1,6 @@
 """Browser tests for the phone app (dist/app, served as plain static files with no JobLedger server) and the
 demo preview. Skipped when Playwright or the built files are missing."""
-import functools, http.server, json, os, sys, tempfile, threading, time, unittest
+import functools, http.server, json, os, shutil, sys, tempfile, threading, time, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -52,6 +52,64 @@ class ServiceWorkerSource(unittest.TestCase):
         self.assertIn("const FILES = ['./', './index.html', './manifest.webmanifest', './icon-192.png', "
                       "'./icon-512.png', './icon-maskable-512.png'];",
                       src)
+
+
+INSTALL_CHECK = r"""
+// Runs the built dist/app/sw.js against a fake cache and network: icon-512 is a 404, everything else is served.
+const vm = require('node:vm');
+const fs = require('node:fs');
+const base = 'http://phone.test/app/';
+const served = new Map([[base + 'index.html', '<html>app</html>'], [base, '<html>app</html>'],
+  [base + 'manifest.webmanifest', '{}'], [base + 'icon-192.png', 'a'], [base + 'icon-maskable-512.png', 'b']]);
+const stores = new Map();
+let offline = false;
+const net = async (url) => { if (offline) throw new TypeError('offline'); return served.has(url) ? new Response(served.get(url)) : new Response('', { status: 404 }); };
+const caches = {
+  open: async (name) => { if (!stores.has(name)) stores.set(name, new Map()); const m = stores.get(name);
+    const add = async (u) => { const url = new URL(u, base).href; const r = await net(url); if (!r.ok) throw new TypeError('bad ' + r.status); m.set(url, r); };
+    return { add, addAll: (list) => Promise.all(list.map(add)), // like Cache.addAll: rejects if any entry fails
+      put: async (u, r) => { m.set(new URL(u, base).href, r); } }; },
+  match: async (req) => { const key = typeof req === 'string' ? new URL(req, base).href : req.url; for (const m of stores.values()) if (m.has(key)) return m.get(key).clone(); },
+  keys: async () => [...stores.keys()],
+  delete: async (name) => stores.delete(name),
+};
+const handlers = {};
+const self = { addEventListener: (t, f) => { handlers[t] = f; }, skipWaiting: async () => { self.skipped = true; },
+  clients: { claim: async () => {} }, registration: { scope: base } };
+const ctx = { self, caches, fetch: (r) => net(typeof r === 'string' ? r : r.url), Response, URL, location: new URL(base + 'sw.js'), console };
+vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), ctx);
+const run = (type, ev) => { const waits = []; handlers[type]({ ...ev, waitUntil: (p) => waits.push(p), respondWith: (p) => { ev.responded = p; } }); return Promise.all(waits); };
+const out = {};
+stores.set('jobledger-app-old', new Map([[base + 'index.html', new Response('old')]]));
+(async () => {
+  await run('install', {});
+  out.skipped = !!self.skipped;
+  out.cacheNames = [...stores.keys()].filter((k) => k !== 'jobledger-app-old');
+  await run('activate', {});
+  out.oldCacheKept = stores.has('jobledger-app-old');
+  const ev = { request: { url: base, method: 'GET', mode: 'navigate' }, respondWith: (p) => { ev.responded = p; } };
+  offline = true;
+  handlers.fetch(ev);
+  out.offlineNavigation = await ev.responded.then((r) => r.text());
+  console.log(JSON.stringify(out));
+})().catch((err) => { console.error(err); process.exit(1); });
+"""
+
+
+class ServiceWorkerInstall(unittest.TestCase):
+    """Runs the built phone worker in node: install with one icon missing, then offline navigation (Issue #216)."""
+
+    @unittest.skipUnless((APP / "sw.js").exists() and shutil.which("node"), "needs `node` and `npm run build`")
+    def test_install_tolerates_a_missing_icon(self):
+        import subprocess
+        proc = subprocess.run(["node", "-e", INSTALL_CHECK, str(APP / "sw.js")], capture_output=True, text=True, timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        out = json.loads(proc.stdout)
+        self.assertTrue(out["skipped"])  # install finished, so the new worker takes over
+        self.assertEqual(len(out["cacheNames"]), 1)
+        self.assertRegex(out["cacheNames"][0], r"^jobledger-app-.+")  # the cache name carries the build version
+        self.assertEqual(out["offlineNavigation"], "<html>app</html>")
+        self.assertFalse(out["oldCacheKept"])  # activate deletes the previous version's cache
 
 
 @unittest.skipUnless(sync_playwright and (APP / "index.html").exists(), "needs playwright and `npm run build`")
@@ -319,14 +377,15 @@ class Phone(unittest.TestCase):
             const after = await (await fetch('/api/jobs?closed=1')).json();
             return {first, jobs, csv, second, after};
         }""")
-        self.assertEqual((res["first"]["status"], res["first"]["body"]), (201, {"imported": 2}))
+        self.assertEqual((res["first"]["status"], res["first"]["body"]), (201, {"imported": 2, "skipped": 0}))
         self.assertEqual(sorted((j["company"], j["title"]) for j in res["jobs"]),
                          [("'Tis Hiring", "=Lead Analyst"), ("Plain", "-Dash Role")])
         self.assertIn("'Tis Hiring,'=Lead Analyst", res["csv"])  # not a formula: written as typed
         self.assertIn("Plain,'-Dash Role", res["csv"])  # guarded on the way out
-        self.assertEqual((res["second"]["status"], res["second"]["body"]), (201, {"imported": 2}))
+        # Issue #170: rows already in the list are skipped, so the export's own rows are not added twice
+        self.assertEqual((res["second"]["status"], res["second"]["body"]), (201, {"imported": 0, "skipped": 2}))
         self.assertEqual(sorted((j["company"], j["title"]) for j in res["after"]),
-                         sorted([("'Tis Hiring", "=Lead Analyst"), ("Plain", "-Dash Role")] * 2))
+                         [("'Tis Hiring", "=Lead Analyst"), ("Plain", "-Dash Role")])
         self.assertEqual((self.errors, self.api_calls), ([], []))
 
     def test_matcher_and_search_run_on_the_phone(self):
