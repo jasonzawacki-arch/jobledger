@@ -433,7 +433,7 @@ class Phone(unittest.TestCase):
         pg.wait_for_selector(".hero h2")
         self.assertEqual(pg.evaluate("window.__vibes.slice()"), [20])  # H-2: save job
 
-        pg.click("[data-stage=2]")
+        pg.click('[data-stage="2"]')
         pg.wait_for_selector("#toast >> text=Moved to Screen")
         self.assertEqual(pg.evaluate("window.__vibes.slice()"), [20, 10])  # H-3: stage move is a light tick
 
