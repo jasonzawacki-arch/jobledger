@@ -462,6 +462,85 @@ class UI(unittest.TestCase):
         self.assertEqual(snap2, "none")
         self.assertEqual(self.errors, [])
 
+    def test_phone_toolbar_at_360px(self):
+        # Issue #76: at 360px the search takes its own row, Add job is full-width with a
+        # 48px target, and a Play-build-style Free tier counter sits on its own line.
+        # The Play build is the only place .pro-hint renders; inject one so the layout
+        # we ship is what this test measures regardless of build variant.
+        pg = self.page(w=360, h=740)
+        self.add(pg, "Toolbar Co", "Role")
+        pg.evaluate(
+            "() => { const s = document.createElement('span'); s.className = 'hint mono pro-hint';"
+            " s.setAttribute('role', 'status'); s.textContent = 'Free tier: 1/20 applications';"
+            " document.querySelector('.toolbar').appendChild(s); }"
+        )
+        toolbar_overflow = pg.evaluate(
+            "document.querySelector('.toolbar').scrollWidth - document.querySelector('.toolbar').clientWidth"
+        )
+        self.assertLessEqual(toolbar_overflow, 0, "toolbar has no horizontal overflow at 360px")
+        for sel in ("[data-search]", "[data-add]", ".pro-hint"):
+            self.assertTrue(pg.locator(sel).is_visible(), sel)
+        # search on its own row: its bottom is at or above the Add button's top
+        search_rect = pg.evaluate("JSON.parse(JSON.stringify(document.querySelector('.search').getBoundingClientRect()))")
+        add_rect = pg.evaluate("JSON.parse(JSON.stringify(document.querySelector('[data-add]').getBoundingClientRect()))")
+        hint_rect = pg.evaluate("JSON.parse(JSON.stringify(document.querySelector('.pro-hint').getBoundingClientRect()))")
+        self.assertGreaterEqual(add_rect["top"], search_rect["bottom"] - 0.5, "Add button wraps below search")
+        self.assertGreaterEqual(hint_rect["top"], add_rect["bottom"] - 0.5, "Free tier counter wraps below Add")
+        # Add job is full-width (spans the toolbar) with a >=48px target
+        tb_rect = pg.evaluate("JSON.parse(JSON.stringify(document.querySelector('.toolbar').getBoundingClientRect()))")
+        self.assertAlmostEqual(add_rect["left"], tb_rect["left"], delta=2)
+        self.assertAlmostEqual(add_rect["right"], tb_rect["right"], delta=2)
+        self.assertGreaterEqual(add_rect["height"], 48, "Add job is a 48px target")
+        self.assertEqual(self.errors, [])
+        pg.context.close()
+
+    def test_phone_toolbar_at_390px(self):
+        # Issue #76: same stacking rules hold at 390px, without injecting the Play-build-only counter.
+        pg = self.page(w=390, h=800)
+        self.add(pg, "Toolbar Co", "Role")
+        toolbar_overflow = pg.evaluate(
+            "document.querySelector('.toolbar').scrollWidth - document.querySelector('.toolbar').clientWidth"
+        )
+        self.assertLessEqual(toolbar_overflow, 0, "toolbar has no horizontal overflow at 390px")
+        self.assertTrue(pg.locator("[data-search]").is_visible())
+        self.assertTrue(pg.locator("[data-add]").is_visible())
+        search_rect = pg.evaluate("JSON.parse(JSON.stringify(document.querySelector('.search').getBoundingClientRect()))")
+        add_rect = pg.evaluate("JSON.parse(JSON.stringify(document.querySelector('[data-add]').getBoundingClientRect()))")
+        self.assertGreaterEqual(add_rect["top"], search_rect["bottom"] - 0.5, "Add button wraps below search")
+        self.assertGreaterEqual(add_rect["height"], 48, "Add job is a 48px target")
+        self.assertEqual(self.errors, [])
+        pg.context.close()
+
+    def test_board_hint_collapses_after_first_open(self):
+        # Issue #76: the how-to hint shows until the first card is opened or moved, then
+        # collapses; the collapsed state survives a reload via localStorage.
+        pg = self.page(w=390, h=800)
+        self.assertEqual(pg.locator("p.hint.board-hint").count(), 1)
+        self.add(pg, "Acme Corp", "Analyst")
+        # adding a job (even through its auto-open) does NOT itself collapse the hint
+        self.assertEqual(pg.locator("p.hint.board-hint").count(), 1)
+        pg.click(".card >> text=Acme Corp")   # explicit card open
+        pg.click("[data-go=board]")
+        self.assertEqual(pg.locator("p.hint.board-hint").count(), 0)
+        pg.reload(); pg.wait_for_selector(".board")
+        self.assertEqual(pg.locator("p.hint.board-hint").count(), 0)
+        self.assertEqual(self.errors, [])
+        pg.context.close()
+
+    def test_board_hint_collapses_after_first_move(self):
+        # Issue #76: a move from the board (Move menu) also retires the hint.
+        pg = self.page(w=390, h=800)
+        self.assertEqual(pg.locator("p.hint.board-hint").count(), 1)
+        self.add(pg, "Moveco", "Analyst")
+        self.assertEqual(pg.locator("p.hint.board-hint").count(), 1)
+        pg.click("[data-move]")          # opens the move menu, no hint change
+        pg.wait_for_selector(".movemenu")
+        pg.click("[data-move-to='2']")   # moveTo() → hint collapses
+        pg.wait_for_selector("[data-col='2'] .card >> text=Moveco")
+        self.assertEqual(pg.locator("p.hint.board-hint").count(), 0)
+        self.assertEqual(self.errors, [])
+        pg.context.close()
+
     @unittest.skipUnless(SHOTS, "set JL_SHOTS=dir to save screenshots")
     def test_screenshots(self):
         from jobledger.__main__ import load_demo
