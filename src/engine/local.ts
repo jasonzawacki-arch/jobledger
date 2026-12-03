@@ -581,7 +581,7 @@ export class Engine {
         STAGES[j.max_stage], j.closed_reason || 'active', j.follow_up_on || '', String(j.days_in_stage),
         new Date(j.created_at * 1000).toISOString().slice(0, 16).replace('T', ' ')]);
     }
-    return rows.map((r) => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
+    return '\ufeff' + rows.map((r) => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
   }
   importCsv(text: unknown): { imported: number; skipped: number } {
     if (typeof text !== 'string' || !text.trim()) throw new Bad('The file is empty');

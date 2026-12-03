@@ -35,10 +35,18 @@ class CsvRoundTrip(unittest.TestCase):
     def import_csv(self, text):
         return self.run_engine({"method": "importCsv", "data": data(), "args": [text]})[0]
 
+    def test_utf8_bom_and_accented_company_round_trip(self):
+        company = "Société Générale"
+        text = self.run_engine({"method": "exportCsv", "data": data(job(company=company))})[0]["result"]
+        self.assertEqual(text.partition(",")[0], "\ufeffcompany")
+        back = self.import_csv(text)
+        self.assertEqual(back["result"], {"imported": 1, "skipped": 0})
+        self.assertEqual([j["company"] for j in back["data"]["jobs"]], [company])
+
     def test_description_round_trips_commas_quotes_and_line_breaks(self):
         desc = 'Requirements:\n- "Strong" SQL, Python\r\n- Ship, then measure\n\nAsk about the "on-call" week'
         got = self.run_engine({"method": "exportCsv", "data": data(job(description=desc, source="Referral"))})[0]
-        header = got["result"].split("\r\n", 1)[0].split(",")
+        header = got["result"].removeprefix("\ufeff").split("\r\n", 1)[0].split(",")
         self.assertEqual(header[:8], ["company", "title", "location", "pay", "url", "posted_on", "source", "description"])
         # CSV-quoted, so the posting's commas, quotes and line breaks stay inside one cell
         self.assertIn('"Requirements:\n- ""Strong"" SQL, Python\r\n- Ship, then measure\n\nAsk about the ""on-call"" week"', got["result"])
@@ -50,7 +58,7 @@ class CsvRoundTrip(unittest.TestCase):
 
     def test_a_single_line_description_is_one_cell_of_the_row(self):
         got = self.run_engine({"method": "exportCsv", "data": data(job(description='Said "hi", then left'))})[0]
-        rows = list(csv.reader(io.StringIO(got["result"])))
+        rows = list(csv.reader(io.StringIO(got["result"].removeprefix("\ufeff"))))
         self.assertEqual((len(rows), len(rows[1])), (2, len(rows[0])))
         self.assertEqual(rows[1][rows[0].index("description")], 'Said "hi", then left')
 
@@ -65,7 +73,7 @@ class CsvRoundTrip(unittest.TestCase):
         # spreadsheet (OWASP's CSV injection list), the same as = + - @. Export prefixes one quote;
         # import takes off only that quote, so a company named 'Tis Hiring keeps its apostrophe.
         got = self.run_engine({"method": "exportCsv", "data": data(job(description="\t=SUM(A1:A9)", company="\rGlobex"))})[0]
-        rows = list(csv.reader(io.StringIO(got["result"])))
+        rows = list(csv.reader(io.StringIO(got["result"].removeprefix("\ufeff"))))
         self.assertEqual(rows[1][rows[0].index("description")], "'\t=SUM(A1:A9)")
         self.assertEqual(rows[1][rows[0].index("company")], "'\rGlobex")
         back = self.import_csv(got["result"])

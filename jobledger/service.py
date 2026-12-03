@@ -695,6 +695,7 @@ class Tracker:
     # ---- export, backup
     def export_csv(self) -> str:
         buf = io.StringIO()
+        buf.write("\ufeff")  # Excel uses the BOM to recognize UTF-8.
         w = csv.writer(buf)
         w.writerow(["company", "title", "location", "pay", "url", "posted_on", "source", "stage", "furthest_stage", "status", "follow_up_on", "days_in_stage", "created_utc"])
         for j in self.list_jobs(include_closed=True):
