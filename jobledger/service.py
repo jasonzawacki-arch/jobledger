@@ -753,13 +753,15 @@ class Tracker:
             if not isinstance(j["id"], int) or j["id"] in ids:
                 raise ValidationError("The backup has a duplicate or invalid job id")
             ids.add(j["id"])
+            # Issue #441: a restore stores the same cleaned values the phone engine stores, so a
+            # backup carrying padding does not restore differently on the server than on the phone.
             for f in EDITABLE:
-                _clean(f, j[f])
+                j[f] = _clean(f, j[f])
             if j["stage"] not in range(5) or j["max_stage"] not in range(5) or j["max_stage"] < j["stage"]:
                 raise ValidationError("A job in the backup has an invalid stage")
             if j["closed_reason"] is not None and j["closed_reason"] not in CLOSED_REASONS:
                 raise ValidationError("A job in the backup has an invalid status")
-            self._follow(j["follow_up_on"])
+            j["follow_up_on"] = self._follow(j["follow_up_on"])
             for f in ("stage_changed_at", "created_at", "updated_at"):
                 if not isinstance(j[f], (int, float)):
                     raise ValidationError("A job in the backup has an invalid date")
