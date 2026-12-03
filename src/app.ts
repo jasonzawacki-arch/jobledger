@@ -363,6 +363,9 @@ function prepPanel(j: Job): string {
     <form data-prep-form class="btns" style="flex-wrap:nowrap"><label class="f" style="flex:1"><span class="sr">New checklist item</span><input name="text" maxlength="200" placeholder="Add an item" required></label><button class="btn" type="submit">Add</button></form>
     <div class="btns"><button class="btn" data-prep-defaults>Add a standard checklist</button></div></section>`;
 }
+/** Issue #334: the draft's name line. Copy and the mailto link carry it as-is, so the draft panel
+    says so while it is still there (see draftPanel and the input listener). */
+const DRAFT_PLACEHOLDER = '[Your name]';
 function draftText(j: Job): { subject: string; body: string; to: string } {
   const c = (j.contacts ?? []).find((x) => x.email) ?? (j.contacts ?? [])[0];
   const first = c?.name.split(/\s+/)[0];
@@ -373,14 +376,18 @@ function draftText(j: Job): { subject: string; body: string; to: string } {
   return {
     to: c?.email ?? '',
     subject: j.stage === 3 ? `Thank you: ${j.title} interview` : `Following up on ${j.title} at ${j.company}`,
-    body: `Hi ${first || 'there'},\n\n${opener} I remain very interested and I am happy to share anything else that would help.\n\nThank you,\n[Your name]`,
+    body: `Hi ${first || 'there'},\n\n${opener} I remain very interested and I am happy to share anything else that would help.\n\nThank you,\n${DRAFT_PLACEHOLDER}`,
   };
 }
 function draftPanel(j: Job): string {
   if (!S.draft) return '<div class="btns"><button class="btn" data-draft>Draft follow-up email</button></div>';
   const d = draftText(j);
   const mail = `mailto:${encodeURIComponent(d.to).replace('%40', '@')}?subject=${encodeURIComponent(d.subject)}&body=${encodeURIComponent(d.body)}`;
+  // Issue #334: a calm one-line hint under the message while the template's name line is still
+  // in place — never a dialog. The input listener shows and hides it as the person edits; Copy
+  // and Open in email app stay live either way.
   return `<div class="sug"><label class="f">Subject<input data-draft-subject value="${esc(d.subject)}"></label><label class="f">Message<textarea data-draft-body rows="8">${esc(d.body)}</textarea></label>
+    <p class="hint" style="margin:0" data-draft-hint${d.body.includes(DRAFT_PLACEHOLDER) ? '' : ' hidden'}>The message still has ${DRAFT_PLACEHOLDER}. Replace it with your name before you send.</p>
     <div class="btns"><button class="btn pri" data-copy-draft>Copy to clipboard</button><a class="btn job-link" href="${esc(mail)}">Open in email app</a><button class="btn" data-draft-close>Close</button></div>
     <span class="mute" style="font-size:12.5px">A plain template. Edit it, then copy it or open it in your email app. Nothing is sent from here.</span></div>`;
 }
@@ -972,6 +979,13 @@ async function runSearch(): Promise<void> {
 }
 document.addEventListener('input', (ev) => {
   const t = ev.target as HTMLInputElement;
+  // Issue #334: the draft hint follows the message as it is edited, so the placeholder line is
+  // only there while the template's [Your name] is. Copy and the mailto link are untouched.
+  if (t.matches('[data-draft-body]')) {
+    const hint = document.querySelector<HTMLElement>('[data-draft-hint]');
+    if (hint) hint.hidden = !t.value.includes(DRAFT_PLACEHOLDER);
+    return;
+  }
   if (!t.matches('[data-search]')) return;
   S.query = t.value;
   clearTimeout(searchTimer);

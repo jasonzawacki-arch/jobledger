@@ -1,5 +1,5 @@
 """Browser tests: drive the real UI against a real server. Skipped when Playwright or the built UI is missing."""
-import json, os, sys, tempfile, unittest
+import json, os, sys, tempfile, unittest, urllib.parse
 from pathlib import Path
 
 # `python3 tests/test_ui.py` puts tests/ (not the repo root) on sys.path; add the root so
@@ -257,6 +257,46 @@ class UI(unittest.TestCase):
         self.assertIn("Hi Dana", body); self.assertIn("Peopleco", pg.input_value("[data-draft-subject]"))
         self.assertIn("mailto:dana@example.com", pg.get_attribute("a:has-text('Open in email app')", "href"))
         pg.click("[data-draft-close]")
+        self.assertEqual(self.errors, [])
+
+    def test_draft_hint_names_the_unfilled_placeholder(self):
+        # Issue #334: the draft ends with [Your name]; Copy and the mailto link would send it as-is.
+        # While it is still there, a calm one-line hint under the message says so (never a dialog),
+        # and it goes away as soon as the placeholder is replaced. Both actions keep working on
+        # either side of the edit.
+        pg = self.page(permissions=["clipboard-read", "clipboard-write"])
+        self.add(pg, "Draftco", "Analyst")
+        pg.click(".card >> text=Draftco"); pg.wait_for_selector("[data-contact-form]")
+        pg.fill("[data-contact-form] input[name=name]", "Dana Lee")
+        pg.fill("[data-contact-form] input[name=email]", "dana@example.com")
+        pg.click("[data-contact-form] button")
+        pg.wait_for_selector("text=dana@example.com")
+        pg.click("[data-draft]")
+        hint = pg.locator("[data-draft-hint]")
+        hint.wait_for(state="visible")
+        self.assertIn("[Your name]", pg.input_value("[data-draft-body]"))
+        # the hint carries its own words (not a colour swatch) and clears the 13px text floor
+        self.assertIn("[Your name]", hint.inner_text())
+        self.assertIn("Replace", hint.inner_text())
+        fs = float(pg.evaluate("getComputedStyle(document.querySelector('[data-draft-hint]')).fontSize").replace("px", ""))
+        self.assertGreaterEqual(fs, 13, "draft hint text floor")
+        # Copy and Open in email app both still work while the placeholder is there
+        pg.click("[data-copy-draft]")
+        pg.wait_for_function("() => navigator.clipboard.readText().then((t) => t.includes('[Your name]'))")
+        mailto = pg.get_attribute("a:has-text('Open in email app')", "href")
+        self.assertTrue(mailto.startswith("mailto:dana@example.com"))
+        self.assertIn(urllib.parse.quote("[Your name]"), mailto)
+        # replacing the placeholder hides the hint at once (hidden, not removed ...)
+        pg.fill("[data-draft-body]", pg.input_value("[data-draft-body]").replace("[Your name]", "Dana Lee"))
+        pg.wait_for_selector("[data-draft-hint]", state="hidden")
+        self.assertEqual(pg.locator("[data-draft-hint]").count(), 1)
+        # ... and both actions still copy/post the edited message
+        pg.click("[data-copy-draft]")
+        pg.wait_for_function("() => navigator.clipboard.readText().then((t) => t.includes('Dana Lee') && !t.includes('[Your name]'))")
+        self.assertTrue(pg.get_attribute("a:has-text('Open in email app')", "href").startswith("mailto:"))
+        # typing the placeholder back brings the hint back
+        pg.fill("[data-draft-body]", pg.input_value("[data-draft-body]").replace("Dana Lee", "[Your name]"))
+        pg.wait_for_selector("[data-draft-hint]", state="visible")
         self.assertEqual(self.errors, [])
 
     def test_csv_import(self):
