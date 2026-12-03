@@ -86,6 +86,13 @@ class Tracker:
             raise NotFound("No such job")
         return r
 
+    @staticmethod
+    def _check_stage(stage) -> int:
+        """The one rule for a stage value, so every caller rejects the same things with the same message."""
+        if not isinstance(stage, int) or isinstance(stage, bool) or not 0 <= stage <= 4:
+            raise ValidationError("stage must be a number from 0 to 4")
+        return stage
+
     def _view(self, r, last_at: Optional[float] = None) -> dict:
         now = self.clock()
         if last_at is None:
@@ -329,31 +336,40 @@ class Tracker:
         return [r["id"] for r in rows if all(w in r["hay"].casefold() for w in words)]
 
     def update_job(self, job_id: int, patch: dict) -> dict:
+        if not isinstance(patch, dict):
+            raise ValidationError("Expected an object")
         with self.db.lock:
             self._row(job_id)
-            sets, args = [], []
-            for f in EDITABLE:
-                if f in patch:
-                    sets.append(f"{f} = ?")
-                    args.append(_clean(f, patch[f]))
-            if "follow_up_on" in patch:
-                new = self._follow(patch["follow_up_on"])
-                sets.append("follow_up_on = ?")
-                args.append(new)
-            if sets:
-                sets.append("updated_at = ?")
-                args += [self.clock(), job_id]
-                self.db.conn.execute(f"UPDATE jobs SET {', '.join(sets)} WHERE id = ?", args)
-                if "follow_up_on" in patch:
-                    new = self._follow(patch["follow_up_on"])
-                    self._event(job_id, "follow_up", f"Follow-up set for {new}." if new else "Follow-up date cleared.")
+            # Every value is checked before the first write, so a PATCH with a good company and a bad
+            # stage is refused whole: the job is left exactly as it was, never half-updated.
+            vals = {f: _clean(f, patch[f]) for f in EDITABLE if f in patch}
+            follow = self._follow(patch["follow_up_on"]) if "follow_up_on" in patch else None
             if "stage" in patch:
-                self.move(job_id, patch["stage"])
-            return self.get_job(job_id)
+                self._check_stage(patch["stage"])
+            c = self.db.conn
+            c.execute("BEGIN")
+            try:
+                sets, args = [f"{f} = ?" for f in vals], list(vals.values())
+                if "follow_up_on" in patch:
+                    sets.append("follow_up_on = ?")
+                    args.append(follow)
+                if sets:
+                    sets.append("updated_at = ?")
+                    args += [self.clock(), job_id]
+                    c.execute(f"UPDATE jobs SET {', '.join(sets)} WHERE id = ?", args)
+                    if "follow_up_on" in patch:
+                        self._event(job_id, "follow_up", f"Follow-up set for {follow}." if follow else "Follow-up date cleared.")
+                if "stage" in patch:
+                    self.move(job_id, patch["stage"])
+                out = self.get_job(job_id)
+                c.execute("COMMIT")
+            except Exception:
+                c.execute("ROLLBACK")
+                raise
+        return out
 
     def move(self, job_id: int, stage) -> dict:
-        if not isinstance(stage, int) or isinstance(stage, bool) or not 0 <= stage <= 4:
-            raise ValidationError("stage must be a number from 0 to 4")
+        self._check_stage(stage)
         with self.db.lock:
             r = self._row(job_id)
             if r["stage"] == stage and r["closed_reason"] is None:

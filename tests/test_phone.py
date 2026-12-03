@@ -1,9 +1,10 @@
 """Browser tests for the phone app (dist/app, served as plain static files with no JobLedger server) and the
 demo preview. Skipped when Playwright or the built files are missing."""
-import functools, http.server, json, os, tempfile, threading, unittest
+import functools, http.server, json, os, sys, tempfile, threading, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
 APP = ROOT / "dist" / "app"
 try:
     from playwright.sync_api import sync_playwright
@@ -83,6 +84,39 @@ class Phone(unittest.TestCase):
         self.assertIn("Panel", pg.inner_text("section:has(h3:text('Interviews'))"))
         pg.click("[data-view=data]")
         self.assertIn("saved on this device", pg.inner_text("section:has(h3:text('Your data'))"))
+        self.assertEqual((self.errors, self.api_calls), ([], []))
+
+    def test_rejected_patch_changes_nothing_in_the_phone_engine(self):
+        # Item #37: the engine used to assign the fields onto the row before move() rejected the stage,
+        # so PATCH {company: 'Changed', stage: 9} answered 400 with company already changed.
+        pg = self.open()
+        self.add(pg, "Initech", "Analyst")
+        res = pg.evaluate("""async () => {
+            const get = async () => (await fetch('/api/jobs/1')).json();
+            const patch = async (body) => {
+                const r = await fetch('/api/jobs/1', {method: 'PATCH', body: JSON.stringify(body)});
+                return {status: r.status, body: await r.json()};
+            };
+            const before = await get();
+            const badStage = await patch({company: 'Changed', stage: 9});
+            const afterBadStage = await get();
+            const badField = await patch({title: 'Changed', follow_up_on: 'tomorrow'});
+            const afterBadField = await get();
+            const good = await patch({company: 'Changed', stage: 2});
+            return {before, badStage, afterBadStage, badField, afterBadField, good};
+        }""")
+        self.assertEqual(res["badStage"]["status"], 400)
+        self.assertIn("stage", res["badStage"]["body"]["error"])
+        after = res["afterBadStage"]
+        self.assertEqual((after["company"], after["title"], after["stage"]), ("Initech", "Analyst", res["before"]["stage"]))
+        self.assertEqual(after["updated_at"], res["before"]["updated_at"])  # not even a timestamp write
+        self.assertEqual(after["events"], res["before"]["events"])  # and no stage event
+        self.assertEqual(res["badField"]["status"], 400)
+        self.assertIn("follow_up_on", res["badField"]["body"]["error"])
+        last = res["afterBadField"]
+        self.assertEqual((last["title"], last["follow_up_on"]), ("Analyst", None))
+        # a patch that is entirely valid still applies, fields and stage together
+        self.assertEqual((res["good"]["status"], res["good"]["body"]["company"], res["good"]["body"]["stage"]), (200, "Changed", 2))
         self.assertEqual((self.errors, self.api_calls), ([], []))
 
     def test_matcher_and_search_run_on_the_phone(self):
