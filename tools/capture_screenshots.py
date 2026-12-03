@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Regenerate the screenshots README.md and the Play listing point at, from the
-built demo. Run ``npm run build`` first; requires Playwright with Chromium
-(the same browser the repo's browser tests use).
+sample-data preview. Run ``npm run build`` and ``python preview/build_preview.py``
+first; requires Playwright with Chromium (the same browser the repo's browser
+tests use).
 
 Usage: python tools/capture_screenshots.py
 
@@ -19,7 +20,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-APP = ROOT / "dist" / "app"
+DIST = ROOT / "dist"  # serve the dist root; preview.html is the sample-data page
 
 # (file, width, height, color scheme, which view)
 SHOTS = (
@@ -34,10 +35,10 @@ JOB_CARD = "[data-job-card], .job-card, [draggable=true]"
 
 
 def serve() -> tuple[str, ThreadingHTTPServer]:
-    handler = partial(SimpleHTTPRequestHandler, directory=str(APP))
+    handler = partial(SimpleHTTPRequestHandler, directory=str(DIST))
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    return f"http://127.0.0.1:{server.server_address[1]}/demo/", server
+    return f"http://127.0.0.1:{server.server_address[1]}/preview.html", server
 
 
 def capture(base: str) -> None:
@@ -70,8 +71,11 @@ def capture(base: str) -> None:
 
 
 def main() -> None:
-    if not (APP / "index.html").exists():
-        sys.exit("dist/app/index.html is missing; run `npm run build` first.")
+    if not (DIST / "preview.html").exists():
+        sys.exit(
+            "dist/preview.html is missing; run `npm run build` and "
+            "`python preview/build_preview.py` first."
+        )
     try:
         import playwright  # noqa: F401
     except ImportError:

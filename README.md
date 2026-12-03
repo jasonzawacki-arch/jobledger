@@ -156,10 +156,10 @@ Add an Anthropic API key on the Data tab and a "Suggest wording" button appears 
 ```bash
 python -m unittest discover -s tests -t .   # rules, API over real HTTP, matcher accuracy, and browser flows
 npm run typecheck
-python tools/check_images.py                # doc image references resolve, no glass/blur text
+python tools/check_images.py                # doc image references resolve, no stale look text
 ```
 
-Rule tests use an injected clock, so "10 idle days" is tested without waiting. Browser tests (Playwright) cover add, drag, notes, close, delete confirmation, backup and restore, escaping of hostile text, phone width, themes and the token prompt. Phone-app tests serve `dist/app` as plain files and check that data survives a reload, that it works offline, that backups move between phone and server both ways, CSV and calendar files, wording suggestions against a fake Anthropic, connecting to a server and back, and that the app never calls a JobLedger server on its own. A parity test runs every labeled matcher case through both the Python and the TypeScript matcher and requires identical results (needs Node). Browser tests skip themselves if Playwright or the built files are missing; the real Anthropic API is never called. `tools/check_images.py` fails the run if README.md or `docs/play-listing-copy.md` points at an image that is not in the tree, or if either still describes the removed glass/blur look.
+Rule tests use an injected clock, so "10 idle days" is tested without waiting. Browser tests (Playwright) cover add, drag, notes, close, delete confirmation, backup and restore, escaping of hostile text, phone width, themes and the token prompt. Phone-app tests serve `dist/app` as plain files and check that data survives a reload, that it works offline, that backups move between phone and server both ways, CSV and calendar files, wording suggestions against a fake Anthropic, connecting to a server and back, and that the app never calls a JobLedger server on its own. A parity test runs every labeled matcher case through both the Python and the TypeScript matcher and requires identical results (needs Node). Browser tests skip themselves if Playwright or the built files are missing; the real Anthropic API is never called. `tools/check_images.py` fails the run if README.md or `docs/play-listing-copy.md` points at an image that is not in the tree, or if either still describes the removed translucent look.
 
 ## Design notes
 
