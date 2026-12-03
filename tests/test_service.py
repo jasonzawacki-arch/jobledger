@@ -476,12 +476,23 @@ class Extras(unittest.TestCase):
         got = t.add_default_prep(j["id"]); n = len(got["prep"])
         self.assertGreater(n, 3)
         self.assertEqual(len(t.add_default_prep(j["id"])["prep"]), n)  # no duplicates
+        self.assertEqual(n, 5)
         t.add_prep(j["id"], "Bring references")
         iid = t.get_job(j["id"])["prep"][0]["id"]
         self.assertTrue(t.set_prep_done(j["id"], iid, True)["prep"][0]["done"])
         with self.assertRaises(ValidationError): t.set_prep_done(j["id"], iid, "yes")
         with self.assertRaises(ValidationError): t.add_prep(j["id"], " ")
         self.assertEqual(len(t.delete_prep(j["id"], iid)["prep"]), n)
+
+    def test_default_prep_keeps_an_item_a_job_already_has(self):
+        # Interviews saved before the break item was dropped still carry it: defaults add, never delete.
+        t, _ = make()
+        j = t.add_job({"company": "A", "title": "x"})
+        old = "Plan how you will say you are returning to work after a break"
+        t.add_prep(j["id"], old)
+        got = [p["text"] for p in t.add_default_prep(j["id"])["prep"]]
+        self.assertIn(old, got)
+        self.assertEqual(len(got), 6)
 
     def test_import_round_trip_and_errors(self):
         t, _ = make()

@@ -10,14 +10,14 @@
   every ics and Google Calendar link made from an HTTPS:// job.
 
 The TypeScript half is skipped when Node is not installed."""
-import json, shutil, subprocess, sys, unittest
+import json, re, shutil, subprocess, sys, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))  # the repo root, so `python3 tests/test_engine_parity.py` runs like `unittest discover`
 from jobledger.db import Database  # noqa: E402
 from jobledger.reminders import _posting_line  # noqa: E402
-from jobledger.service import Tracker, ValidationError  # noqa: E402
+from jobledger.service import DEFAULT_PREP, Tracker, ValidationError  # noqa: E402
 
 NODE = shutil.which("node")
 MESSAGE = "stage must be a number from 0 to 4"
@@ -91,6 +91,23 @@ class StageRuleParity(unittest.TestCase):
         if out.returncode:
             raise AssertionError(out.stderr)
         self.assertEqual(json.loads(out.stdout), [MESSAGE] * len(BAD) + [None] * len(GOOD))
+
+
+class DefaultPrepParity(unittest.TestCase):
+    """The default prep list is one list in two engines: same items, same order, and no item that
+    presumes the person had a career break."""
+
+    def test_both_engines_add_the_same_defaults_in_the_same_order(self):
+        # The TS array is not a function, so ts_eval cannot call it; read the literal from the source.
+        src = (ROOT / "src/engine/local.ts").read_text()
+        block = re.search(r"export const DEFAULT_PREP = \[(.*?)\];", src, re.S)
+        self.assertIsNotNone(block, "DEFAULT_PREP not found in local.ts")
+        ts_items = re.findall(r"'((?:[^'\\]|\\.)*)'", block.group(1))
+        self.assertEqual(ts_items, list(DEFAULT_PREP))
+
+    def test_no_default_presumes_a_break_or_a_return_to_work(self):
+        for text in DEFAULT_PREP:
+            self.assertNotRegex(text.lower(), r"\bbreak|returning", text)
 
 
 class FollowUpsDueOrder(unittest.TestCase):

@@ -25,7 +25,6 @@ DEFAULT_PREP = [
     "Pick two or three stories that fit the main requirements",
     "Look up the company and the people you will meet",
     "Write down questions to ask them",
-    "Plan how you will say you are returning to work after a break",
 ]
 STALE_DAYS = 10  # a job in progress with no activity for this long needs a nudge
 FIELD_LIMITS = {"company": 120, "title": 160, "location": 120, "pay": 80, "url": 500, "posted_on": 10, "description": 60000, "source": 80}

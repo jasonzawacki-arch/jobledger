@@ -47,7 +47,6 @@ export const DEFAULT_PREP = [
   'Pick two or three stories that fit the main requirements',
   'Look up the company and the people you will meet',
   'Write down questions to ask them',
-  'Plan how you will say you are returning to work after a break',
 ];
 const STAGE_MOVE = /^Moved from (\w+) to (\w+)\.$/;
 /** What a refused stage value says. The Python service (Tracker._check_stage) answers with these same words. */
