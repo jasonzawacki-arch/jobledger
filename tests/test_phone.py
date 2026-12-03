@@ -185,14 +185,14 @@ class Phone(unittest.TestCase):
 
     def test_add_interview_prefills_the_next_weekday(self):
         # Issue #311 (DESIGN W1, fewer taps): the add-interview form opens with the next weekday at
-        # 10:45 local already filled, so the follow-up after a Screen is one tap on a real date. The
+        # 10:00 local and 45 minutes are already selected, so the follow-up after a Screen is one tap on a real date. The
         # clock is stubbed so the day is fixed: Friday and Saturday land on Monday (the weekend is
         # skipped), midweek lands on the next day. The day and time stay editable, and submitting the
         # prefill unchanged saves a real interview whose calendar link still works.
         cases = [
-            (datetime(2026, 1, 2, tzinfo=timezone.utc), "2026-01-05T10:45"),  # Friday -> Monday
-            (datetime(2026, 1, 3, tzinfo=timezone.utc), "2026-01-05T10:45"),  # Saturday -> Monday
-            (datetime(2026, 1, 7, tzinfo=timezone.utc), "2026-01-08T10:45"),  # Wednesday -> Thursday
+            (datetime(2026, 1, 2, tzinfo=timezone.utc), "2026-01-05T10:00"),  # Friday -> Monday
+            (datetime(2026, 1, 3, tzinfo=timezone.utc), "2026-01-05T10:00"),  # Saturday -> Monday
+            (datetime(2026, 1, 7, tzinfo=timezone.utc), "2026-01-08T10:00"),  # Wednesday -> Thursday
         ]
         for when, want in cases:
             with self.subTest(day=when.date().isoformat()):
@@ -218,6 +218,8 @@ class Phone(unittest.TestCase):
                     field = "[data-interview-form] input[name=starts_at]"
                     self.assertEqual(pg.get_attribute(field, "type"), "datetime-local")
                     self.assertEqual(pg.input_value(field), want)
+                    length = "[data-interview-form] select[name=minutes]"
+                    self.assertEqual(pg.input_value(length), "45")
                     # the person can change both the day and the time before saving
                     pg.fill(field, "2026-06-01T09:15")
                     self.assertEqual(pg.input_value(field), "2026-06-01T09:15")
@@ -227,6 +229,8 @@ class Phone(unittest.TestCase):
                     pg.wait_for_selector("section:has(h3:text('Interviews')) .fu")
                     saved = pg.evaluate("async () => (await (await fetch('/api/jobs/1')).json()).interviews[0].starts_at")
                     self.assertEqual(saved, want)
+                    saved_minutes = pg.evaluate("async () => (await (await fetch('/api/jobs/1')).json()).interviews[0].minutes")
+                    self.assertEqual(saved_minutes, 45)
                     # the calendar link still works for the prefilled, unchanged interview
                     self.assertGreater(
                         pg.locator("section:has(h3:text('Interviews')) a:has-text('Add to Google Calendar')").count(), 0)
