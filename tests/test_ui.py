@@ -475,6 +475,7 @@ class UI(unittest.TestCase):
         self.assertEqual(pg.locator(".backup-when").count(), 0)
         self.assertEqual(pg.locator(".backup-remind").count(), 0)
         # a job on the board makes the reminder appear
+        pg.click("[data-view=board]")  # [data-add] lives on the board, not the Data tab
         self.add(pg, "Backup Co", "Analyst")
         pg.click("[data-view=data]")
         pg.wait_for_selector(".backup-remind")
