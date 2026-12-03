@@ -156,9 +156,13 @@ function boardResults(): string {
   const searching = S.hits !== null;
   const cols = STAGES.map((n, i) => {
     const list = active().filter((j) => j.stage === i && shown(j));
-    const none = searching ? 'No matches.' : i === 4 ? 'No offers yet.' : TOUCH ? 'Nothing here yet.' : 'Drop a job here.';
+    // Issue #73: an empty column always says how a job gets into it. Saved opens the Add job form;
+    // the later stages name the Move button on touch (no drag there) or the drag on a pointer.
+    const empty = searching ? 'No matches.'
+      : i === 0 ? '<button class="btn" data-add>Add job</button>'
+      : TOUCH ? 'Move a job here from its Move button.' : 'Drop a job here.';
     return `<section class="col" data-col="${i}" aria-label="${n}"><h3><span class="dot" style="--c:${stColor(i)}"></span>${n}<span class="mono mute">${list.length}</span></h3>${
-      list.map((j) => card(j, true)).join('') || `<div class="empty">${none}</div>`}</section>`;
+      list.map((j) => card(j, true)).join('') || `<div class="empty">${empty}</div>`}</section>`;
   }).join('');
   const c = closed().filter(shown);
   const open = S.showClosed;
@@ -169,6 +173,19 @@ function boardResults(): string {
     : '';
   return `${count}<div class="board">${cols}</div>${closedSec}`;
 }
+/** Where a job's data is kept, in one line — true for the build the reader is in. */
+function dataWhere(): string {
+  return MODE === 'server' ? 'Saved in your own database. Nothing is sent anywhere.'
+    : MODE === 'demo' ? 'Sample data, kept on this page only.'
+    : 'Saved on this phone. Nothing is sent anywhere.';
+}
+/* Issue #73: first run explained in one place — what the board is for, the same Add job form as
+   the toolbar's button (data-add), and where the data goes. Shown only when the board is empty. */
+function firstRun(): string {
+  return `<div class="empty firstrun" data-first-run><p>Nothing is on your board yet. Add the first job you are going after.</p>`
+    + `<button class="btn pri" data-add>Add your first job</button>`
+    + `<p class="firstrun-where">${dataWhere()}</p></div>`;
+}
 function board(): string {
   const search = S.jobs.length
     ? `<label class="search"><span class="sr">Search jobs</span><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="m20 20-4-4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><input type="search" data-search placeholder="Search company, title, notes, people" value="${esc(S.query)}" autocomplete="off" enterkeyhint="search"></label>` : '';
@@ -176,7 +193,7 @@ function board(): string {
   // Issue #76: hide the how-to paragraph once the user has opened or moved a card at least once.
   const howTo = hintSeen() ? '' : `<p class="hint board-hint">${TOUCH ? 'Tap a stage above to jump to its column, tap a card to open it, or use its Move button to change stage.' : 'Drag a card to another column to move it, or tap it to open.'}</p>`;
   return `<div class="row toolbar">${search}<button class="btn pri" data-add>Add job</button>${proHint}</div>${howTo}${S.form === 'add' ? jobForm(null) : ''}
-    ${S.jobs.length === 0 && S.loaded ? '<div class="empty" style="margin-bottom:12px">Nothing tracked yet. Add your first job to get started.</div>' : ''}
+    ${S.jobs.length === 0 && S.loaded ? firstRun() : ''}
     <div data-results>${boardResults()}</div>`;
 }
 function jobForm(j: Job | null): string {

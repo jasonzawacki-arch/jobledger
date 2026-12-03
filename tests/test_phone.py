@@ -68,7 +68,7 @@ class Phone(unittest.TestCase):
 
     def test_data_is_saved_on_the_phone(self):
         pg = self.open()
-        pg.wait_for_selector("text=Nothing tracked yet")
+        pg.wait_for_selector("[data-first-run]")  # the first-run block replaced "Nothing tracked yet" (Issue #73)
         self.assertEqual(pg.locator("[data-fill-link]").count(), 0)  # needs the server
         self.add(pg, "Initech", "Data Analyst")
         pg.click(".card >> text=Initech")
