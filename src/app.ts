@@ -68,11 +68,26 @@ const tabsEl = document.getElementById('tabs') as HTMLElement;
 const toastEl = document.getElementById('toast') as HTMLElement;
 const stColor = (i: number) => `var(--st${i})`;
 let toastTimer: number | undefined;
+let toastFrame: number | undefined;
+/* Issue #112: a role=status live region is announced only when its content changes, so the
+   second of two identical messages ('Saved.', 'Saved.') went unspoken, and a message that
+   replaced one still on screen could be swallowed with it. Clear the region now and set the
+   text in the next animation frame, so every call is a fresh change a screen reader reads out.
+   The pending frame is cancelled per call (a burst shows its last message) and the dismiss
+   timer is cleared before the new one is armed, so no earlier call can cut a message short.
+   The region is hidden while it is empty and shown in the same frame that sets its text, so
+   a box with no words in it is never painted. */
 function toast(msg: string): void {
-  toastEl.textContent = msg;
-  toastEl.classList.add('on');
   clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => toastEl.classList.remove("on"), Math.max(2200, msg.length * 45));
+  if (toastFrame !== undefined) window.cancelAnimationFrame(toastFrame);
+  toastEl.classList.remove('on');
+  toastEl.textContent = '';
+  toastFrame = window.requestAnimationFrame(() => {
+    toastFrame = undefined;
+    toastEl.textContent = msg;
+    toastEl.classList.add('on');
+    toastTimer = window.setTimeout(() => toastEl.classList.remove('on'), Math.max(2200, msg.length * 45));
+  });
 }
 const active = () => S.jobs.filter((j) => !j.closed_reason);
 const closed = () => S.jobs.filter((j) => j.closed_reason);

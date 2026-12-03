@@ -308,7 +308,8 @@ class UI(unittest.TestCase):
         self.assertEqual(pg.input_value("input[name=pay]"), "$85k-100k/yr")
         self.assertEqual(pg.input_value("input[name=posted_on]"), "2026-10-01")
         self.assertIn("Tableau", pg.input_value("textarea[name=description]"))
-        self.assertIn("kept what you typed for title", pg.inner_text("#toast"))
+        # Issue #112: the toast text lands on the next frame, so wait for it rather than reading it blind
+        pg.wait_for_function("document.getElementById('toast').textContent.includes('kept what you typed for title')")
         pg.fill("input[name=source]", "Referral")
         pg.click("form[data-form=add] button[type=submit]")
         pg.wait_for_selector(".hero >> text=via Referral")
@@ -470,6 +471,7 @@ class UI(unittest.TestCase):
         pg.click("[data-move-to='2']")
         pg.wait_for_selector("[data-col='2'] .card >> text=Acme Corp")
         self.assertEqual(pg.locator("[data-col='1'] .card").count(), 0)
+        pg.wait_for_function("document.querySelector('.toast').textContent.includes('Moved to Screen')")
         self.assertIn("Moved to Screen", pg.inner_text(".toast"))
         # toggle open, then Escape dismisses with the job unmoved
         pg.click("[data-move]")
@@ -496,6 +498,7 @@ class UI(unittest.TestCase):
         pg.wait_for_function("(w) => fetch('/api/jobs').then((r) => r.json())"
                              ".then((js) => js.some((x) => x.company === 'Shortcut Co' && x.follow_up_on === w))", arg=want)
         self.assertEqual(pg.locator(".board").count(), 1)  # still on the board
+        pg.wait_for_function("document.querySelector('.toast').textContent.includes('Follow-up set for')")
         self.assertIn("Follow-up set for", pg.inner_text(".toast"))
         # a job with a person gets the Contacted action; the stamp goes to that first contact
         pg.click(".card >> text=Shortcut Co")
@@ -513,6 +516,7 @@ class UI(unittest.TestCase):
         pg.wait_for_function("(t) => fetch('/api/jobs').then((r) => r.json())"
                              ".then((js) => (js.find((x) => x.company === 'Shortcut Co').contacts[0] || {}).last_contacted_on === t)", arg=today)
         self.assertEqual(pg.locator(".board").count(), 1)
+        pg.wait_for_function("document.querySelector('.toast').textContent.includes('Marked Dana Lee contacted today')")
         self.assertIn("Marked Dana Lee contacted today", pg.inner_text(".toast"))
         job = self.listed("Shortcut Co")
         self.assertEqual(job["follow_up_on"], want)
@@ -545,6 +549,7 @@ class UI(unittest.TestCase):
         # one tap advances a stage and toasts
         pg.click("[data-advance]")
         pg.wait_for_selector("[data-stage='2'][aria-pressed='true']")
+        pg.wait_for_function("document.querySelector('.toast').textContent.includes('Moved to Screen')")
         self.assertIn("Moved to Screen", pg.inner_text(".toast"))
         self.assertIn("Move to Interview", pg.inner_text("[data-advance]"))
         # a closed job hides the button entirely, at any stage
@@ -944,6 +949,81 @@ class UI(unittest.TestCase):
             self.assertIn("Move a job here from its Move button", tp.inner_text(f"[data-col='{i}'] .empty"))
         self.assertEqual(self.errors, [])
         ctx.close()
+
+    def toast_text(self, pg, want):
+        """Wait for the toast region to carry exactly want (Issue #112 sets it a frame after the call)."""
+        pg.wait_for_function("(w) => document.getElementById('toast').textContent === w", arg=want)
+
+    def test_repeated_toast_is_announced_again(self):
+        # Issue #112: a role=status live region is announced only when its content changes, so
+        # two identical messages in a row ('Resume saved.' twice) were silent the second time.
+        # toast() clears the region and refills it on the next frame, making every call a change.
+        pg = self.page()
+        pg.click("[data-view=data]")
+        pg.fill("[data-resume-form] textarea", "- Built Python APIs")
+        pg.click("[data-resume-form] button")
+        self.toast_text(pg, "Resume saved.")
+        pg.evaluate("""() => {
+          window.__toastSeen = [];
+          const el = document.getElementById('toast');
+          new MutationObserver(() => window.__toastSeen.push(el.textContent))
+            .observe(el, {childList: true, characterData: true, subtree: true});
+        }""")
+        pg.fill("[data-resume-form] textarea", "- Built Python APIs")
+        pg.click("[data-resume-form] button")
+        pg.wait_for_function("() => (window.__toastSeen || []).includes('Resume saved.')")
+        seen = pg.evaluate("() => window.__toastSeen")
+        self.assertIn("", seen, "the live region was never cleared between two identical messages")
+        self.assertEqual([t for t in seen if t][-1], "Resume saved.")  # and refilled after the clear
+        self.assertLess(seen.index(""), seen.index("Resume saved."), "cleared before the text went back in")
+        self.assertEqual(self.errors, [])
+
+    def test_an_empty_toast_is_never_shown(self):
+        # Review of #133: toast() added .on before the frame that set the text, so the padded box
+        # showed empty for a frame (and a '.toast.on' wait returned before the text arrived, which
+        # failed test_play in CI). The observer runs before the next frame, so any .on with no text
+        # seen here is that empty state.
+        pg = self.page()
+        pg.click("[data-view=data]")
+        pg.evaluate("""() => {
+          window.__emptyShown = 0;
+          const el = document.getElementById('toast');
+          new MutationObserver(() => {
+            if (el.classList.contains('on') && !el.textContent) window.__emptyShown++;
+          }).observe(el, {attributes: true, childList: true, characterData: true, subtree: true});
+        }""")
+        pg.fill("[data-resume-form] textarea", "- Built Python APIs")
+        pg.click("[data-resume-form] button")
+        self.toast_text(pg, "Resume saved.")
+        self.assertEqual(pg.evaluate("window.__emptyShown"), 0, "the toast was shown with no text in it")
+        self.assertEqual(self.errors, [])
+
+    def test_toast_timer_is_not_shortened_by_an_earlier_message(self):
+        # Issue #112: each call arms its own dismiss timer, and an earlier one must not cut the
+        # newer message short. The first message's deadline is 2200ms after it is shown. The second
+        # arrives after 1000ms of that, so the check at 2300ms after the first is past the first
+        # deadline and before the second's, and it waits on the page clock rather than a fixed sleep.
+        pg = self.page()
+        pg.click("[data-view=data]")
+        pg.evaluate("""() => {
+          window.__shown = 0;
+          const el = document.getElementById('toast');
+          new MutationObserver(() => { if (el.textContent) window.__shown++; })
+            .observe(el, {childList: true, characterData: true, subtree: true});
+        }""")
+        pg.fill("[data-resume-form] textarea", "- Built Python APIs")
+        pg.click("[data-resume-form] button")
+        pg.wait_for_function("() => window.__shown >= 1")
+        first = pg.evaluate("performance.now()")  # at or after the first message was shown
+        pg.wait_for_function("(t) => performance.now() >= t", arg=first + 1000)
+        pg.fill("[data-resume-form] textarea", "- Built Python APIs with tests")
+        pg.click("[data-resume-form] button")
+        pg.wait_for_function("() => window.__shown >= 2")
+        pg.wait_for_function("(t) => performance.now() >= t", arg=first + 2300)
+        self.assertTrue(pg.evaluate("document.getElementById('toast').classList.contains('on')"),
+                        "an earlier message's timer cut the newer one short")
+        self.assertEqual(pg.inner_text("#toast"), "Resume saved.")
+        self.assertEqual(self.errors, [])
 
     @unittest.skipUnless(SHOTS, "set JL_SHOTS=dir to save screenshots")
     def test_screenshots(self):
