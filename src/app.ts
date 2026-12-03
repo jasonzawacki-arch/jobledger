@@ -22,7 +22,7 @@ function addDefaults(): { stage: number; source: string } {
 function saveAddDefaults(data: Record<string, unknown>): void {
   try {
     localStorage.setItem(ADD_DEFAULTS_KEY, JSON.stringify({
-      stage: data.stage === 1 ? 1 : 0,
+      stage: Number(data.stage) === 1 ? 1 : 0,
       source: typeof data.source === 'string' ? data.source : '',
     }));
   } catch { /* remembering add defaults must never block adding a job */ }

@@ -165,6 +165,7 @@ class Play(unittest.TestCase):
     def test_board_shows_free_tier_counter(self):
         pg = self.open()
         add_jobs(pg, 3)
+        wait_saved(pg, 3)  # the engine's IndexedDB save is fire-and-forget; reloading earlier can drop a job
         pg.reload(); pg.wait_for_selector(".board")
         self.assertIn("free tier: 3/20", pg.evaluate("document.querySelector('.toolbar').innerText").lower())
 

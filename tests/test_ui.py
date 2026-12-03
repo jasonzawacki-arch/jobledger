@@ -1156,6 +1156,20 @@ class UI(unittest.TestCase):
         self.assertEqual(pg.input_value("select[name=stage]"), "0")
         pg.context.close()
 
+    def test_add_form_remembers_applied_stage(self):
+        # Review of #280: a stage-1 ('Applied') add must be remembered, not fall back to Saved.
+        pg = self.page()
+        pg.click("[data-add]")
+        pg.fill("input[name=company]", "Applied Co")
+        pg.fill("input[name=title]", "Analyst")
+        pg.select_option("select[name=stage]", label="Applied")
+        pg.click("form[data-form=add] button[type=submit]")
+        pg.wait_for_selector(".hero h2")
+        pg.click("[data-go=board]")
+        pg.click("[data-add]")
+        self.assertEqual(pg.input_value("select[name=stage]"), "1")
+        pg.context.close()
+
     def test_add_form_storage_failure_does_not_block_add(self):
         pg = self.page()
         pg.evaluate("Object.defineProperty(Storage.prototype, 'setItem', { configurable: true, value() { throw new Error('storage denied'); } })")
