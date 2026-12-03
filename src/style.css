@@ -183,12 +183,6 @@ mark { background: var(--accent-soft); color: var(--ink); border-radius: 4px; pa
   .col { scroll-snap-align: start; }
   .strip div[data-jump] { cursor: pointer; }
   .strip div[data-jump]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  /* Req. 12 (U-3): small-text floor — 12px labels, 13px hints — at phone widths */
-  .strip span { font-size: 12px; }
-  .step { font-size: 12px; }
-  .mono { font-size: 12px; }
-  .tl .kind { font-size: 12px; }
-  .wk small { font-size: 12px; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 
@@ -325,4 +319,20 @@ a.btn:not(.job-link) { color: var(--ink); } a.btn { display: inline-flex; align-
   .update-dismiss:focus-visible, .corrupt-dismiss:focus-visible,
   button:focus-visible, a:focus-visible,
   input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+}
+
+/* Issue #136 (Req. 12 / U-3): the phone small-text floor lives at the END of the stylesheet on
+   purpose. A media query adds no specificity, so a floor rule written earlier loses the cascade to
+   a base rule declared after it: `.wk small` (10.5px) and `.tl .kind` (11.5px) kept their desktop
+   sizes on the phone while the source read "fixed". Written last, each floor below wins over its
+   base rule; above 560px none of it applies, so the desktop sizes are untouched. The hint floor is
+   set last inside the block so a hint that is also a label (the Play Free-tier counter, `.hint.mono`)
+   computes at 13px rather than the 12px label size. */
+@media (max-width: 560px) {
+  .strip span { font-size: 12px; }
+  .step { font-size: 12px; }
+  .mono { font-size: 12px; }
+  .tl .kind { font-size: 12px; }
+  .wk small { font-size: 12px; }
+  .hint { font-size: 13px; }
 }

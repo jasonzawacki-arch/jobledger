@@ -455,6 +455,53 @@ class Phone(unittest.TestCase):
         ctx.close()
         self.assertEqual((self.errors, self.api_calls), ([], []))
 
+    def test_phone_text_floor_and_no_clipping(self):
+        # Issue #136 (DESIGN §2 / SPEC U-3, Req. 12): at 390px every label computes to at least 12px
+        # and every hint to at least 13px, the small text still fits its box (the Pulse week strip
+        # and the job timeline clip nothing), and a wider window keeps the desktop sizes.
+        pg = self.open()
+
+        def sizes(selector):
+            return pg.eval_on_selector_all(selector, "els => els.map((el) => parseFloat(getComputedStyle(el).fontSize))")
+
+        self.add(pg, "Initech Corporation", "Senior Data Analyst")
+        for selector, floor in ((".strip span", 12), (".mono", 12)):
+            got = sizes(selector)
+            self.assertTrue(got, selector)
+            self.assertGreaterEqual(min(got), floor, "%s renders at %gpx at 390px wide" % (selector, min(got)))
+        pg.click(".card >> text=Initech")
+        pg.fill("textarea[name=text]", "Spoke with Dana in recruiting about the analytics team")
+        pg.click("[data-note-form] button")
+        pg.wait_for_selector(".tl >> text=Spoke with Dana")
+        for selector, floor in ((".step", 12), (".hint", 13), (".tl .kind", 12)):
+            got = sizes(selector)
+            self.assertTrue(got, selector)
+            self.assertGreaterEqual(min(got), floor, "%s renders at %gpx at 390px wide" % (selector, min(got)))
+        clipped = pg.evaluate("""() => [...document.querySelectorAll('.tl li, .tl .kind')]
+            .filter((el) => el.scrollWidth > el.clientWidth + 1).map((el) => el.textContent)""")
+        self.assertEqual(clipped, [], "timeline text is clipped at 390px")
+        pg.click("[data-view=pulse]")
+        pg.wait_for_selector(".weeks")
+        got = sizes(".wk small")
+        self.assertTrue(got, ".wk small")
+        self.assertGreaterEqual(min(got), 12, ".wk small renders at %gpx at 390px wide" % min(got))
+        clipped = pg.evaluate("""() => [...document.querySelectorAll('.wk small')]
+            .filter((el) => el.scrollWidth > el.clientWidth + 1).map((el) => el.textContent)""")
+        self.assertEqual(clipped, [], "week strip labels are clipped at 390px")
+        self.assertEqual(pg.evaluate("document.documentElement.scrollWidth"), 390)
+        # desktop is untouched: above 560px the same labels keep their base sizes
+        wide = self.browser.new_context(viewport={"width": 1200, "height": 900})
+        try:
+            p2 = wide.new_page()
+            p2.on("pageerror", lambda e: self.errors.append(str(e)))
+            p2.goto(self.site.base); p2.wait_for_selector(".board")
+            desktop = {sel: p2.eval_on_selector(sel, "el => parseFloat(getComputedStyle(el).fontSize)")
+                       for sel in (".col h3 .mono", ".strip span")}
+            self.assertEqual(desktop, {".col h3 .mono": 11.5, ".strip span": 12.5})
+        finally:
+            wide.close()
+        self.assertEqual((self.errors, self.api_calls), ([], []))
+
     def test_haptics_fire_only_on_confirms_and_steppers(self):
         # RB-1 / item #115: one confirm haptic on save, delete and follow-up; a light tick on a
         # stage move; nothing on passive surfaces (switching tabs). A stubbed navigator.vibrate
