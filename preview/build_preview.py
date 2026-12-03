@@ -49,7 +49,8 @@ def build() -> Path:
     body_markup = body[: body.index("<script>")]
     body_markup = body_markup.replace('<div class="wrap">', BANNER + '\n<div class="wrap">', 1)
     data = json.dumps(snapshot()).replace("</", "<\\/")
-    page = f"""<title>JobLedger Preview</title>
+    page = f"""<meta charset="utf-8">
+<title>JobLedger Preview</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <meta name="color-scheme" content="light dark">
 <style>{style}{PREVIEW_CSS}</style>
