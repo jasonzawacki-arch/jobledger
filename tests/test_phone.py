@@ -216,6 +216,41 @@ class Phone(unittest.TestCase):
         pg.wait_for_selector(".backup-remind")
         self.assertEqual((self.errors, self.api_calls), ([], []))
 
+    def test_share_backup_uses_a_dated_file_and_handles_cancel(self):
+        calls = []
+        def share_stub():
+            return """
+                window.__shares = [];
+                Object.defineProperty(navigator, 'canShare', { configurable: true, value: d => !!d.files?.length });
+                Object.defineProperty(navigator, 'share', { configurable: true, value: async d => {
+                    window.__shares.push({ name: d.files[0].name, type: d.files[0].type,
+                        text: await d.files[0].text() });
+                    if (window.__cancelShare) throw new DOMException('cancelled', 'AbortError');
+                }});
+            """
+        self.ctx.add_init_script(script=share_stub())
+        pg = self.open()
+        pg.click("[data-view=data]")
+        pg.wait_for_selector("[data-share-backup]")
+        pg.click("[data-share-backup]")
+        pg.wait_for_selector("#toast.on >> text=Backup shared")
+        shared = pg.evaluate("window.__shares[0]")
+        self.assertRegex(shared["name"], r"^jobledger-backup-\d{4}-\d{2}-\d{2}\.json$")
+        self.assertEqual(shared["type"], "application/json")
+        self.assertEqual(json.loads(shared["text"])["app"], "jobledger")
+        pg.evaluate("window.__cancelShare = true")
+        pg.click("[data-share-backup]")
+        pg.wait_for_timeout(100)
+        self.assertNotIn("Could not share", pg.locator("#toast").inner_text())
+
+        ctx = self.browser.new_context(viewport={"width": 390, "height": 844})
+        ctx.add_init_script(script="Object.defineProperty(navigator, 'canShare', { configurable: true, value: () => false });")
+        hidden = ctx.new_page(); hidden.goto(self.site.base); hidden.wait_for_selector(".board")
+        hidden.click("[data-view=data]")
+        self.assertEqual(hidden.locator("[data-share-backup]").count(), 0)
+        ctx.close()
+        self.assertEqual((self.errors, self.api_calls), ([], []))
+
     def test_unreadable_phone_record_is_kept_and_the_app_boots(self):
         # Item #109: a partial record (an interrupted write) used to reach local.ts and blank the app,
         # and the next save overwrote it. It is now refused at load, kept whole, and offered back.
