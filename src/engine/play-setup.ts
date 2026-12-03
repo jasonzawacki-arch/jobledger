@@ -4,4 +4,4 @@ import { Engine, install } from './local';
 import { keepData, load, save } from './store';
 
 (window as unknown as { __JL_MODE__: string }).__JL_MODE__ = 'play';
-install(load().then((d) => new Engine(d, { save: (x) => { void save(x); keepData(); } })));
+install(load().then((d) => new Engine(d, { sampleJobs: true, save: (x) => { void save(x); keepData(); } })));

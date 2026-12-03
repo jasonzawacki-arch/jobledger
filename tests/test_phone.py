@@ -199,9 +199,11 @@ class Phone(unittest.TestCase):
             self.assertEqual(response['status'], 201, response)
         last = pg.evaluate("fetch('/api/jobs', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({company:'Over cap', title:'Application'})}).then(r => r.status)")
         self.assertEqual(last, 400)
+        pg.evaluate("delete window.__JL_MODE__")  # a reload may not preserve this setup global
         pg.reload(); pg.wait_for_selector("[data-clear-samples]")
         pg.click("[data-clear-samples]")
         pg.wait_for_selector(".card >> text=Real 0")
+        self.assertEqual(pg.locator(".board .card:has-text('Northstar Analytics')").count(), 0)
         self.assertEqual(pg.locator("[data-clear-samples]").count(), 0)
         self.assertEqual(pg.locator(".board .card").count(), 20)
         self.assertEqual(pg.locator(".board .card:has-text('Northstar Analytics')").count(), 0)
@@ -246,6 +248,39 @@ class Phone(unittest.TestCase):
         pg.evaluate("(v) => localStorage.setItem('jobledger.lastBackup', v)", stale)
         pg.click("[data-view=board]"); pg.click("[data-view=data]")
         pg.wait_for_selector(".backup-remind")
+        self.assertEqual((self.errors, self.api_calls), ([], []))
+
+    def test_erase_everything_on_this_phone(self):
+        # Erase everything on this phone: a two-step confirm that names the job count and offers a backup
+        # first. Cancel (the default focus) changes nothing; Erase empties the board, the saved record and
+        # the last-backup date, and the board falls back to its first-run empty state.
+        pg = self.open()
+        self.add(pg, "Initech", "Analyst"); self.add(pg, "Globex", "Lead")
+        pg.click("[data-view=data]")
+        pg.click("[data-erase]")
+        pg.wait_for_selector("[data-erase-no]")
+        self.assertIn("2 jobs", pg.inner_text(".confirm"))
+        self.assertEqual(pg.evaluate("document.activeElement.getAttribute('data-erase-no')"), "")
+        pg.click("[data-erase-no]")
+        pg.wait_for_selector("[data-erase]")
+        self.assertEqual(pg.locator(".confirm").count(), 0)
+        self.assertEqual(len(self.saved_record(pg)["jobs"]), 2)  # cancel changed nothing
+        pg.click("[data-erase]")
+        with pg.expect_download():
+            pg.click("[data-backup]")  # download a backup first: the confirm stays open
+        pg.wait_for_selector("[data-erase-yes]")
+        self.assertIsNotNone(pg.evaluate("localStorage.getItem('jobledger.lastBackup')"))
+        pg.click("[data-erase-yes]")
+        pg.wait_for_selector("#toast >> text=Everything on this phone is erased.")
+        pg.wait_for_selector("[data-first-run]")
+        pg.wait_for_timeout(300)  # let the save finish
+        record = self.saved_record(pg)
+        for key in ("jobs", "events", "contacts", "prep", "interviews"):
+            self.assertEqual(record[key], [], key)
+        self.assertEqual(record["resume"], "")
+        self.assertIsNone(pg.evaluate("localStorage.getItem('jobledger.lastBackup')"))
+        self.assertIsNone(pg.evaluate("localStorage.getItem('jobledger.data')"))
+        pg.reload(); pg.wait_for_selector("[data-first-run]")  # and it stays erased after a relaunch
         self.assertEqual((self.errors, self.api_calls), ([], []))
 
     def test_unreadable_phone_record_is_kept_and_the_app_boots(self):

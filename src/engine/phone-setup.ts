@@ -27,6 +27,7 @@ if (remote) {
   install(load().then(async (d) => {
     await tracker.start(d);
     engine = new Engine(d, {
+      sampleJobs: true,
       save: (x) => {
         void save(x); keepData();
         // A restore replaces the dataset with historical values: the tracker rebases their change
