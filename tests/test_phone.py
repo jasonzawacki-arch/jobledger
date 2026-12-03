@@ -712,6 +712,35 @@ class Phone(unittest.TestCase):
         self.assertEqual(self.api_calls, [])
         self.assertEqual(self.errors, [])
 
+    def test_back_button_closes_the_job_view(self):
+        # Issue #246: Android's Back used to leave the PWA and lose where the user was. Opening a
+        # job pushes one history entry; Back pops it and shows the board with the job view gone.
+        # The add form and the stage menu push entries too, so Back closes the topmost overlay.
+        pg = self.open()
+        self.add(pg, "Initech", "Analyst")
+        pg.reload()
+        pg.wait_for_selector(".card >> text=Initech")
+        pg.click(".card >> text=Initech")
+        pg.wait_for_selector(".hero h2")
+        self.assertEqual(pg.evaluate("history.state && history.state.jl"), "job")
+        pg.evaluate("history.back()")
+        pg.wait_for_selector(".hero", state="detached")
+        self.assertIn("Initech", pg.inner_text(".board"))
+        self.assertEqual(pg.evaluate("history.state"), None)
+
+        pg.click("[data-add]")
+        pg.wait_for_selector("form[data-form=add]")
+        self.assertEqual(pg.evaluate("history.state && history.state.jl"), "form")
+        pg.evaluate("history.back()")
+        pg.wait_for_selector("form[data-form=add]", state="detached")
+
+        pg.click('.card:has-text("Initech") [data-move]')
+        pg.wait_for_selector(".movemenu")
+        self.assertEqual(pg.evaluate("history.state && history.state.jl"), "menu")
+        pg.evaluate("history.back()")
+        pg.wait_for_selector(".movemenu", state="detached")
+        self.assertEqual((self.errors, self.api_calls), ([], []))
+
     def test_paste_posting_button_fills_description(self):
         # clipboard needs explicit grants even in a trusted test context
         ctx = self.browser.new_context(viewport={"width": 390, "height": 844},
