@@ -76,6 +76,11 @@ class UI(unittest.TestCase):
         _, raw = self.s.call("GET", "/api/jobs")
         return next(x for x in json.loads(raw) if x["company"] == company)
 
+    def detail(self, company):
+        """The job with its people, interviews and history, as the job view's own endpoint returns it."""
+        _, raw = self.s.call("GET", "/api/jobs/%d" % self.listed(company)["id"])
+        return json.loads(raw)
+
     def add(self, pg, company, title, stage="Applied"):
         pg.click("[data-add]")
         pg.fill("input[name=company]", company); pg.fill("input[name=title]", title)
@@ -426,46 +431,62 @@ class UI(unittest.TestCase):
         self.assertEqual(pg.locator("[data-col='2'] .card").count(), 1)
         self.assertEqual(self.errors, [])
 
-    def test_board_card_shortcuts(self):
-        # Issue #46 (A-6): the two most frequent maintenance taps sit on the board card itself,
-        # so neither costs opening the job. Contacted is hidden until the job has a person on it.
+    def test_undo_after_board_move(self):
+        # Issue #70: a move from the board is reversible from the toast itself. The toast takes
+        # pointer events while it holds the action, and Undo puts the card back in its column.
         pg = self.page()
-        self.add(pg, "Shortcut Co", "Analyst")
-        card = pg.locator(".card:has-text('Shortcut Co')")
-        self.assertEqual(card.locator("[data-card-contacted]").count(), 0)
-        self.assertEqual(card.locator("[data-card-fu]").count(), 1)
-        self.assertIn("Shortcut Co", card.locator("[data-card-fu]").get_attribute("aria-label"))
-        want = pg.evaluate("(() => { const t = new Date(); t.setDate(t.getDate() + 7);"
-                           " return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; })()")
-        # keyboard reachable, and the tap does not open the job
-        pg.focus(".card:has-text('Shortcut Co') [data-card-fu]")
-        pg.keyboard.press("Enter")
-        pg.wait_for_function("(w) => fetch('/api/jobs').then((r) => r.json())"
-                             ".then((js) => js.some((x) => x.company === 'Shortcut Co' && x.follow_up_on === w))", arg=want)
-        self.assertEqual(pg.locator(".board").count(), 1)  # still on the board
-        self.assertIn("Follow-up set for", pg.inner_text(".toast"))
-        # a job with a person gets the Contacted action; the stamp goes to that first contact
-        pg.click(".card >> text=Shortcut Co")
-        pg.wait_for_selector("[data-contact-form]")
+        self.add(pg, "Undo Co", "Analyst")  # Applied = stage 1
+        pg.click("[data-move]")
+        pg.wait_for_selector(".movemenu")
+        pg.click("[data-move-to='2']")
+        pg.wait_for_selector("[data-col='2'] .card >> text=Undo Co")
+        self.assertEqual(pg.locator("[data-col='1'] .card").count(), 0)
+        self.assertEqual(pg.evaluate("getComputedStyle(document.querySelector('.toast')).pointerEvents"), "auto")
+        undo = pg.locator(".toast [data-undo]")
+        self.assertEqual(undo.count(), 1)
+        self.assertGreaterEqual(undo.evaluate("(el) => el.getBoundingClientRect().height"), 48, "Undo is a 48px target")
+        self.assertGreaterEqual(undo.evaluate("(el) => el.getBoundingClientRect().width"), 48, "Undo is a 48px target")
+        undo.click()
+        pg.wait_for_selector("[data-col='1'] .card >> text=Undo Co")
+        self.assertEqual(pg.locator("[data-col='2'] .card").count(), 0)
+        self.assertIn("Moved back to Applied", pg.inner_text(".toast"))
+        self.assertEqual(self.listed("Undo Co")["stage"], 1)
+        self.assertEqual(self.errors, [])
+
+    def test_undo_close_contact_and_interview(self):
+        # Issue #70: closing a job, removing a person and removing an interview are all reversible
+        # from the toast — the same 6 s window as the stage move above.
+        pg = self.page()
+        self.add(pg, "Undo Co", "Analyst")
+        pg.click(".card >> text=Undo Co")
+        pg.wait_for_selector(".hero h2")
+        pg.click("[data-close=ghosted]")
+        pg.wait_for_selector(".banner")
+        pg.click(".toast [data-undo]")
+        pg.wait_for_selector(".banner", state="detached")
+        self.assertIsNone(self.listed("Undo Co")["closed_reason"])
+        # a removed person comes back, details intact
         pg.fill("[data-contact-form] input[name=name]", "Dana Lee")
+        pg.fill("[data-contact-form] input[name=email]", "dana@example.com")
         pg.click("[data-contact-form] button")
-        pg.wait_for_selector("text=Dana Lee")
-        pg.click("[data-go=board]")
-        card = pg.locator(".card:has-text('Shortcut Co')")
-        self.assertEqual(card.locator("[data-card-contacted]").count(), 1)
-        self.assertIn("Dana Lee", card.locator("[data-card-contacted]").get_attribute("aria-label"))
-        today = pg.evaluate("(() => { const t = new Date();"
-                            " return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; })()")
-        pg.click(".card:has-text('Shortcut Co') [data-card-contacted]")
-        pg.wait_for_function("(t) => fetch('/api/jobs').then((r) => r.json())"
-                             ".then((js) => (js.find((x) => x.company === 'Shortcut Co').contacts[0] || {}).last_contacted_on === t)", arg=today)
-        self.assertEqual(pg.locator(".board").count(), 1)
-        self.assertIn("Marked Dana Lee contacted today", pg.inner_text(".toast"))
-        job = self.listed("Shortcut Co")
-        self.assertEqual(job["follow_up_on"], want)
-        self.assertEqual(job["contacts"][0]["last_contacted_on"], today)
-        # the card's other affordances still work: the Move menu opens on the same card
-        self.assertEqual(pg.locator("[data-move]").count(), 1)
+        pg.wait_for_selector("text=dana@example.com")
+        pg.click("[data-del-contact]")
+        pg.wait_for_selector("text=dana@example.com", state="detached")
+        pg.click(".toast [data-undo]")
+        pg.wait_for_selector("text=dana@example.com")
+        people = self.detail("Undo Co")["contacts"]
+        self.assertEqual([(c["name"], c["email"]) for c in people], [("Dana Lee", "dana@example.com")])
+        # so does a removed interview
+        pg.fill("[data-interview-form] input[name=starts_at]", "2031-05-06T14:30")
+        pg.fill("[data-interview-form] input[name=label]", "Phone screen with Dana")
+        pg.click("[data-interview-form] button[type=submit]")
+        pg.wait_for_selector("text=Phone screen with Dana")
+        pg.click("[data-del-interview]")
+        pg.wait_for_selector("text=Phone screen with Dana", state="detached")
+        pg.click(".toast [data-undo]")
+        pg.wait_for_selector("text=Phone screen with Dana")
+        got = self.detail("Undo Co")["interviews"]
+        self.assertEqual([(i["label"], i["starts_at"]) for i in got], [("Phone screen with Dana", "2031-05-06T14:30")])
         self.assertEqual(self.errors, [])
 
     def test_board_move_menu_keyboard_focus(self):

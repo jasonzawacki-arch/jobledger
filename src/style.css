@@ -157,6 +157,14 @@ mark { background: var(--accent-soft); color: var(--ink); border-radius: 4px; pa
 .fu:first-of-type { border-top: 0; }
 .toast { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom, 0px)); transform: translate(-50%, 20px); background: var(--ink); color: var(--bg); padding: 9px 16px; border-radius: 10px; font-size: 14px; opacity: 0; pointer-events: none; transition: opacity 0.2s, transform 0.2s; max-width: calc(100% - 32px); }
 .toast.on { opacity: 1; transform: translate(-50%, 0); }
+/* Issue #70: a toast that offers Undo holds a real control, so while it is up it takes pointer events
+   and lays the button out beside the message. The button clears the 48px target floor, and rings in its
+   own text colour where the accent ring would be too dim on the ink background. */
+.toast.act.on { display: flex; align-items: center; gap: 12px; pointer-events: auto; }
+.toast-msg { min-width: 0; overflow-wrap: anywhere; }
+.toast-undo { flex: none; min-height: 48px; min-width: 48px; padding: 0 14px; border: 1px solid currentColor; border-radius: 8px; background: transparent; color: inherit; font: inherit; font-weight: 700; cursor: pointer; }
+.toast-undo:hover { background: var(--bg); color: var(--ink); }
+.toast-undo:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 @media (max-width: 560px) { .strip div { flex-direction: column-reverse; align-items: flex-start; gap: 0; padding: 6px 7px 7px; } .hero h2 { font-size: 23px; }
   /* Req. 12 (U-1): primary controls reach 44px touch height at phone widths only —
      desktop/server UI above 560px is untouched */
