@@ -756,6 +756,65 @@ class UI(unittest.TestCase):
         self.assertEqual(self.errors, [])
         pg.context.close()
 
+    def test_move_toast_undo_returns_to_prior_stage(self):
+        # Issue #264: a stage move is one tap, and a mistap is common at 48px targets. The
+        # 'Moved to X.' toast shows an Undo action for about six seconds that moves the job
+        # back. The Undo itself never fires a confirm haptic (SPEC H-4): the original move
+        # keeps its light tick (H-3).
+        #
+        # Chosen behaviour after Undo: days_in_stage reflects the time in the restored stage,
+        # measured from the Undo — 0 for a job the test just moved. This is the same rule the
+        # server applies on every stage move, and the test asserts it so a future change cannot
+        # quietly turn Undo into a stale or inflated day count.
+        pg = self.page()
+        pg.evaluate("""() => {
+          window.__haptics = [];
+          Object.defineProperty(navigator, 'vibrate', {
+            configurable: true, value: (n) => { window.__haptics.push(n); return true; }
+          });
+        }""")
+        self.add(pg, "Undo Co", "Analyst", stage="Saved")
+        self.assertEqual(pg.locator("[data-col='0'] .card").count(), 1)
+        # Saved → Applied from the card's Move menu
+        pg.click("[data-move]")
+        pg.wait_for_selector(".movemenu")
+        pg.click("[data-move-to='1']")
+        pg.wait_for_selector("[data-col='1'] .card >> text=Undo Co")
+        pg.wait_for_function("() => !!document.querySelector('.toast [data-undo]')")
+        self.assertTrue(pg.locator(".toast [data-undo]").is_visible())
+        # the original move keeps its light tick (10); no confirm buzz (20) for a stage move
+        self.assertIn(10, pg.evaluate("window.__haptics.slice()"))
+        self.assertNotIn(20, pg.evaluate("window.__haptics.slice()"))
+        # About six seconds, not the plain 2.2s: after two and a half seconds Undo is still up.
+        shown = pg.evaluate("performance.now()")
+        pg.wait_for_function("(t) => performance.now() - t >= 2500", arg=shown)
+        self.assertEqual(pg.locator(".toast [data-undo]").count(), 1, "Undo still up past the plain 2.2s window")
+        before = pg.evaluate("window.__haptics.length")
+        pg.click(".toast [data-undo]")
+        pg.wait_for_selector("[data-col='0'] .card >> text=Undo Co")
+        # Undo does not fire a confirm haptic (SPEC H-4)
+        self.assertNotIn(20, pg.evaluate("window.__haptics.slice()")[before:], "Undo must not buzz confirm")
+        job = self.listed("Undo Co")
+        self.assertEqual(job["stage"], 0, "Undo returns to the prior stage")
+        self.assertGreaterEqual(job["days_in_stage"], 0, "days_in_stage must not be reset to a misleading value")
+        self.assertLessEqual(job["days_in_stage"], 1, "days_in_stage must not be reset to a misleading value")
+        self.assertEqual(self.errors, [])
+
+    def test_move_toast_undo_is_not_offered_for_a_reopen(self):
+        # Issue #264: moving a closed job's step buttons reopens it. That is a reopen, not a plain
+        # stage move — Undo cannot close it again from a stage alone (the Close buttons own that),
+        # so the plain 'Moved to X.' toast shows instead of a stale Undo.
+        pg = self.page()
+        self.add(pg, "Reopen Undo Co", "Analyst")
+        pg.click(".card >> text=Reopen Undo Co")
+        pg.click("[data-close=rejected]")
+        pg.wait_for_selector(".banner")
+        pg.click("[data-stage='3']")
+        pg.wait_for_selector("[data-stage='3'][aria-pressed='true']")
+        pg.wait_for_function("() => document.getElementById('toast').textContent.includes('Moved to Interview')")
+        self.assertEqual(pg.locator(".toast [data-undo]").count(), 0)
+        self.assertEqual(self.errors, [])
+
     def test_board_move_menu_keyboard_focus(self):
         # Issue #19: render() replaces the board DOM; opening/closing the Move
         # menu must not drop keyboard focus to <body>.

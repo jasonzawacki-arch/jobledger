@@ -69,6 +69,9 @@ const toastEl = document.getElementById('toast') as HTMLElement;
 const stColor = (i: number) => `var(--st${i})`;
 let toastTimer: number | undefined;
 let toastFrame: number | undefined;
+/* Issue #264: an Undo offer on the 'Moved to X.' toast is a mistap recovery; it needs to outlive
+   a plain message, so the actionable toast holds for about six seconds (W3). */
+const UNDO_MS = 6000;
 /* Issue #112: a role=status live region is announced only when its content changes, so the
    second of two identical messages ('Saved.', 'Saved.') went unspoken, and a message that
    replaced one still on screen could be swallowed with it. Clear the region now and set the
@@ -76,8 +79,12 @@ let toastFrame: number | undefined;
    The pending frame is cancelled per call (a burst shows its last message) and the dismiss
    timer is cleared before the new one is armed, so no earlier call can cut a message short.
    The region is hidden while it is empty and shown in the same frame that sets its text, so
-   a box with no words in it is never painted. */
-function toast(msg: string): void {
+   a box with no words in it is never painted.
+   Issue #264: an optional Undo action (and its click handler) can ride on the message. The
+   toast still sets its text first, then appends the button, so the text-only behaviour above
+   is unchanged when no action is passed; the button's tap owns nothing but the handler. */
+interface ToastOpts { action?: string; onAction?: () => void; ms?: number }
+function toast(msg: string, opts: ToastOpts = {}): void {
   clearTimeout(toastTimer);
   if (toastFrame !== undefined) window.cancelAnimationFrame(toastFrame);
   toastEl.classList.remove('on');
@@ -85,8 +92,23 @@ function toast(msg: string): void {
   toastFrame = window.requestAnimationFrame(() => {
     toastFrame = undefined;
     toastEl.textContent = msg;
+    if (opts.action && opts.onAction) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn toast-action';
+      btn.setAttribute('data-undo', '');
+      btn.style.marginLeft = '12px';
+      btn.textContent = opts.action;
+      btn.addEventListener('click', () => {
+        toastEl.classList.remove('on');
+        toastEl.textContent = '';
+        opts.onAction!();
+      }, { once: true });
+      toastEl.appendChild(btn);
+    }
     toastEl.classList.add('on');
-    toastTimer = window.setTimeout(() => toastEl.classList.remove('on'), Math.max(2200, msg.length * 45));
+    const ms = opts.ms ?? Math.max(2200, msg.length * 45);
+    toastTimer = window.setTimeout(() => toastEl.classList.remove('on'), ms);
   });
 }
 const active = () => S.jobs.filter((j) => !j.closed_reason);
@@ -591,9 +613,37 @@ async function open(id: number): Promise<void> {
 }
 async function moveTo(id: number, stage: number): Promise<void> {
   markHintSeen(); // Issue #76: a move from the board also retires the how-to hint
+  // Issue #264: capture the state before the move so Undo can put the job back where it was. The
+  // prior stage is a stage number from the loaded board (or the open job view); wasClosed rules
+  // Out Undo for a reopen, which the Close buttons own.
+  const cur = S.jobs.find((j) => j.id === id) ?? S.detail;
+  const priorStage = cur ? cur.stage : null;
+  const wasClosed = !!cur?.closed_reason;
   const j = await guard(() => api.move(id, stage));
-  if (j) { setDetail(j); toast(`Moved to ${STAGES[stage]}.`); haptic('tick'); } // H-3: a stage move is a light tick
+  if (j) {
+    setDetail(j);
+    // Issue #264: a mistap on a 48px stage button is common, so a real stage move holds an Undo
+    // for UNDO_MS. A reopen and any out-of-range stage get the plain message: a reopen is not a
+    // stage move Undo can undo, and an invalid numeric stage has no button to offer.
+    const offerUndo = !wasClosed && priorStage !== null && priorStage !== stage && stage >= 0 && stage < STAGES.length;
+    if (offerUndo) {
+      toast(`Moved to ${STAGES[stage]}.`, { action: 'Undo', onAction: () => { void undoMove(id, priorStage); }, ms: UNDO_MS });
+    } else {
+      toast(`Moved to ${STAGES[stage]}.`);
+    }
+    haptic('tick'); // H-3: a stage move is a light tick
+  }
   await reload();
+}
+/* Issue #264: put a real stage move back where it came from. The engine records the class as a plain
+   stage move of its own, so the history shows what actually happened and days_in_stage starts at
+   the restored stage from now: Undo is the moment the job returned, not a rewind of the clock.
+   Never fires a confirm haptic (SPEC H-4); the original move keeps its H-3 tick. */
+async function undoMove(id: number, priorStage: number): Promise<void> {
+  const j = await guard(() => api.move(id, priorStage));
+  if (j) { setDetail(j); toast(`Moved back to ${STAGES[priorStage]}.`); }
+  await reload();
+  viewEl.focus();
 }
 /* Issue #19: render() replaces the board DOM, so a focused Move button or menu
    item is detached and focus would fall to <body>. Restore it explicitly:
