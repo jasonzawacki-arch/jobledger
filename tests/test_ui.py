@@ -1008,6 +1008,50 @@ class UI(unittest.TestCase):
         self.assertTrue(pg.evaluate("document.activeElement.matches('[data-add]')"))
         self.assertEqual(self.errors, [])
 
+    def test_escape_closes_clean_add_and_edit_forms_and_returns_focus(self):
+        # Issue #413: Escape closes an open Add job or Edit details form when no field is dirty,
+        # and focus goes back to the button that opened it. A dirty form stays open with its text.
+        pg = self.page()
+        self.add(pg, "Esc Co", "Analyst")
+        pg.click("[data-col='1'] .cardbody")
+        pg.wait_for_selector(".hero h2")
+        pg.click("[data-go=board]")
+
+        pg.click("[data-add]")
+        pg.wait_for_selector("form[data-form=add]")
+        pg.focus("form[data-form=add] input[name=company]")
+        pg.keyboard.press("Escape")
+        pg.wait_for_selector("form[data-form=add]", state="detached")
+        self.assertTrue(pg.evaluate("document.activeElement.matches('[data-add]')"))
+
+        pg.click("[data-add]")
+        pg.wait_for_selector("form[data-form=add]")
+        pg.fill("form[data-form=add] input[name=company]", "Half typed")
+        pg.focus("form[data-form=add] input[name=company]")
+        pg.keyboard.press("Escape")
+        self.assertTrue(pg.locator("form[data-form=add]").is_visible())
+        self.assertEqual(pg.locator("form[data-form=add] input[name=company]").input_value(), "Half typed")
+        pg.click("form[data-form=add] [data-cancel-form]")
+        pg.wait_for_selector("form[data-form=add]", state="detached")
+
+        pg.click("[data-col='1'] .cardbody")
+        pg.wait_for_selector(".hero h2")
+        pg.click("[data-edit]")
+        pg.wait_for_selector("form[data-form=edit]")
+        pg.focus("form[data-form=edit] input[name=title]")
+        pg.keyboard.press("Escape")
+        pg.wait_for_selector("form[data-form=edit]", state="detached")
+        self.assertTrue(pg.evaluate("document.activeElement.matches('[data-edit]')"))
+
+        pg.click("[data-edit]")
+        pg.wait_for_selector("form[data-form=edit]")
+        pg.fill("form[data-form=edit] input[name=title]", "Changed title")
+        pg.focus("form[data-form=edit] input[name=title]")
+        pg.keyboard.press("Escape")
+        self.assertTrue(pg.locator("form[data-form=edit]").is_visible())
+        self.assertEqual(pg.locator("form[data-form=edit] input[name=title]").input_value(), "Changed title")
+        self.assertEqual(self.errors, [])
+
     def test_focus_on_job_add_and_restore_confirm(self):
         # Opening these views replaces #view's contents; focus must remain in the
         # view or move to a meaningful control instead of falling back to <body>.

@@ -621,6 +621,19 @@ function gate(): string {
 let focusNext: (() => void) | null = null;
 const focusView = (): void => { focusNext = () => viewEl.focus(); };
 const focusSelector = (sel: string): void => { focusNext = () => document.querySelector<HTMLElement>(sel)?.focus(); };
+/* Issue #413: closing the Add job or Edit details form (Cancel or Escape) hands focus back to the button that opened it. */
+function closeForm(): void {
+  focusSelector(S.form === 'edit' ? '[data-edit]' : '[data-add]');
+  S.form = null; S.error = '';
+}
+/* Issue #413: a form is dirty once any field differs from the value it was rendered with (defaultValue / defaultSelected). */
+function formIsDirty(f: HTMLFormElement): boolean {
+  return [...f.elements].some((el) => {
+    if (el instanceof HTMLSelectElement) return [...el.options].some((o) => o.selected !== o.defaultSelected);
+    if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) return el.value !== el.defaultValue;
+    return false;
+  });
+}
 function render(): void {
   renderTabs();
   const refocus = focusNext;
@@ -737,7 +750,7 @@ document.addEventListener('click', async (ev) => {
   } else if (d.open) { markHintSeen(); await open(Number(d.open)); return; }
   else if (d.go) { focusView(); S.view = d.go as View; S.form = null; }
   else if (d.add !== undefined) { if (S.form === 'add') focusSelector('[data-add]'); else focusView(); S.form = S.form === 'add' ? null : 'add'; S.error = ''; }
-  else if (d.cancelForm !== undefined) { focusSelector(S.form === 'edit' ? '[data-edit]' : '[data-add]'); S.form = null; S.error = ''; }
+  else if (d.cancelForm !== undefined) closeForm();
   else if (d.toggleClosed !== undefined) S.showClosed = !S.showClosed;
   else if (d.searchClear !== undefined) { S.query = ''; S.hits = null; render(); document.querySelector<HTMLInputElement>('[data-search]')?.focus(); return; }
   else if (d.stage !== undefined && S.sel !== null) { await moveTo(S.sel, Number(d.stage)); return; }
@@ -1005,6 +1018,12 @@ document.addEventListener('keydown', (ev) => {
   const t = ev.target as HTMLInputElement;
   if (ev.key === 'Escape' && t.matches('[data-search]') && t.value) { t.value = ''; S.query = ''; clearTimeout(searchTimer); void runSearch(); }
   else if (ev.key === 'Escape' && S.moveMenu !== null) { const id = S.moveMenu; S.moveMenu = null; render(); focusMoveButton(id); }
+  else if (ev.key === 'Escape' && t.closest<HTMLFormElement>('form[data-form]')?.dataset.form === S.form) {
+    // Issue #413: Escape closes the open Add job or Edit details form, but only while nothing typed would be lost.
+    // Dirty forms stay open; the discard confirm (#332) is not merged yet, so Cancel remains the way to drop typed changes.
+    const f = t.closest<HTMLFormElement>('form[data-form]')!;
+    if (!formIsDirty(f)) { closeForm(); render(); }
+  }
   else if ((ev.key === 'Enter' || ev.key === ' ') && t.matches('[data-jump]')) { ev.preventDefault(); selectStage(Number(t.dataset.jump)); }
   else if (t.matches('[role="tab"]') && ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(ev.key)) {
     // ARIA tabs with manual activation: arrows move focus, Enter or Space (the button's click) switches the view.
