@@ -38,6 +38,8 @@ Status: DRAFT for Jason's review. Codifies the interface that exists (liquid-gla
 | W6 [SPEC haptics addendum] | **Haptics per the SPEC addendum:** one confirm-type haptic per primary confirm, ticks on steppers, none on reading surfaces; always paired with a visual or ARIA-live equivalent. | Call-site audit against the H-2, H-3, H-4 lists. |
 | W7 [BRIEF.md copy rules] | **Numbers and match claims are honest and traceable** (eval figure as measured, requirement matches show the supporting resume line). | Copy review. |
 
+**Ship gate: beat the incumbent (Jason, 2026-12-02).** Every screen is judged against Huntr, Teal and Simplify (proposed incumbents; Jason to confirm). The app does not ship while any core flow is worse than the incumbent on taps to complete the core action, touch-target size (48 dp floor), empty and error states, one-hand use, and visual polish. Test builds are verdicted on a real device against the incumbent; each "worse than incumbent" finding is a P1 board item. Day-one design bar (Jason, 2026-12-02): modelled on the best-looking, easiest-to-use award-winning Android and iPhone apps, and the app ships only when Jason would be happy to use it himself; dates flex, the bar does not.
+
 ## 4. Screens and flows
 
 From `docs/SPEC.md` section 4 (UX design review of the core flows) and README:
@@ -93,6 +95,7 @@ The playbook and app plans were previously only in Maren's workspace; they are n
 8. If it adds a confirm or stepper, does it follow the haptics addendum surface lists using only the portfolio vocabulary (`tapLight`, `confirmSuccess`, `selectionTick`, `warn`, `toggle`), with no haptic on passive surfaces?
 9. Does the copy avoid inflated matching claims and "AI-powered" language?
 10. Does the PR show phone-width and desktop screenshots (light and dark), or name what was not run?
+11. Is every flow at least as short as the incumbent's (Huntr, Teal and Simplify (proposed incumbents; Jason to confirm)), with touch targets, empty/error states and one-hand use no worse? A "worse than incumbent" answer fails the PR (ship gate, Jason 2026-12-02).
 
 ## Decision log
 
@@ -112,3 +115,4 @@ Every design or UX decision goes here, dated, with who decided it and where it i
 | 2026-11-24 | Haptics are a portfolio-wide design standard: confirm-type on primary confirms, light ticks on steppers, none on passive reading | Jason | BRIEF.md Haptics section; docs/SPEC.md addendum H-1 to H-5 | - |
 | 2026-12-02 | SUPERSEDED: canonical haptics confirm/tick/toggle/warn (Android CONFIRM/SEGMENT_TICK/TOGGLE_ON\|OFF/REJECT) | Jason (ops-seat chat 2026-12-02) | ops-seat chat 2026-12-02 | superseded by the revised haptic vocabulary row below |
 | 2026-12-02 | Haptic vocabulary: tapLight/confirmSuccess/selectionTick canonical + warn + toggle added | Jason | ops-seat chat 2026-12-02 | supersedes the earlier confirm/tick/toggle/warn row and the "nothing outside these three tokens ships" line (Wow Substrate Spec v1.2 W-HAPTIC; amended in the Daily Lift copy, summarised in docs/design/wow-substrate-spec.md) |
+| 2026-12-02 | Ship gate: beat the incumbent on UX/UI, built from award-winning Android and iPhone design; ships when Jason would be happy to use it | Jason | ops-seat chat 2026-12-02 | any advisory reading of the incumbent comparison |
