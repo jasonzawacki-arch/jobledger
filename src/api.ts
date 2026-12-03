@@ -75,4 +75,7 @@ export const api = {
     a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   },
+  async backupFile(): Promise<Blob> {
+    return (await raw('GET', '/api/backup')).blob();
+  },
 };

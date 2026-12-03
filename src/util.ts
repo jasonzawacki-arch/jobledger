@@ -6,6 +6,11 @@ export const isoDay = (iso: string): string => {
   const [y, m, d] = iso.split('-').map(Number);
   return new Date(y, m - 1, d).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 };
+/** A filename with today's local date, matching Issue #185 export names. */
+export const datedFile = (base: string, ext: string, d: Date = new Date()): string => {
+  const p = (n: number): string => String(n).padStart(2, '0');
+  return `${base}-${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}.${ext}`;
+};
 export const safeUrl = (u: string): string => (/^https?:\/\//i.test(u) ? u : '');
 const HUES = [222, 168, 28, 285, 340];
 export const tile = (company: string, id: number): string => {
