@@ -876,6 +876,32 @@ class UI(unittest.TestCase):
         self.assertTrue(pg.evaluate("document.activeElement.matches('[data-add]')"))
         self.assertEqual(self.errors, [])
 
+    def test_focus_on_job_add_and_restore_confirm(self):
+        # Opening these views replaces #view's contents; focus must remain in the
+        # view or move to a meaningful control instead of falling back to <body>.
+        pg = self.page()
+        self.add(pg, "Focus Co", "Analyst")
+        pg.click("[data-col='1'] .cardbody")
+        pg.wait_for_selector(".hero h2")
+        self.assertFalse(pg.evaluate("document.activeElement === document.body"))
+        self.assertTrue(pg.evaluate("document.getElementById('view').contains(document.activeElement)"))
+
+        pg.click("[data-go=board]")
+        pg.click("[data-add]")
+        pg.wait_for_selector("form[data-form=add]")
+        self.assertFalse(pg.evaluate("document.activeElement === document.body"))
+        self.assertTrue(pg.evaluate("document.getElementById('view').contains(document.activeElement)"))
+
+        pg.click("[data-cancel-form]")
+        pg.click("[data-view=data]")
+        backup = Path(tempfile.mkdtemp()) / "backup.json"
+        backup.write_text(json.dumps({"app": "jobledger", "jobs": [], "events": []}))
+        pg.set_input_files("[data-restore-file]", str(backup))
+        pg.wait_for_selector("[data-restore-yes]")
+        self.assertFalse(pg.evaluate("document.activeElement === document.body"))
+        self.assertTrue(pg.evaluate("document.getElementById('view').contains(document.activeElement)"))
+        self.assertEqual(self.errors, [])
+
     def test_touch_board_hint(self):
         # Req. 9: on touch devices the board hint must not describe drag-and-drop
         ctx = self.browser.new_context(viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
