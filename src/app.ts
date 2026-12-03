@@ -979,8 +979,10 @@ document.addEventListener('input', (ev) => {
   if (t.matches('[data-resume-form] textarea')) {
     S.resume = t.value;
     S.resumeDraft = true;
-    const note = document.querySelector<HTMLElement>('[data-resume-unsaved]');
-    if (!note) render();
+    // Add the note in place: render() rebuilds the whole page and would drop focus from the textarea.
+    if (!document.querySelector('[data-resume-unsaved]')) {
+      t.form?.querySelector('.btns')?.insertAdjacentHTML('beforeend', '<span class="hint" data-resume-unsaved>Not saved yet</span>');
+    }
     return;
   }
   if (!t.matches('[data-search]')) return;
