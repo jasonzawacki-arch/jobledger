@@ -38,11 +38,12 @@ interface State {
   needToken: boolean; error: string; importError: string; loaded: boolean; moveMenu: number | null; boardStage: number | null;
   rewrites: Record<string, Rewrite | 'busy'>; draft: boolean;
   query: string; hits: Set<number> | null; whereError: boolean;
+  confirmDiscard: boolean; editDraft: Record<string, string> | null;
 }
 const S: State = {
   view: 'board', jobs: [], sel: null, detail: null, pulse: null, match: null, resume: '', showClosed: false, form: null,
   confirmDelete: false, pendingRestore: null, confirmErase: false, needToken: false, error: '', importError: '', loaded: false, moveMenu: null, boardStage: null, rewrites: {}, draft: false,
-  query: '', hits: null, whereError: false,
+  query: '', hits: null, whereError: false, confirmDiscard: false, editDraft: null,
 };
 /* ---------- Issue #76: the board's how-to hint collapses after the first card open or move ---------- */
 // The user learns the board once. After they open or move a card, hide the how-to paragraph
@@ -312,7 +313,8 @@ function board(): string {
     <div data-results>${boardResults()}</div>`;
 }
 function jobForm(j: Job | null): string {
-  const v = (k: keyof Job) => esc(j ? (j[k] as string) ?? '' : '');
+  const draft = S.form === 'edit' ? S.editDraft : null;
+  const v = (k: keyof Job) => esc(draft ? (draft[k as string] ?? '') : j ? (j[k] as string) ?? '' : '');
   const defaults = j ? null : addDefaults();
   return `<form class="panel" data-form="${j ? 'edit' : 'add'}" style="margin-bottom:14px"><h3>${j ? 'Edit job' : 'Add a job'}</h3>
     <div class="grid2">
@@ -396,6 +398,34 @@ function reminderPanel(j: Job): string {
    reads exactly like a new one — nothing is rewritten, and the key stays in the stored event. */
 const LEGACY_EVENT_TEXT: Record<string, string> = { 'No response. Marked as ghosted.': 'No response.' };
 const eventText = (text: string): string => LEGACY_EVENT_TEXT[text] ?? text;
+/* Issue #332: a half-edited job is never closed silently. The edit form is uncontrolled — the
+   person's typing lives in the DOM and render() rebuilds the view from the saved job — so before a
+   navigation can drop that typing, snapshot it into S.editDraft (kept while the confirm is up) and
+   let jobForm draw from it. A field is dirty when it differs from the saved job. */
+const EDIT_FIELDS = ['company', 'title', 'location', 'pay', 'url', 'posted_on', 'source', 'description'] as const;
+const editFormEl = (): HTMLFormElement | null => document.querySelector<HTMLFormElement>('form[data-form=edit]');
+function editFormDirty(): boolean {
+  const f = editFormEl();
+  if (!f || !S.detail) return false;
+  const saved = S.detail as unknown as Record<string, unknown>;
+  return EDIT_FIELDS.some((k) => {
+    const el = f.elements.namedItem(k) as HTMLInputElement | HTMLTextAreaElement | null;
+    return !!el && el.value !== String(saved[k] ?? '');
+  });
+}
+function snapshotEditForm(): void {
+  const f = editFormEl();
+  if (!f) return;
+  const o: Record<string, string> = {};
+  for (const k of EDIT_FIELDS) {
+    const el = f.elements.namedItem(k) as HTMLInputElement | HTMLTextAreaElement | null;
+    o[k] = el ? el.value : '';
+  }
+  S.editDraft = o;
+}
+function discardConfirm(): string {
+  return `<div class="confirm" role="alert"><span>Discard your changes?</span><button class="btn" data-discard-no>Keep editing</button><button class="btn danger" data-discard-yes>Discard</button></div>`;
+}
 function jobView(): string {
   const j = S.detail;
   if (!j) return `<div class="empty">Pick a job from the board to see its details.</div>`;
@@ -412,6 +442,7 @@ function jobView(): string {
   const advance = !j.closed_reason && j.stage < STAGES.length - 1
     ? `<div class="btns"><button class="btn pri advance" data-advance>Move to ${STAGES[j.stage + 1]}</button></div>` : '';
   return `<button class="back" data-go="board">&larr; Back to board</button>
+  ${S.form === 'edit' && S.confirmDiscard ? discardConfirm() : ''}
   ${S.form === 'edit' ? jobForm(j) : ''}
   <section class="hero">
     <div class="hero-top"><div class="ch" style="gap:14px">${tile(j.company, j.id)}<span><span class="mono mute">${esc(j.company)}</span><h2>${esc(j.title)}</h2></span></div>
@@ -611,6 +642,16 @@ function gate(): string {
 let focusNext: (() => void) | null = null;
 const focusView = (): void => { focusNext = () => viewEl.focus(); };
 const focusSelector = (sel: string): void => { focusNext = () => document.querySelector<HTMLElement>(sel)?.focus(); };
+/* Issue #332: when a move would close a dirty edit form, hold the move, snapshot what was typed and
+   show the inline confirm; the move runs only after Discard. */
+let pendingDiscard: (() => void | Promise<void>) | null = null;
+function askDiscard(run: () => void | Promise<void>): void {
+  snapshotEditForm();
+  pendingDiscard = run;
+  S.confirmDiscard = true;
+  focusSelector('[data-discard-no]');
+  render();
+}
 function render(): void {
   renderTabs();
   const refocus = focusNext;
@@ -630,9 +671,17 @@ function applyTheme(t: string): void {
 }
 async function open(id: number): Promise<void> {
   focusView();
-  S.sel = id; S.confirmDelete = false; S.form = null; S.view = 'job'; S.rewrites = {}; S.draft = false; S.moveMenu = null;
+  S.sel = id; S.confirmDelete = false; S.confirmDiscard = false; S.form = null; S.editDraft = null; S.view = 'job'; S.rewrites = {}; S.draft = false; S.moveMenu = null;
   const j = await guard(() => api.job(id));
   if (j) { setDetail(j); S.match = (await guard(() => api.match(id))) ?? null; }
+  render();
+}
+/** Issue #332: a tab switch leaves the edit form, the same move a Back or a card open makes. */
+async function navigate(v: View): Promise<void> {
+  focusView();
+  S.view = v; S.form = null; S.editDraft = null; S.confirmDiscard = false; S.error = ''; S.whereError = false;
+  if (v === 'job' && !S.detail && S.jobs.length) { await open((active()[0] ?? S.jobs[0]).id); return; }
+  if (v === 'pulse') await guard(refresh);
   render();
 }
 async function moveTo(id: number, stage: number): Promise<void> {
@@ -659,9 +708,28 @@ function formData(f: HTMLFormElement): Record<string, unknown> {
 }
 
 document.addEventListener('click', async (ev) => {
-  const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-view],[data-open],[data-go],[data-add],[data-cancel-form],[data-toggle-closed],[data-stage],[data-advance],[data-close],[data-reopen],[data-edit],[data-delete],[data-delete-yes],[data-delete-no],[data-fu-clear],[data-follow-up-tomorrow],[data-export-csv],[data-backup],[data-restore-yes],[data-restore-no],[data-erase],[data-erase-yes],[data-erase-no],[data-signout],[data-contacted],[data-del-contact],[data-del-prep],[data-prep-defaults],[data-draft],[data-draft-close],[data-copy-draft],[data-suggest],[data-copy-suggestion],[data-key-remove],[data-search-clear],[data-ics],[data-ics-all],[data-fill-link],[data-paste-posting],[data-del-interview],[data-use-phone],[data-gs-on],[data-gs-now],[data-gs-off],[data-gs-ch],[data-move],[data-move-to],[data-jump],[data-update-dismiss],[data-card-fu],[data-card-contacted]');
+  const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-view],[data-open],[data-go],[data-add],[data-cancel-form],[data-discard-yes],[data-discard-no],[data-toggle-closed],[data-stage],[data-advance],[data-close],[data-reopen],[data-edit],[data-delete],[data-delete-yes],[data-delete-no],[data-fu-clear],[data-follow-up-tomorrow],[data-export-csv],[data-backup],[data-restore-yes],[data-restore-no],[data-erase],[data-erase-yes],[data-erase-no],[data-signout],[data-contacted],[data-del-contact],[data-del-prep],[data-prep-defaults],[data-draft],[data-draft-close],[data-copy-draft],[data-suggest],[data-copy-suggestion],[data-key-remove],[data-search-clear],[data-ics],[data-ics-all],[data-fill-link],[data-paste-posting],[data-del-interview],[data-use-phone],[data-gs-on],[data-gs-now],[data-gs-off],[data-gs-ch],[data-move],[data-move-to],[data-jump],[data-update-dismiss],[data-card-fu],[data-card-contacted]');
   if (!t) return;
   const d = t.dataset;
+  if (d.discardNo !== undefined) {
+    // Issue #332: Keep editing returns to the form with everything typed still there (editDraft).
+    S.confirmDiscard = false;
+    pendingDiscard = null;
+    focusSelector('form[data-form=edit] input[name=company]');
+    render();
+    return;
+  }
+  if (d.discardYes !== undefined) {
+    // Issue #332: Discard drops the draft and finishes the move that was interrupted.
+    S.confirmDiscard = false;
+    const run = pendingDiscard;
+    pendingDiscard = null;
+    S.editDraft = null;
+    S.form = null;
+    render();
+    if (run) await run();
+    return;
+  }
   if (d.followUpTomorrow !== undefined && S.sel !== null) {
     const when = plusDaysIso(1);
     const j = await guard(() => api.update(S.sel!, { follow_up_on: when }));
@@ -711,14 +779,21 @@ document.addEventListener('click', async (ev) => {
   if (d.gsOff !== undefined) { gsync()?.off(); return; }
   if (d.gsCh) { void gsync()?.choose(d.gsCh); return; }
   if (d.view) {
-    focusView();
-    S.view = d.view as View; S.form = null; S.error = ''; S.whereError = false;
-    if (S.view === 'job' && !S.detail && S.jobs.length) { await open((active()[0] ?? S.jobs[0]).id); return; }
-    if (S.view === 'pulse') await guard(refresh);
-  } else if (d.open) { markHintSeen(); await open(Number(d.open)); return; }
-  else if (d.go) { focusView(); S.view = d.go as View; S.form = null; }
+    if (editFormDirty()) { askDiscard(() => navigate(d.view as View)); return; }
+    await navigate(d.view as View); return;
+  } else if (d.open) {
+    if (editFormDirty()) { askDiscard(() => { markHintSeen(); return open(Number(d.open)); }); return; }
+    markHintSeen(); await open(Number(d.open)); return;
+  }
+  else if (d.go) {
+    if (editFormDirty()) { askDiscard(() => { focusView(); S.view = d.go as View; S.form = null; S.editDraft = null; S.confirmDiscard = false; render(); }); return; }
+    focusView(); S.view = d.go as View; S.form = null; S.editDraft = null; S.confirmDiscard = false;
+  }
   else if (d.add !== undefined) { if (S.form === 'add') focusSelector('[data-add]'); else focusView(); S.form = S.form === 'add' ? null : 'add'; S.error = ''; }
-  else if (d.cancelForm !== undefined) { focusSelector(S.form === 'edit' ? '[data-edit]' : '[data-add]'); S.form = null; S.error = ''; }
+  else if (d.cancelForm !== undefined) {
+    if (editFormDirty()) { askDiscard(() => { S.form = null; S.editDraft = null; S.confirmDiscard = false; S.error = ''; focusSelector('[data-edit]'); render(); }); return; }
+    focusSelector(S.form === 'edit' ? '[data-edit]' : '[data-add]'); S.form = null; S.error = ''; S.editDraft = null; S.confirmDiscard = false;
+  }
   else if (d.toggleClosed !== undefined) S.showClosed = !S.showClosed;
   else if (d.searchClear !== undefined) { S.query = ''; S.hits = null; render(); document.querySelector<HTMLInputElement>('[data-search]')?.focus(); return; }
   else if (d.stage !== undefined && S.sel !== null) { await moveTo(S.sel, Number(d.stage)); return; }
@@ -728,7 +803,7 @@ document.addEventListener('click', async (ev) => {
   }
   else if (d.close && S.sel !== null) { const j = await guard(() => api.close(S.sel!, d.close!)); if (j) { setDetail(j); toast('Moved off your board.'); haptic('confirm'); } await reload(); return; } // H-2: closing a job
   else if (d.reopen !== undefined && S.sel !== null) { const j = await guard(() => api.reopen(S.sel!)); if (j) { setDetail(j); toast('Back on your board.'); } await reload(); return; }
-  else if (d.edit !== undefined) { S.form = 'edit'; S.error = ''; }
+  else if (d.edit !== undefined) { S.form = 'edit'; S.editDraft = null; S.confirmDiscard = false; S.error = ''; }
   else if (d.delete !== undefined) S.confirmDelete = true;
   else if (d.deleteNo !== undefined) S.confirmDelete = false;
   else if (d.deleteYes !== undefined && S.sel !== null) {
@@ -880,7 +955,7 @@ document.addEventListener('submit', async (ev) => {
     if (j) { S.form = null; S.boardStage = j.stage; toast('Job added.'); haptic('confirm'); await open(j.id); await guard(refresh); render(); } else render(); // H-2: saving a job
   } else if (f.dataset.form === 'edit' && S.sel !== null) {
     const j = await guard(() => api.update(S.sel!, formData(f)));
-    if (j) { setDetail(j); S.form = null; toast('Saved.'); haptic('confirm'); focusSelector('[data-edit]'); await reload(); } else render(); // H-2: saving a job
+    if (j) { setDetail(j); S.form = null; S.editDraft = null; S.confirmDiscard = false; toast('Saved.'); haptic('confirm'); focusSelector('[data-edit]'); await reload(); } else render(); // H-2: saving a job
   }
 });
 

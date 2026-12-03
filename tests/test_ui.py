@@ -932,6 +932,38 @@ class UI(unittest.TestCase):
         self.assertTrue(pg.evaluate("document.activeElement.matches('[data-add]')"))
         self.assertEqual(self.errors, [])
 
+    def test_edit_form_dirty_confirm(self):
+        # Issue #332: a half-edited job is never dropped silently. Back, Cancel, a tab press and
+        # opening another job all route a dirty edit form (any field differs from the saved job)
+        # through a small inline 'Discard your changes?' with Keep editing (focused) and Discard.
+        # Keep editing returns the typed text; a clean form closes straight away.
+        pg = self.page()
+        self.add(pg, "Acme Corp", "Data Analyst")
+        pg.click(".card >> text=Acme Corp")
+        pg.click("[data-edit]")
+        pg.wait_for_selector("form[data-form=edit]")
+        pg.fill("form[data-form=edit] textarea[name=description]", "Pasted posting text")
+        # dirty then Back: the confirm appears, the half-edited text is snapshotted, Keep editing keeps it
+        pg.click("[data-go=board]")
+        pg.wait_for_selector(".confirm >> text=Discard your changes?")
+        self.assertTrue(pg.evaluate("document.activeElement.matches('[data-discard-no]')"))
+        pg.click("[data-discard-no]")
+        pg.wait_for_selector("form[data-form=edit]")
+        self.assertEqual(pg.input_value("form[data-form=edit] textarea[name=description]"), "Pasted posting text")
+        # a dirty Cancel uses the same confirm, and Discard drops the edit without saving
+        pg.click("[data-cancel-form]")
+        pg.wait_for_selector(".confirm >> text=Discard your changes?")
+        pg.click("[data-discard-yes]")
+        pg.wait_for_selector("form[data-form=edit]", state="detached")
+        self.assertEqual(self.listed("Acme Corp")["description"], "")
+        # clean then Back closes straight away, with no confirm
+        pg.click("[data-edit]")
+        pg.wait_for_selector("form[data-form=edit]")
+        pg.click("[data-go=board]")
+        pg.wait_for_selector(".board")
+        self.assertEqual(pg.locator(".confirm").count(), 0)
+        self.assertEqual(self.errors, [])
+
     def test_focus_on_job_add_and_restore_confirm(self):
         # Opening these views replaces #view's contents; focus must remain in the
         # view or move to a meaningful control instead of falling back to <body>.
