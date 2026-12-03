@@ -128,5 +128,24 @@ class ImportSkip(unittest.TestCase):
         self.assertEqual((self.errors, self.api_calls), ([], []))
 
 
+    def test_created_utc_keeps_the_age_of_an_imported_job(self):
+        # Issue #247: the phone import reads the created_utc column exportCsv writes, so a job applied
+        # to 30 days ago is not new again after a round trip to a new phone
+        pg = self.open()
+        now = pg.evaluate("Math.floor(Date.now() / 1000)")
+        old = now - now % 60 - 30 * 86400
+        stamp = pg.evaluate(f"new Date({old} * 1000).toISOString().slice(0, 16).replace('T', ' ')")
+        self.import_file(pg, f"company,title,stage,created_utc\nAcme,Data Analyst,Applied,{stamp}\nGlobex,PM,Applied,\n")
+        pg.wait_for_selector("#toast >> text=Imported 2 jobs")
+        acme, globex = self.jobs(pg)
+        self.assertEqual((acme["created_at"], acme["stage_changed_at"]), (old, old))
+        self.assertGreaterEqual(globex["created_at"], now)  # blank: new as of the import
+        # a malformed cell refuses the file, naming the row and the column
+        self.import_file(pg, "company,title,created_utc\nInitech,QA Engineer,last week\n")
+        pg.wait_for_selector("[data-import-error]")
+        self.assertIn("Row 2: Created (UTC) must be a date and time like 2026-01-31 14:05", pg.inner_text("[data-import-error]"))
+        self.assertEqual(self.companies(pg), ["Acme", "Globex"])
+        self.assertEqual((self.errors, self.api_calls), ([], []))
+
 if __name__ == "__main__":
     unittest.main()

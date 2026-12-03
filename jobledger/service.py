@@ -439,7 +439,11 @@ class Tracker:
         reached = [sum(1 for j in jobs if j["max_stage"] >= i) for i in range(5)]
         applied = reached[1]
         closed = {r: sum(1 for j in jobs if j["closed_reason"] == r) for r in CLOSED_REASONS}
-        due = [j for j in active if j["follow_up_due"]]
+        # The follow-ups due, most overdue first (each job's own follow-up date, or the day its idle
+        # nudge fired); sorted() is stable, so jobs due the same day keep their order. The twin of
+        # dueSoonestFirst in src/engine/local.ts; change the two together.
+        due = sorted((j for j in active if j["follow_up_due"]),
+                     key=lambda j: j["follow_up_on"] or j["reminder_on"] or "")
         in_flight = [j for j in active if j["stage"] > 0]
         return {
             "active": len(active), "total": len(jobs), "reached": reached, "closed": closed,

@@ -92,5 +92,39 @@ class CsvRoundTrip(unittest.TestCase):
         self.assertEqual(back["data"]["jobs"], [])
 
 
+    def test_created_utc_sets_the_job_age_and_blank_means_now(self):
+        # Issue #247: a valid cell sets created_at, stage_changed_at and the created event's time
+        t = T0 - 30 * 86400 - 3600  # 2026-12-16 07:00 UTC
+        back = self.import_csv("company,title,stage,created_utc\r\nAcme,Analyst,Applied,2026-12-16 07:00\r\n"
+                               "Globex,PM,Applied,\r\n")
+        self.assertNotIn("error", back)
+        acme, globex = back["data"]["jobs"]
+        self.assertEqual((acme["created_at"], acme["stage_changed_at"]), (t, t))
+        self.assertEqual([(e["kind"], e["at"]) for e in back["data"]["events"] if e["job_id"] == acme["id"]], [("created", t)])
+        # a blank cell (and a file without the column, above) makes the job new as of the import
+        self.assertEqual((globex["created_at"], globex["stage_changed_at"]), (T0, T0))
+        self.assertEqual([e["at"] for e in back["data"]["events"] if e["job_id"] == globex["id"]], [T0])
+
+    def test_export_then_import_keeps_idle_days(self):
+        old = T0 - 30 * 86400
+        got = self.run_engine({"method": "exportCsv", "data": data(job(stage=2, max_stage=2, created_at=old, stage_changed_at=old))})[0]
+        self.assertIn("2026-12-16 08:00", got["result"])
+        back = self.import_csv(got["result"])
+        self.assertNotIn("error", back)
+        # every event the import writes (created, then the move to Screen) takes the file's time
+        self.assertEqual({e["at"] for e in back["data"]["events"]}, {old})
+        view = self.run_engine({"method": "listJobs", "data": back["data"], "args": [True]})[0]["result"][0]
+        self.assertEqual((view["idle_days"], view["days_in_stage"], view["stage_name"]), (30, 30, "Screen"))
+
+    def test_a_malformed_created_utc_is_named_and_nothing_imports(self):
+        for cell in ("yesterday", "2026-13-01 08:00", "2026-02-30 08:00", "2026-12-16T08:00", "2026-12-16 25:00", "2026-12-16"):
+            back = self.import_csv(f"company,title,created_utc\r\nAcme,Analyst,{cell}\r\n")
+            self.assertEqual(back.get("error"), "Row 2: Created (UTC) must be a date and time like 2026-01-31 14:05", cell)
+            self.assertEqual(back["data"]["jobs"], [])
+
+    def test_a_created_utc_after_now_is_held_to_now(self):
+        back = self.import_csv("company,title,created_utc\r\nAcme,Analyst,2027-02-01 08:00\r\n")
+        self.assertEqual(back["data"]["jobs"][0]["created_at"], T0)
+
 if __name__ == "__main__":
     unittest.main()

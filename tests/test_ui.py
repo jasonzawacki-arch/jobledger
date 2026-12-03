@@ -403,6 +403,21 @@ class UI(unittest.TestCase):
         self.assertEqual(badge().count(), 0)
         self.assertEqual(self.errors, [])
 
+    def test_board_columns_lead_with_overdue_follow_ups(self):
+        # Issue #238: the board is ordered by stage_changed_at, so a follow-up three weeks overdue
+        # could sit below fresh cards. Each column now leads with the follow-ups due, most overdue
+        # first, then the rest in the board's own order. Adding three jobs in the wrong date order and
+        # one with no follow-up proves the leading order comes from the due dates, not from the order
+        # the cards happened to be added in.
+        pg = self.page()
+        self.add_with_follow_up(pg, "Newest Due Co", "Analyst", "2020-09-01")
+        self.add_with_follow_up(pg, "Oldest Due Co", "Analyst", "2020-01-01")
+        self.add_with_follow_up(pg, "Middle Due Co", "Analyst", "2020-06-01")
+        self.add(pg, "Fresh Co", "Analyst")  # no follow-up: not due, so it comes after them
+        order = pg.eval_on_selector_all("[data-col='1'] .card b", "els => els.map((e) => e.textContent)")
+        self.assertEqual(order, ["Oldest Due Co", "Middle Due Co", "Newest Due Co", "Fresh Co"])
+        self.assertEqual(self.errors, [])
+
     def test_drag_and_drop(self):
         pg = self.page()
         self.add(pg, "Dragco", "Analyst")
@@ -464,6 +479,54 @@ class UI(unittest.TestCase):
         with pg.expect_download() as dl:
             pg.click("[data-export-csv]")
         self.assertTrue(Path(dl.value.path()).read_text().startswith("company"))
+
+    def test_last_backup_line_and_reminder(self):
+        # Issue #212: the Data tab tells the user when they last backed up, and nudges
+        # calmly when the only copy on earth is missing or stale. Nothing shows with
+        # no jobs (there is nothing to protect).
+        pg = self.page()
+        pg.click("[data-view=data]")
+        pg.wait_for_selector("[data-backup]")
+        self.assertEqual(pg.locator(".backup-when").count(), 0)
+        self.assertEqual(pg.locator(".backup-remind").count(), 0)
+        # a job on the board makes the reminder appear
+        pg.click("[data-view=board]")  # [data-add] lives on the board, not the Data tab
+        self.add(pg, "Backup Co", "Analyst")
+        pg.click("[data-view=data]")
+        pg.wait_for_selector(".backup-remind")
+        self.assertIn("keep your job search safe", pg.inner_text(".backup-remind"))
+        # the nudge is a plain hint: no warn/danger colour class that implies an alarm
+        self.assertEqual(pg.get_attribute(".backup-remind", "class"), "hint backup-remind")
+        self.assertEqual(pg.locator(".backup-when").count(), 0)  # no date yet
+        # a successful download records today and shows the date above the button
+        with pg.expect_download() as dl:
+            pg.click("[data-backup]")
+        pg.wait_for_selector(".backup-when")
+        today = pg.evaluate("(() => { const t = new Date();"
+                            " return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; })()")
+        self.assertEqual(pg.evaluate("localStorage.getItem('jobledger.lastBackup')"), today)
+        self.assertIn("Last backup:", pg.inner_text(".backup-when"))
+        self.assertEqual(pg.locator(".backup-remind").count(), 0)  # fresh backup, no nudge
+        # thirteen days: still fresh enough; no nudge, date still shown
+        fresh = pg.evaluate("(() => { const t = new Date(); t.setDate(t.getDate() - 13);"
+                            " return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; })()")
+        pg.evaluate("(v) => localStorage.setItem('jobledger.lastBackup', v)", fresh)
+        pg.click("[data-view=board]"); pg.click("[data-view=data]")
+        pg.wait_for_selector(".backup-when")
+        self.assertEqual(pg.locator(".backup-remind").count(), 0)
+        # fourteen days: stale, so the reminder is back
+        stale = pg.evaluate("(() => { const t = new Date(); t.setDate(t.getDate() - 14);"
+                             " return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; })()")
+        pg.evaluate("(v) => localStorage.setItem('jobledger.lastBackup', v)", stale)
+        pg.click("[data-view=board]"); pg.click("[data-view=data]")
+        pg.wait_for_selector(".backup-remind")
+        self.assertIn("Last backup:", pg.inner_text(".backup-when"))
+        # a value that is not a date we wrote is treated as "never backed up"
+        pg.evaluate("localStorage.setItem('jobledger.lastBackup', 'not a date')")
+        pg.click("[data-view=board]"); pg.click("[data-view=data]")
+        pg.wait_for_selector(".backup-remind")
+        self.assertEqual(pg.locator(".backup-when").count(), 0)
+        self.assertEqual(self.errors, [])
 
     def test_downloads_toast_their_result(self):
         # Issue #111: on a phone the tap alone gives no feedback, so both download handlers

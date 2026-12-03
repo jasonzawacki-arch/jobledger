@@ -181,6 +181,40 @@ class Phone(unittest.TestCase):
         self.assertIn("saved on this device", pg.inner_text("section:has(h3:text('Your data'))"))
         self.assertEqual((self.errors, self.api_calls), ([], []))
 
+    def test_data_tab_shows_the_date_of_the_last_backup(self):
+        # Issue #212: all the data is on the phone, so the Data tab says when the user last made a
+        # backup and nudges calmly when there is none or it is stale. A successful download records
+        # the day. With no jobs there is nothing to protect, so nothing shows.
+        pg = self.open()
+        pg.click("[data-view=data]")
+        pg.wait_for_selector("[data-backup]")
+        self.assertEqual(pg.locator(".backup-remind").count(), 0)  # no jobs yet
+        self.assertEqual(pg.locator(".backup-when").count(), 0)
+        pg.click("[data-view=board]")  # [data-add] lives on the board, not the Data tab
+        self.add(pg, "Initech", "Analyst")
+        pg.click("[data-view=data]")
+        pg.wait_for_selector(".backup-remind")
+        self.assertIn("Download a backup", pg.inner_text(".backup-remind"))
+        self.assertEqual(pg.locator(".backup-when").count(), 0)  # never backed up
+        with pg.expect_download() as dl:
+            pg.click("[data-backup]")  # a real backup of the phone's own data
+        self.assertTrue(json.loads(Path(dl.value.path()).read_text())["jobs"])
+        pg.wait_for_selector(".backup-when")
+        self.assertIn("Last backup:", pg.inner_text(".backup-when"))
+        self.assertEqual(pg.locator(".backup-remind").count(), 0)  # just backed up
+        stored = pg.evaluate("localStorage.getItem('jobledger.lastBackup')")
+        self.assertRegex(stored, r"^\d{4}-\d{2}-\d{2}$")
+        # the stored day survives a relaunch and is what the tab reads
+        pg.reload(); pg.wait_for_selector("[data-view=data]")
+        pg.click("[data-view=data]")
+        pg.wait_for_selector(".backup-when")
+        stale = pg.evaluate("(() => { const t = new Date(); t.setDate(t.getDate() - 20);"
+                            " return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; })()")
+        pg.evaluate("(v) => localStorage.setItem('jobledger.lastBackup', v)", stale)
+        pg.click("[data-view=board]"); pg.click("[data-view=data]")
+        pg.wait_for_selector(".backup-remind")
+        self.assertEqual((self.errors, self.api_calls), ([], []))
+
     def test_unreadable_phone_record_is_kept_and_the_app_boots(self):
         # Item #109: a partial record (an interrupted write) used to reach local.ts and blank the app,
         # and the next save overwrote it. It is now refused at load, kept whole, and offered back.
@@ -517,11 +551,64 @@ class Phone(unittest.TestCase):
         self.assertNotIn("Northwind", pg.inner_text(".board"))
         self.assertEqual(self.api_calls, [])
 
+    def test_demo_shows_no_backup_line_and_stores_nothing(self):
+        # Issue #212: the demo's sample data is not the user's and its backup button cannot download,
+        # so it never records a backup date and never nudges — even with a date left in storage.
+        if not (APP / "demo" / "index.html").exists():
+            self.skipTest("run python preview/build_preview.py")
+        pg = self.open()
+        pg.evaluate("localStorage.setItem('jobledger.lastBackup', '2020-01-01')")
+        pg.goto(self.site.base + "demo/"); pg.wait_for_selector(".pv")
+        pg.click("[data-view=data]"); pg.wait_for_selector("[data-backup]")
+        self.assertEqual(pg.locator(".backup-when").count(), 0)
+        self.assertEqual(pg.locator(".backup-remind").count(), 0)
+        pg.click("[data-backup]")
+        pg.wait_for_selector("#toast >> text=needs the full app")
+        self.assertEqual(pg.evaluate("localStorage.getItem('jobledger.lastBackup')"), "2020-01-01")  # untouched
+        self.assertEqual(self.api_calls, [])
+
     def test_install_files(self):
         pg = self.open()
         manifest = pg.evaluate("fetch('manifest.webmanifest').then(r => r.json())")
         self.assertEqual((manifest["start_url"], manifest["scope"], manifest["display"]), ("./", "./", "standalone"))
         self.assertTrue(all(not i["src"].startswith("/") for i in manifest["icons"]))  # works under any folder
+        # Issue #239: the manifest carries a stable id and language, and an Add job shortcut that
+        # opens ./?add=1 with the existing 192px icon.
+        self.assertEqual(manifest["id"], "./")
+        self.assertEqual(manifest["lang"], "en")
+        self.assertEqual(len(manifest["shortcuts"]), 1)
+        shortcut = manifest["shortcuts"][0]
+        self.assertEqual(shortcut["name"], "Add job")
+        self.assertEqual(shortcut["url"], "./?add=1")
+        self.assertEqual(shortcut["icons"][0]["src"], "icon-192.png")
+
+    def test_add_job_shortcut_opens_the_form_once(self):
+        # Issue #239: the manifest's Add job shortcut lands on ./?add=1. The form opens on load and
+        # the parameter is taken out of the address bar with history.replaceState, so a reload of
+        # the cleaned URL does not reopen it. The phone service worker still serves the app for
+        # that URL, offline included.
+        pg = self.ctx.new_page()
+        pg.on("pageerror", lambda e: self.errors.append(str(e)))
+        pg.goto(self.site.base + "?add=1")
+        pg.wait_for_selector("form[data-form=add]")
+        pg.wait_for_selector(".board")  # the app boots behind the open form
+        self.assertEqual(pg.evaluate("location.search"), "")  # the parameter is gone
+        self.assertEqual(pg.input_value("input[name=company]"), "")
+        # a reload of the cleaned address does not open the form again
+        pg.reload()
+        pg.wait_for_selector(".board")
+        self.assertEqual(pg.locator("form[data-form=add]").count(), 0)
+        # the service worker serves the app for the shortcut URL, even offline
+        pg.evaluate("navigator.serviceWorker.ready")
+        pg.wait_for_function("navigator.serviceWorker.controller !== null || (location.reload(), false)", timeout=10000)
+        pg.wait_for_timeout(300)
+        self.ctx.set_offline(True)
+        pg.goto(self.site.base + "?add=1")
+        pg.wait_for_selector(".board")
+        pg.wait_for_selector("form[data-form=add]")
+        self.ctx.set_offline(False)
+        self.assertEqual(self.api_calls, [])
+        self.assertEqual(self.errors, [])
 
     def test_paste_posting_button_fills_description(self):
         # clipboard needs explicit grants even in a trusted test context
@@ -645,7 +732,18 @@ class Phone(unittest.TestCase):
         self.assertIn("Hooli", pg.inner_text(".closed-list"))
         # stored text that is not a prefs record at all is ignored the same way
         pg.evaluate("localStorage.setItem('jobledger.prefs', '{not json')")
+        # Observe writes during boot: invalid stored text must be ignored, not replaced by defaults.
+        pg.evaluate("""() => {
+            window.__prefsWrites = [];
+            const set = Storage.prototype.setItem;
+            Storage.prototype.setItem = function (key, value) {
+                if (key === 'jobledger.prefs') window.__prefsWrites.push(value);
+                return set.call(this, key, value);
+            };
+        }""")
         pg.reload(); pg.wait_for_selector("#tab-board[aria-selected=true]")
+        self.assertEqual(pg.evaluate("window.__prefsWrites"), [])
+        self.assertEqual(pg.evaluate("localStorage.getItem('jobledger.prefs')"), '{not json')
         # private mode: reads and writes both throw, and nothing about the app breaks or changes
         pg.evaluate("""() => {
             window.__store = { get: Storage.prototype.getItem, set: Storage.prototype.setItem };
