@@ -38,11 +38,12 @@ interface State {
   needToken: boolean; error: string; importError: string; loaded: boolean; moveMenu: number | null; boardStage: number | null;
   rewrites: Record<string, Rewrite | 'busy'>; draft: boolean;
   query: string; hits: Set<number> | null; whereError: boolean;
+  postingOpen: boolean; // Item #337: the job view's posting text is expanded (resets when another job opens)
 }
 const S: State = {
   view: 'board', jobs: [], sel: null, detail: null, pulse: null, match: null, resume: '', showClosed: false, form: null,
   confirmDelete: false, pendingRestore: null, confirmErase: false, needToken: false, error: '', importError: '', loaded: false, moveMenu: null, boardStage: null, rewrites: {}, draft: false,
-  query: '', hits: null, whereError: false,
+  query: '', hits: null, whereError: false, postingOpen: false,
 };
 /* ---------- Issue #76: the board's how-to hint collapses after the first card open or move ---------- */
 // The user learns the board once. After they open or move a card, hide the how-to paragraph
@@ -429,7 +430,7 @@ function jobView(): string {
       ${reminderPanel(j)}
       ${draftPanel(j)}
       ${closeBtns}
-      ${j.description ? `<h3>Posting</h3><div class="desc">${esc(j.description)}</div>` : ''}
+      ${j.description ? `<h3>Posting</h3><div class="posting"><div class="desc${S.postingOpen ? '' : ' clamped'}" id="posting" data-posting>${esc(j.description)}</div><button class="btn posting-toggle" data-posting-toggle aria-expanded="${S.postingOpen}" aria-controls="posting" hidden>${S.postingOpen ? 'Show less' : 'Show full posting'}</button></div>` : ''}
       ${del}
     </section>
     <section class="panel"><h3>History and notes</h3>
@@ -620,8 +621,19 @@ function render(): void {
     renderStrip();
     viewEl.innerHTML = S.view === 'board' ? board() : S.view === 'job' ? jobView() : S.view === 'pulse' ? pulseView() : dataView();
   }
+  fitPosting();
   refocus?.();
 }
+/* Item #337: the posting shows its first 8 lines; the full-posting button appears only when the text runs longer.
+   Measured against the rendered width, so it tracks the real line count at any phone width. */
+function fitPosting(): void {
+  const desc = viewEl.querySelector<HTMLElement>('[data-posting]');
+  const btn = viewEl.querySelector<HTMLElement>('[data-posting-toggle]');
+  if (!desc || !btn) return;
+  const lineH = parseFloat(getComputedStyle(desc).lineHeight) || 21;
+  btn.hidden = desc.scrollHeight <= 8 * lineH + 1;
+}
+window.addEventListener('resize', fitPosting);
 
 /* ---------- actions */
 function applyTheme(t: string): void {
@@ -630,6 +642,7 @@ function applyTheme(t: string): void {
 }
 async function open(id: number): Promise<void> {
   focusView();
+  if (S.sel !== id) S.postingOpen = false; // Item #337: a different job starts with its posting collapsed
   S.sel = id; S.confirmDelete = false; S.form = null; S.view = 'job'; S.rewrites = {}; S.draft = false; S.moveMenu = null;
   const j = await guard(() => api.job(id));
   if (j) { setDetail(j); S.match = (await guard(() => api.match(id))) ?? null; }
@@ -659,7 +672,7 @@ function formData(f: HTMLFormElement): Record<string, unknown> {
 }
 
 document.addEventListener('click', async (ev) => {
-  const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-view],[data-open],[data-go],[data-add],[data-cancel-form],[data-toggle-closed],[data-stage],[data-advance],[data-close],[data-reopen],[data-edit],[data-delete],[data-delete-yes],[data-delete-no],[data-fu-clear],[data-follow-up-tomorrow],[data-export-csv],[data-backup],[data-restore-yes],[data-restore-no],[data-erase],[data-erase-yes],[data-erase-no],[data-signout],[data-contacted],[data-del-contact],[data-del-prep],[data-prep-defaults],[data-draft],[data-draft-close],[data-copy-draft],[data-suggest],[data-copy-suggestion],[data-key-remove],[data-search-clear],[data-ics],[data-ics-all],[data-fill-link],[data-paste-posting],[data-del-interview],[data-use-phone],[data-gs-on],[data-gs-now],[data-gs-off],[data-gs-ch],[data-move],[data-move-to],[data-jump],[data-update-dismiss],[data-card-fu],[data-card-contacted]');
+  const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-view],[data-open],[data-go],[data-add],[data-cancel-form],[data-toggle-closed],[data-stage],[data-advance],[data-close],[data-reopen],[data-edit],[data-delete],[data-delete-yes],[data-delete-no],[data-fu-clear],[data-follow-up-tomorrow],[data-export-csv],[data-backup],[data-restore-yes],[data-restore-no],[data-erase],[data-erase-yes],[data-erase-no],[data-signout],[data-contacted],[data-del-contact],[data-del-prep],[data-prep-defaults],[data-draft],[data-draft-close],[data-copy-draft],[data-suggest],[data-copy-suggestion],[data-key-remove],[data-search-clear],[data-ics],[data-ics-all],[data-fill-link],[data-paste-posting],[data-del-interview],[data-use-phone],[data-gs-on],[data-gs-now],[data-gs-off],[data-gs-ch],[data-move],[data-move-to],[data-jump],[data-update-dismiss],[data-card-fu],[data-card-contacted],[data-posting-toggle]');
   if (!t) return;
   const d = t.dataset;
   if (d.followUpTomorrow !== undefined && S.sel !== null) {
@@ -735,7 +748,8 @@ document.addEventListener('click', async (ev) => {
     await guard(() => api.remove(S.sel!));
     S.sel = null; S.detail = null; S.confirmDelete = false; S.view = 'board'; toast('Job deleted.'); haptic('confirm'); // H-2: the delete confirm
     await reload(); return;
-  } else if (d.fuClear !== undefined && S.sel !== null) { const j = await guard(() => api.update(S.sel!, { follow_up_on: null })); if (j) setDetail(j); await reload(); return; }
+  } else if (d.postingToggle !== undefined) { focusSelector('[data-posting-toggle]'); S.postingOpen = !S.postingOpen; render(); return; }
+  else if (d.fuClear !== undefined && S.sel !== null) { const j = await guard(() => api.update(S.sel!, { follow_up_on: null })); if (j) setDetail(j); await reload(); return; }
   else if (d.contacted && S.sel !== null) {
     const j = await guard(() => api.updateContact(S.sel!, Number(d.contacted), { last_contacted_on: todayIso() }));
     if (j) { setDetail(j); toast('Marked contacted today.'); haptic('confirm'); } // H-2: "Contacted today"
