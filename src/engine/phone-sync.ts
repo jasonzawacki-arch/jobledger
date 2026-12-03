@@ -41,7 +41,10 @@ export class Tracker {
    * with a real change time wins (newer edits win; deletions stay deleted instead of being resurrected),
    * a restored record with no synced entry is kept and re-uploaded, and pre-restore tombstones are
    * dropped (a restore is not a delete). Later genuine edits still diff against the restored snapshot
-   * in saved() and get fresh change times. */
+   * in saved() and get fresh change times. With sync on, Engine.restore already renumbered child records
+   * (events, contacts, interviews, prep) to fresh ids, so a synced entry left at the small id they used
+   * to have cannot replace an unrelated restored child; jobs keep their ids so edits and deletions still
+   * reconcile against them. */
   restored(d: Data): void {
     this.snap = snapshot(d);
     this.mt = {};
