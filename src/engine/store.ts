@@ -18,6 +18,17 @@ function open(): Promise<IDBDatabase> {
   });
 }
 
+/** Settles when a write's transaction ends. A commit can fail with only `abort` (quota, storage pressure),
+ * with no `error` event, so abort rejects too; otherwise the write would never settle and every later save
+ * queued behind it would wait forever. */
+function settled(tx: IDBTransaction): Promise<void> {
+  return new Promise((resolve, reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error ?? new DOMException('transaction aborted', 'AbortError'));
+  });
+}
+
 /** The time a save happened, never repeating or going backwards: a fallback written in the same
  * millisecond as the IndexedDB record before it must still count as the newer of the two. */
 let lastStamp = 0;
@@ -132,14 +143,11 @@ export function save(d: Data): Promise<void> {
     try {
       const db = await open();
       const at = stamp();
-      await new Promise<void>((resolve, reject) => {
-        const tx = db.transaction(STORE, 'readwrite');
-        const store = tx.objectStore(STORE);
-        store.put(copy, KEY);
-        store.put(at, AT);
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
-      });
+      const tx = db.transaction(STORE, 'readwrite');
+      const store = tx.objectStore(STORE);
+      store.put(copy, KEY);
+      store.put(at, AT);
+      await settled(tx);
       try { localStorage.removeItem(LS); localStorage.removeItem(LS_AT); } catch { /* nothing to retire */ }
     } catch {
       try {
@@ -174,14 +182,11 @@ export function saveMeta(mt: Record<string, number>): Promise<void> {
   pendingMeta = pendingMeta.then(async () => {
     try {
       const db = await open();
-      await new Promise<void>((resolve, reject) => {
-        const tx = db.transaction(STORE, 'readwrite');
-        tx.objectStore(STORE).put(copy, 'mt');
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
-      });
+      const tx = db.transaction(STORE, 'readwrite');
+      tx.objectStore(STORE).put(copy, 'mt');
+      await settled(tx);
     } catch {
-      try { localStorage.setItem(LS + '.mt', JSON.stringify(copy)); } catch { /* best effort */ }
+      try { localStorage.setItem(LS + '.mt', JSON.stringify(copy)); } catch { window.dispatchEvent(new CustomEvent('jobledger:save-failed')); }
     }
   });
   return pendingMeta;
