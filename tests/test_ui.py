@@ -471,6 +471,7 @@ class UI(unittest.TestCase):
         pg.click("[data-move-to='2']")
         pg.wait_for_selector("[data-col='2'] .card >> text=Acme Corp")
         self.assertEqual(pg.locator("[data-col='1'] .card").count(), 0)
+        pg.wait_for_function("document.querySelector('.toast').textContent.includes('Moved to Screen')")
         self.assertIn("Moved to Screen", pg.inner_text(".toast"))
         # toggle open, then Escape dismisses with the job unmoved
         pg.click("[data-move]")
@@ -497,6 +498,7 @@ class UI(unittest.TestCase):
         pg.wait_for_function("(w) => fetch('/api/jobs').then((r) => r.json())"
                              ".then((js) => js.some((x) => x.company === 'Shortcut Co' && x.follow_up_on === w))", arg=want)
         self.assertEqual(pg.locator(".board").count(), 1)  # still on the board
+        pg.wait_for_function("document.querySelector('.toast').textContent.includes('Follow-up set for')")
         self.assertIn("Follow-up set for", pg.inner_text(".toast"))
         # a job with a person gets the Contacted action; the stamp goes to that first contact
         pg.click(".card >> text=Shortcut Co")
@@ -514,6 +516,7 @@ class UI(unittest.TestCase):
         pg.wait_for_function("(t) => fetch('/api/jobs').then((r) => r.json())"
                              ".then((js) => (js.find((x) => x.company === 'Shortcut Co').contacts[0] || {}).last_contacted_on === t)", arg=today)
         self.assertEqual(pg.locator(".board").count(), 1)
+        pg.wait_for_function("document.querySelector('.toast').textContent.includes('Marked Dana Lee contacted today')")
         self.assertIn("Marked Dana Lee contacted today", pg.inner_text(".toast"))
         job = self.listed("Shortcut Co")
         self.assertEqual(job["follow_up_on"], want)
@@ -546,6 +549,7 @@ class UI(unittest.TestCase):
         # one tap advances a stage and toasts
         pg.click("[data-advance]")
         pg.wait_for_selector("[data-stage='2'][aria-pressed='true']")
+        pg.wait_for_function("document.querySelector('.toast').textContent.includes('Moved to Screen')")
         self.assertIn("Moved to Screen", pg.inner_text(".toast"))
         self.assertIn("Move to Interview", pg.inner_text("[data-advance]"))
         # a closed job hides the button entirely, at any stage
