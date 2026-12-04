@@ -531,11 +531,18 @@ function pulseView(): string {
   const weekLabel = weekNames.length
     ? `Applications per week, ${isoDay(p.weekly_applied[0].week_of)} to ${isoDay(p.weekly_applied[p.weekly_applied.length - 1].week_of)}: ${weekNames.join('; ')}`
     : 'Applications per week';
-  const src = p.by_source.map((r) => `<tr><td>${esc(r.source)}</td><td class="num">${r.applied}</td><td class="num">${r.heard_back}</td><td class="num">${Math.round((r.heard_back / r.applied) * 100)}%</td></tr>`).join('');
+  // Issue #473: with one or two applications a reply rate and a median are a single data point,
+  // and one point reads as a promise (100%) or a verdict (0%). Below three applied jobs the rate,
+  // the median and the by-source Rate column show the counts and say the number is too early to
+  // read; the engine's figures are untouched (only the view holds them back). At three or more
+  // the percentages appear exactly as before. The weekly chart below keeps its real bars either way.
+  const early = p.applied_total < 3;
+  const counts = p.heard_back + ' of ' + p.applied_total + ' heard back';
+  const src = p.by_source.map((r) => `<tr><td>${esc(r.source)}</td><td class="num">${r.applied}</td><td class="num">${r.heard_back}</td><td class="num">${early ? 'Too early to read' : Math.round((r.heard_back / r.applied) * 100) + '%'}</td></tr>`).join('');
   return `<div class="tiles">
     <div class="tile"><div class="mono mute">Active</div><div class="v">${p.active}</div><small>${plural(p.in_flight, 'application')} in flight</small></div>
-    <div class="tile"><div class="mono mute">Heard back</div><div class="v">${p.response_rate_pct === null ? '–' : p.response_rate_pct + '%'}</div><small>${p.heard_back} of ${plural(p.applied_total, 'application')}</small></div>
-    <div class="tile"><div class="mono mute">Days to a reply</div><div class="v">${p.median_days_to_reply ?? '–'}</div><small>median, applied to first answer</small></div>
+    <div class="tile"><div class="mono mute">Heard back</div><div class="v">${early || p.response_rate_pct === null ? '–' : p.response_rate_pct + '%'}</div><small>${early ? counts + '<br>Too early to read' : p.heard_back + ' of ' + plural(p.applied_total, 'application')}</small></div>
+    <div class="tile"><div class="mono mute">Days to a reply</div><div class="v">${early ? '–' : (p.median_days_to_reply ?? '–')}</div><small>${early ? counts + '<br>Too early to read' : 'median, applied to first answer'}</small></div>
     <div class="tile"><div class="mono mute">Follow-ups due</div><div class="v">${p.follow_ups_due.length}</div><small>waiting ${p.stale_days}+ days or past your date</small></div></div>
   <div class="two">
     <section class="panel"><h3>Coming up</h3>${soon || '<div class="empty">No interviews in the next two weeks.</div>'}</section>
