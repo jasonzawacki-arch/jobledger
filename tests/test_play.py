@@ -2,7 +2,7 @@
 server-connect / install-instructions / API-key / sync panels are hidden (N-5, Req. 6), and the
 free-tier Pro gate fires at addJob in the Play build only (Req. 5). Skipped when Playwright or
 the built files are missing."""
-import functools, http.server, json, threading, unittest
+import functools, http.server, json, re, subprocess, threading, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -12,6 +12,57 @@ try:
     from playwright.sync_api import sync_playwright
 except ImportError:  # pragma: no cover
     sync_playwright = None
+
+
+# Every HTTPS host literal in the built Play bundle has a reason. The TODO
+# entries are embedded in shared code/interface text but are not Play egress.
+PLAY_HOSTS = {
+    "calendar.google.com": "User-tapped calendar links carry the event details to Google Calendar.",
+    "api.github.com": "TODO #26: public release check; remove this temporary entry if that item is reverted.",
+    "api.anthropic.com": "Shared wording-suggestion code literal; that feature is unavailable in Play and makes no request.",
+    "your-computer.tail1234.ts.net": "Example server-address placeholder in shared UI; Play does not connect to it.",
+}
+
+# Direct fetch() call sites are tracked separately because a call can use a
+# computed URL and therefore add no https:// literal of its own.
+PLAY_FETCH_CALLS = {
+    "fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });":
+        "The in-page API transport uses relative /api paths handled locally in the Play build.",
+}
+
+
+class PlayBundleEgress(unittest.TestCase):
+    """Keep the built Play bundle's URL literals and direct fetch call sites visible."""
+
+    def test_built_bundle_hosts_and_fetch_sites_match_policy(self):
+        subprocess.run(["npm", "run", "build"], cwd=ROOT, check=True, capture_output=True, text=True)
+        bundle = (PLAY / "index.html").read_text(encoding="utf-8")
+        policy = (ROOT / "src" / "privacy.html").read_text(encoding="utf-8")
+
+        hosts = set(re.findall(r"https://([a-zA-Z0-9.-]+)", bundle))
+        fetch_sites = set(re.findall(r"\bfetch\s*\([^;]*?\);", bundle, re.DOTALL))
+        policy_hosts = set(re.findall(r"https://([a-zA-Z0-9.-]+)", policy))
+
+        self.assertTrue(fetch_sites, "no fetch( call sites were extracted from the built Play bundle")
+        self.assertEqual(
+            hosts,
+            set(PLAY_HOSTS),
+            "built Play HTTPS hosts differ from tests/test_play.py allow list; "
+            f"missing allow-list entries: {sorted(hosts - set(PLAY_HOSTS))}; "
+            f"stale allow-list entries: {sorted(set(PLAY_HOSTS) - hosts)}",
+        )
+        self.assertEqual(
+            hosts,
+            policy_hosts,
+            "built Play HTTPS hosts and src/privacy.html differ; "
+            f"missing from privacy policy: {sorted(hosts - policy_hosts)}; "
+            f"missing from built bundle: {sorted(policy_hosts - hosts)}",
+        )
+        unexplained_sites = sorted(fetch_sites - set(PLAY_FETCH_CALLS))
+        self.assertFalse(
+            unexplained_sites,
+            "unreviewed fetch( call sites in built Play bundle: " + repr(unexplained_sites),
+        )
 
 
 class Static:
