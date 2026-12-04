@@ -820,6 +820,54 @@ class UI(unittest.TestCase):
         self.assertEqual(pg.locator(".backup-when").count(), 0)
         self.assertEqual(self.errors, [])
 
+    def test_backup_summary_line_and_copy(self):
+        # Issue #474: after a backup the person has a file and a toast and nothing durable that says
+        # what the file held. The Data tab keeps the job count, the people count and the file name
+        # beside the last-backup date, and Copy summary puts that one plain line on the clipboard so
+        # it can be pasted next to the file. Before the first backup the line says so and there is
+        # nothing to copy. The copied line is exactly the line on screen, and it never carries a job,
+        # a person, the resume or the API key.
+        pg = self.page()
+        pg.click("[data-view=data]")
+        pg.wait_for_selector("[data-backup]")
+        # before the first backup: one plain line, and no button to copy it
+        self.assertEqual(pg.inner_text("[data-backup-facts]"), "No backup yet")
+        self.assertEqual(pg.locator("[data-copy-backup]").count(), 0)
+        # a job with a person on it, and a resume on file that must never reach the copied line
+        pg.click("[data-view=board]")
+        self.add(pg, "Summary Co", "Analyst")
+        pg.click(".card >> text=Summary Co")
+        pg.wait_for_selector("[data-contact-form]")
+        pg.fill("[data-contact-form] input[name=name]", "Dana Lee")
+        pg.click("[data-contact-form] button")
+        pg.wait_for_selector("text=Dana Lee")
+        pg.click("[data-go=board]")
+        pg.click("[data-view=data]")
+        pg.fill("[data-resume-form] textarea", "- Secret resume line")
+        pg.click("[data-resume-form] button")
+        pg.wait_for_selector("#toast >> text=Resume saved.")
+        # after a backup the line names the date, the job count, the people count and the file
+        with pg.expect_download() as dl:
+            pg.click("[data-backup]")
+        name = dl.value.suggested_filename
+        self.assertRegex(name, r"^jobledger-backup-\d{4}-\d{2}-\d{2}-1job\.json$")
+        pg.wait_for_selector("[data-copy-backup]")
+        line = pg.inner_text("[data-backup-facts]")
+        self.assertTrue(line.startswith("Last backup: "), line)
+        self.assertIn("1 job", line)
+        self.assertIn("1 person", line)
+        self.assertIn(name, line)
+        # the copy goes through the clipboard API: spy on it so the assertion is about what we wrote,
+        # not about the test browser's clipboard permission, and prove it is the line on screen
+        pg.evaluate("() => { window.__copied = null; navigator.clipboard.writeText = (t) => { window.__copied = t; return Promise.resolve(); }; }")
+        pg.click("[data-copy-backup]")
+        pg.wait_for_selector("#toast >> text=Summary copied.")
+        copied = pg.evaluate("() => window.__copied")
+        self.assertEqual(copied, line)
+        for secret in ("Summary Co", "Analyst", "Dana", "Secret resume", "sk-ant"):
+            self.assertNotIn(secret, copied)
+        self.assertEqual(self.errors, [])
+
     def test_downloads_toast_their_result(self):
         # Issue #111: on a phone the tap alone gives no feedback, so both download handlers
         # have to confirm. A failed export must still show the server's error, not a success.
@@ -850,6 +898,48 @@ class UI(unittest.TestCase):
         pg.set_input_files("[data-restore-file]", str(bad))
         pg.wait_for_selector(".err")
         self.assertEqual(pg.locator("[data-restore-yes]").count(), 0)
+
+    def test_restore_confirm_names_the_backup_before_replacing(self):
+        # Issue #488: with three similar backup files on a phone, the confirm step has to name
+        # which one this is before a stray tap replaces everything. It reads the file's own
+        # exported_at as the day it was saved ("Backup saved 3 Dec 2026"), says how many jobs
+        # and contacts it brings, and says what it replaces. A file saved before the field
+        # existed, or written with a value that is not a real time, is 'Backup of unknown
+        # date' — never a guessed day. Cancel takes the focus, so nothing is replaced until
+        # the second tap.
+        pg = self.page()
+        self.add(pg, "Current Co", "Analyst")
+        pg.click("[data-view=data]")
+
+        def pick(doc):
+            f = Path(tempfile.mkdtemp()) / "backup.json"
+            f.write_text(json.dumps(doc))
+            pg.set_input_files("[data-restore-file]", str(f))
+            pg.wait_for_selector("[data-restore-yes]")
+            return pg.inner_text("[data-restore-summary]")
+
+        # Local noon on 3 Dec 2026 in the browser's own zone: unambiguously that day everywhere.
+        stamp = pg.evaluate("() => Math.floor(new Date(2026, 11, 3, 12).getTime() / 1000)")
+        jobs = [{"id": i + 1, "company": "C%d" % (i + 1), "title": "Analyst"} for i in range(12)]
+        contacts = [{"name": "Person %d" % i} for i in range(4)]
+        summary = pick({"app": "jobledger", "version": 1, "exported_at": stamp, "jobs": jobs, "contacts": contacts})
+        self.assertIn("Backup saved 3 Dec 2026: 12 jobs, 4 contacts. This replaces your current 1 job.", summary)
+        # Cancel is the default focus, and nothing is replaced until the second tap
+        self.assertTrue(pg.evaluate("document.activeElement.matches('[data-restore-no]')"))
+        self.assertEqual([j["company"] for j in json.loads(self.s.call("GET", "/api/jobs")[1])], ["Current Co"])
+        pg.click("[data-restore-no]")
+        pg.wait_for_selector("[data-restore-yes]", state="detached")
+        self.assertEqual([j["company"] for j in json.loads(self.s.call("GET", "/api/jobs")[1])], ["Current Co"])
+
+        # A file without exported_at names no day, not a made-up one
+        summary = pick({"app": "jobledger", "version": 1, "jobs": jobs[:1], "contacts": []})
+        self.assertIn("Backup of unknown date: 1 job, 0 contacts. This replaces your current 1 job.", summary)
+        self.assertTrue(pg.evaluate("document.activeElement.matches('[data-restore-no]')"))
+
+        # A value that is not a Unix time in seconds is unknown too, never a guessed day
+        summary = pick({"app": "jobledger", "version": 1, "exported_at": "2026-12-03", "jobs": jobs[:1]})
+        self.assertTrue(summary.startswith("Backup of unknown date:"), summary)
+        self.assertEqual(self.errors, [])
 
     def test_rejected_restore_keeps_confirm_and_resets_input(self):
         # Issue #110: a restore the server rejects (here: a backup with no events array) used
