@@ -1430,6 +1430,63 @@ class UI(unittest.TestCase):
         self.assertLess(pg2.evaluate(SIZE, ".prep-row input[type=checkbox]")[0], 48, "desktop checkbox keeps its native size")
         self.assertEqual(self.errors, [])
 
+    def test_issue421_prep_row_is_a_48px_target_at_phone_widths(self):
+        # Issue #421: the prep row is one 48px tap target at every phone width, not only the
+        # 390px the #67 test measures. 560px is the boundary the media query names, so both
+        # ends of the phone layout are checked: the whole label is at least 48px tall and wide,
+        # a tap on its text toggles the box, the checkbox itself stays a 24px box (so what is
+        # measured is the row, not a grown control), and Remove beside it stays a 48px target.
+        for width in (390, 560):
+            pg = self.page(w=width, h=800)
+            self.add(pg, "Prep %dpx" % width, "Analyst")
+            pg.click(".cardbody")
+            pg.wait_for_selector(".hero h2")
+            pg.click("[data-prep-defaults]")
+            pg.wait_for_selector("[data-prep]")
+            row = pg.evaluate(SIZE, ".prep-row")
+            self.assertIsNotNone(row, "prep row missing at %dpx" % width)
+            self.assertGreaterEqual(row[1], 48, "prep-row height at %dpx" % width)
+            self.assertGreaterEqual(row[0], 48, "prep-row width at %dpx" % width)
+            box = pg.evaluate(SIZE, ".prep-row input[type=checkbox]")
+            self.assertAlmostEqual(box[0], 24, delta=0.5, msg="checkbox width at %dpx" % width)
+            self.assertAlmostEqual(box[1], 24, delta=0.5, msg="checkbox height at %dpx" % width)
+            self.assert_touch_targets(pg, ["[data-del-prep]"], "prep row at %dpx" % width)
+            # the label wraps the whole row, so a tap on the text toggles the box
+            pg.click(".prep-row span")
+            pg.wait_for_selector("[data-prep]:checked")
+            self.assertEqual(self.errors, [], "%dpx" % width)
+            pg.context.close()
+        # One pixel past the phone breakpoint the row is its inline self again: no taller than
+        # its own text, with the checkbox at its native size — desktop widths are unchanged.
+        pg = self.page(w=561, h=800)
+        self.add(pg, "Prep 561px", "Analyst")
+        pg.click(".cardbody")
+        pg.wait_for_selector(".hero h2")
+        pg.click("[data-prep-defaults]")
+        pg.wait_for_selector("[data-prep]")
+        self.assertLess(pg.evaluate(SIZE, ".prep-row")[1], 48, "row is inline above the breakpoint")
+        self.assertLess(pg.evaluate(SIZE, ".prep-row input[type=checkbox]")[0], 24, "checkbox is native above the breakpoint")
+        self.assertEqual(self.errors, [])
+        pg.context.close()
+
+    @unittest.skipUnless(SHOTS, "set JL_SHOTS=dir to save screenshots")
+    def test_issue421_prep_row_screenshots(self):
+        # Issue #421 acceptance: the PR carries a before/after screenshot of the prep row at both
+        # phone widths. This captures the after side at 390px and 560px into JL_SHOTS; the before
+        # side is the same row rendered from the stylesheet without the `.prep-row` phone rules,
+        # captured the same way into the same directory as prep-row-before-<width>.png.
+        os.makedirs(SHOTS, exist_ok=True)
+        for width in (390, 560):
+            pg = self.page(w=width, h=800)
+            self.add(pg, "Shot %dpx" % width, "Analyst")
+            pg.click(".cardbody")
+            pg.wait_for_selector(".hero h2")
+            pg.click("[data-prep-defaults]")
+            pg.wait_for_selector("[data-prep]")
+            pg.locator(".prep-row").first.screenshot(path=os.path.join(SHOTS, "prep-row-after-%d.png" % width))
+            pg.context.close()
+        self.assertEqual(self.errors, [])
+
     def test_tab_through_board_shows_focus_ring(self):
         # Issue #75: tabbing through the board must paint a real ring on every listed control
         # it lands on — card body and Move button included, not just bare <button>/<a> — and
