@@ -289,8 +289,11 @@ a.btn:not(.job-link) { color: var(--ink); } a.btn { display: inline-flex; align-
 @media (max-width: 560px) { .firstrun .btn.pri { min-height: 48px; padding-inline: 20px; } }
 
 /* Issue #212: the Data tab's last-backup line and its calm one-line reminder. The panel's own
-   gap spaces them, so neither carries the hint paragraph's bottom margin. */
-.panel .backup-when, .panel .backup-remind { margin: 0; }
+   gap spaces them, so neither carries the hint paragraph's bottom margin. Issue #474: the same
+   line now carries the job count, contact count and file name, and “No backup yet” before the
+   first one — the file name may be long, so it wraps instead of widening the panel. */
+.panel .backup-when, .panel .backup-none, .panel .backup-remind { margin: 0; }
+.panel .backup-when { overflow-wrap: anywhere; }
 
 /* Issue #67: the prep checklist row is one 48px tap target at phone widths (the label wraps the
    whole row, so a tap anywhere on it toggles the box) with a 24px box inside; above 560px the row

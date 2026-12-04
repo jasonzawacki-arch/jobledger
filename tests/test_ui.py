@@ -805,6 +805,54 @@ class UI(unittest.TestCase):
         self.assertEqual(pg.locator(".backup-when").count(), 0)
         self.assertEqual(self.errors, [])
 
+    def test_backup_summary_line_and_copy(self):
+        # Issue #474: after a backup the person has a file and a toast and nothing durable that says
+        # what the file held. The Data tab keeps the job count, the people count and the file name
+        # beside the last-backup date, and Copy summary puts that one plain line on the clipboard so
+        # it can be pasted next to the file. Before the first backup the line says so and there is
+        # nothing to copy. The copied line is exactly the line on screen, and it never carries a job,
+        # a person, the resume or the API key.
+        pg = self.page()
+        pg.click("[data-view=data]")
+        pg.wait_for_selector("[data-backup]")
+        # before the first backup: one plain line, and no button to copy it
+        self.assertEqual(pg.inner_text("[data-backup-facts]"), "No backup yet")
+        self.assertEqual(pg.locator("[data-copy-backup]").count(), 0)
+        # a job with a person on it, and a resume on file that must never reach the copied line
+        pg.click("[data-view=board]")
+        self.add(pg, "Summary Co", "Analyst")
+        pg.click(".card >> text=Summary Co")
+        pg.wait_for_selector("[data-contact-form]")
+        pg.fill("[data-contact-form] input[name=name]", "Dana Lee")
+        pg.click("[data-contact-form] button")
+        pg.wait_for_selector("text=Dana Lee")
+        pg.click("[data-go=board]")
+        pg.click("[data-view=data]")
+        pg.fill("[data-resume-form] textarea", "- Secret resume line")
+        pg.click("[data-resume-form] button")
+        pg.wait_for_selector("#toast >> text=Resume saved.")
+        # after a backup the line names the date, the job count, the people count and the file
+        with pg.expect_download() as dl:
+            pg.click("[data-backup]")
+        name = dl.value.suggested_filename
+        self.assertRegex(name, r"^jobledger-backup-\d{4}-\d{2}-\d{2}-1job\.json$")
+        pg.wait_for_selector("[data-copy-backup]")
+        line = pg.inner_text("[data-backup-facts]")
+        self.assertTrue(line.startswith("Last backup: "), line)
+        self.assertIn("1 job", line)
+        self.assertIn("1 person", line)
+        self.assertIn(name, line)
+        # the copy goes through the clipboard API: spy on it so the assertion is about what we wrote,
+        # not about the test browser's clipboard permission, and prove it is the line on screen
+        pg.evaluate("() => { window.__copied = null; navigator.clipboard.writeText = (t) => { window.__copied = t; return Promise.resolve(); }; }")
+        pg.click("[data-copy-backup]")
+        pg.wait_for_selector("#toast >> text=Summary copied.")
+        copied = pg.evaluate("() => window.__copied")
+        self.assertEqual(copied, line)
+        for secret in ("Summary Co", "Analyst", "Dana", "Secret resume", "sk-ant"):
+            self.assertNotIn(secret, copied)
+        self.assertEqual(self.errors, [])
+
     def test_downloads_toast_their_result(self):
         # Issue #111: on a phone the tap alone gives no feedback, so both download handlers
         # have to confirm. A failed export must still show the server's error, not a success.
