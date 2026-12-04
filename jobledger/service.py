@@ -6,6 +6,7 @@ import datetime as dt
 import io
 import re
 import time
+import unicodedata
 import zoneinfo
 from typing import Callable, Optional
 
@@ -92,6 +93,16 @@ def _column_message(field: str, error: Exception) -> str:
     text = str(error)
     rest = text[len(field) + 1:] if text.startswith(field + " ") else text
     return f"{IMPORT_LABELS.get(field, field)} {rest}"
+
+
+def _search_fold(text: str) -> str:
+    """The one way both search engines normalise text (Issue #469): Unicode NFKD, strip combining marks,
+    then case fold — so 'zoe' finds 'Zoë', 'cafe' finds 'Café Group' and 'strasse' finds 'Straße'. The twin
+    of searchFold in src/engine/local.ts; change the two together. Case folding is Python's str.casefold(),
+    which turns ß into ss, matching the phone engine's lower-then-ß expansion."""
+    decomposed = unicodedata.normalize("NFKD", text)
+    unmarked = "".join(ch for ch in decomposed if not unicodedata.category(ch).startswith("M"))
+    return unmarked.casefold()
 
 
 class Tracker:
@@ -193,7 +204,7 @@ class Tracker:
             out["events"] = [dict(e) for e in ev]
             out["contacts"] = [dict(r) for r in self.db.conn.execute("SELECT id, name, role, email, last_contacted_on FROM contacts WHERE job_id = ? ORDER BY id", (job_id,))]
             out["prep"] = [dict(r) | {"done": bool(r["done"])} for r in self.db.conn.execute("SELECT id, text, done FROM prep_items WHERE job_id = ? ORDER BY position, id", (job_id,))]
-            out["calendar_link"] = reminders.google_link(out)
+            out["calendar_link"] = reminders.google_link(out, self.clock(), self.tz)
             out["interviews"] = [self._interview_view(dict(r), out) for r in self.db.conn.execute(
                 "SELECT id, starts_at, minutes, label, place FROM interviews WHERE job_id = ? ORDER BY starts_at, id", (job_id,))]
             return out
@@ -349,10 +360,11 @@ class Tracker:
 
     def search(self, query) -> list[int]:
         """Ids of jobs (open or closed) where every word of the query appears somewhere: the job's own
-        fields, its notes, or its contacts. Case-insensitive."""
+        fields, its notes, or its contacts. Folding ignores accents and case on both engines (Issue #469):
+        NFKD, combining marks stripped, then case fold (the twin of searchFold in src/engine/local.ts)."""
         if not isinstance(query, str) or len(query) > 200:
             raise ValidationError("Search for up to 200 characters")
-        words = query.casefold().split()
+        words = _search_fold(query).split()
         if not words:
             return []
         with self.db.lock:
@@ -363,7 +375,7 @@ class Tracker:
                 " || ' ' || j.source || ' ' || COALESCE((SELECT group_concat(label || ' ' || place, ' ') FROM interviews i WHERE i.job_id = j.id), '')"
                 " AS hay FROM jobs j ORDER BY j.id"
             ).fetchall()
-        return [r["id"] for r in rows if all(w in r["hay"].casefold() for w in words)]
+        return [r["id"] for r in rows if all(w in _search_fold(r["hay"]) for w in words)]
 
     def update_job(self, job_id: int, patch: dict) -> dict:
         if not isinstance(patch, dict):
@@ -405,6 +417,15 @@ class Tracker:
             if r["stage"] == stage and r["closed_reason"] is None:
                 return self.get_job(job_id)
             now = self.clock()
+            # Issue #472: a reopen that lands on a follow-up date already gone by would bring the job
+            # back overdue for a moment the person no longer meant. The date is dropped as the job is
+            # reopened — only when it is before today; a date for today or later is kept as set. The
+            # idle nudge then takes over as for any open job in that stage. The twin of Engine.move in
+            # src/engine/local.ts; change the two together.
+            cleared = None
+            if r["closed_reason"] is not None and r["follow_up_on"] and r["follow_up_on"] < self._today().isoformat():
+                cleared = r["follow_up_on"]
+            drop = "follow_up_on = NULL, " if cleared else ""
             # Issue #448: reopen() calls move with the job's own stage, so this branch also runs for a
             # plain reopen. days_in_stage counts from the last real stage change, so it only restarts
             # when a move lands on a different stage; a reopen at the same stage just clears the
@@ -412,15 +433,19 @@ class Tracker:
             # path. The twin of Engine.move in src/engine/local.ts; change the two together.
             if r["stage"] != stage:
                 self.db.conn.execute(
-                    "UPDATE jobs SET stage = ?, max_stage = MAX(max_stage, ?), closed_reason = NULL, stage_changed_at = ?, updated_at = ? WHERE id = ?",
+                    f"UPDATE jobs SET {drop}stage = ?, max_stage = MAX(max_stage, ?), closed_reason = NULL, stage_changed_at = ?, updated_at = ? WHERE id = ?",
                     (stage, stage, now, now, job_id),
                 )
             else:
                 self.db.conn.execute(
-                    "UPDATE jobs SET closed_reason = NULL, updated_at = ? WHERE id = ?", (now, job_id),
+                    f"UPDATE jobs SET {drop}closed_reason = NULL, updated_at = ? WHERE id = ?", (now, job_id),
                 )
             if r["closed_reason"] is not None:
-                self._event(job_id, "reopened", f"Reopened at {STAGES[stage]}.")
+                line = f"Reopened at {STAGES[stage]}."
+                if cleared:
+                    day = dt.date.fromisoformat(cleared)
+                    line = f"Reopened at {STAGES[stage]}. Old follow-up date ({day.day} {day:%b}) cleared."
+                self._event(job_id, "reopened", line)
             else:
                 self._event(job_id, "stage", f"Moved from {STAGES[r['stage']]} to {STAGES[stage]}.")
             return self.get_job(job_id)

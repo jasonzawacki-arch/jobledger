@@ -116,6 +116,29 @@ class PhoneAndPythonAgree(unittest.TestCase):
         self.assertEqual(got, want)
 
 
+    def test_accents_and_case_fold_match_on_both_engines(self):
+        """Issue #469: a keyboard without an accent must find the record anyway, and both engines must fold
+        the haystack and the query the same way (NFKD, combining marks stripped, then case fold). 'zoe'
+        finds the contact 'Zoë', 'cafe' finds 'Café Group', 'strasse' finds 'Straße'; the plain ASCII
+        query 'analyst' proves the normal path is unchanged. Typing the accented forms ('zoë', 'straße')
+        works too, so a one-sided fold (haystack only) cannot pass."""
+        data = sample_data()
+        data["jobs"].append(job(5, "Café Group", "Analyst", location="", stage=1))
+        data["jobs"].append(job(6, "Straße Media", "Engineer", location="", stage=1))
+        data["jobs"].append(job(7, "Muller GmbH", "Engineer", location="München", stage=1))
+        data["contacts"].append({"id": 2, "job_id": 7, "name": "Zoë Müller", "role": "Recruiter",
+                                 "email": "zoe@muller.example", "last_contacted_on": ""})
+        queries = ["zoe", "cafe", "strasse", "analyst", "zoë", "straße"]
+        got = run_ts("searchJobs", [[data, q] for q in queries])
+        db = Database()
+        self.addCleanup(db.close)
+        t = Tracker(db, lambda: 1_700_000_000.0)
+        t.restore(copy.deepcopy(data))
+        want = [t.search(q) for q in queries]
+        self.assertEqual(want, [[7], [5], [6], [1, 2, 5], [7], [6]])
+        self.assertEqual(got, want)  # the phone half answers the same ids as the Python half
+
+
 class SearchHint(unittest.TestCase):
     def test_closed_matches_are_counted_in_the_including_closed_hint(self):
         """The hint must name closed jobs whenever closed matches are in the count. It used to be hidden
