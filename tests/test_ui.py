@@ -510,7 +510,9 @@ class UI(unittest.TestCase):
         pg.click("[data-view=pulse]")
         pg.wait_for_selector("text=Applications per week")
         self.assertEqual(pg.locator(".weeks .wk").count(), 8)
-        self.assertIn("Not set", pg.inner_text(".srct"))
+        # Issue #585: a job filed with no source reads "No source recorded" (not the engine's
+        # "Not set" key), and one application is under the 3-applied floor, so no percentage.
+        self.assertIn("No source recorded: 1 applied, 0 heard back", pg.inner_text(".srcl"))
         pg.click("[data-view=board]"); pg.click(".card >> text=Initech")
         pg.click("[data-del-interview]")
         pg.wait_for_selector("text=No interviews scheduled yet.")
@@ -591,6 +593,70 @@ class UI(unittest.TestCase):
         self.assertEqual(pairs[-4], (self.week_name(pg, three_weeks_back), 1), label)
         # the sentence above the chart keeps its wording
         self.assertIn("1 application this week, 0 last week.", pg.inner_text("section:has(h3:text('Applications per week'))"))
+        self.assertEqual(self.errors, [])
+
+    def test_pulse_source_rows_read_as_sentences(self):
+        # Issue #585: the source breakdown used to be bare columns of numbers under a header row,
+        # so the reader had to learn what "Rate" meant and spotted the source only by column 1
+        # (DESIGN checklist item 6: a state is carried by more than colour or shape alone). Each
+        # source is now a list item whose text is a sentence — "LinkedIn: 5 applied, 2 heard back
+        # (40%)" — the percentage is left off below three applications, where one reply swings it
+        # too far to mean anything, and a job filed with no source reads "No source recorded"
+        # rather than the engine's "Not set" key. The bar beside the words is decoration only.
+        import datetime as dt
+        pg = self.page()
+        stamp = int(dt.datetime(2026, 11, 1, 12, tzinfo=dt.timezone.utc).timestamp())
+        jobs, events = [], []
+        event_id = 0
+
+        def add_job(nth, company, source, heard):
+            """A job applied to nth days before the seed; heard=True also moves it to Screen."""
+            nonlocal event_id
+            at = stamp - nth * 86400
+            jid = len(jobs) + 1
+            jobs.append({"id": jid, "company": company, "title": "Analyst", "location": "", "pay": "", "url": "",
+                         "posted_on": "", "description": "", "stage": 2 if heard else 1, "max_stage": 2 if heard else 1,
+                         "closed_reason": None, "follow_up_on": None, "stage_changed_at": at, "created_at": at,
+                         "updated_at": at, "source": source})
+            event_id += 1
+            events.append({"id": event_id, "job_id": jid, "at": at, "kind": "created", "text": "Applied."})
+            if heard:
+                event_id += 1
+                events.append({"id": event_id, "job_id": jid, "at": at + 3600, "kind": "stage",
+                               "text": "Moved from Applied to Screen."})
+
+        # LinkedIn: 5 applied, 2 heard back (the percentage the reader is owed -- 40%)
+        add_job(1, "LinkedIn A", "LinkedIn", True)
+        add_job(2, "LinkedIn B", "LinkedIn", True)
+        add_job(3, "LinkedIn C", "LinkedIn", False)
+        add_job(4, "LinkedIn D", "LinkedIn", False)
+        add_job(5, "LinkedIn E", "LinkedIn", False)
+        # No source on file: 3 applied, 1 heard back, still named in words
+        add_job(6, "Unfiled A", "", True)
+        add_job(7, "Unfiled B", "", False)
+        add_job(8, "Unfiled C", "", False)
+        # Referral: 2 applied, 0 heard back -- under the 3-applied floor, so no percentage
+        add_job(9, "Referral A", "Referral", False)
+        add_job(10, "Referral B", "Referral", False)
+        self.assertEqual(self.s.call("POST", "/api/restore", {"app": "jobledger", "version": 1, "jobs": jobs, "events": events})[0], 200)
+        pg.reload()
+        pg.click("[data-view=pulse]")
+        pg.wait_for_selector(".srcl")
+        rows = pg.eval_on_selector_all(".srcl li", "els => els.map((e) => e.textContent.trim())")
+        self.assertIn("LinkedIn: 5 applied, 2 heard back (40%)", rows)
+        # 'Not set' (the engine's key for a job filed with no source) never reaches the screen
+        self.assertIn("No source recorded: 3 applied, 1 heard back", rows)
+        self.assertNotIn("Not set", pg.inner_text("section:has(h3:text('Where your applications came from'))"))
+        # under 3 applied the percentage is left off, the counts stay
+        self.assertIn("Referral: 2 applied, 0 heard back", rows)
+        self.assertFalse(any("Referral:" in r and "%" in r for r in rows), rows)
+        # the bar is decoration: aria-hidden on every row, so a screen reader hears the sentence only
+        bars = pg.eval_on_selector_all(".srcl-bar", "els => els.map((e) => e.getAttribute('aria-hidden'))")
+        self.assertEqual(len(bars), 3)
+        self.assertEqual(set(bars), {"true"})
+        # no colour of its own: the bar's fill comes from the same accent token as the stage bars
+        self.assertEqual(pg.evaluate("getComputedStyle(document.querySelector('.srcl-bar i')).backgroundColor"),
+                         pg.evaluate("getComputedStyle(document.querySelector('.bar .trk i')).backgroundColor"))
         self.assertEqual(self.errors, [])
 
     def test_past_interview_one_tap_follow_up(self):
