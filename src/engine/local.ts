@@ -343,14 +343,16 @@ export class Engine {
     }
     return best;
   }
-  private view(r: JobRow) {
+  private view(r: JobRow, lastAt?: number, nextInterviews?: Map<number, string | null>) {
     const n = this.now();
-    let last = r.created_at;
-    for (const e of this.d.events) if (e.job_id === r.id && e.at > last) last = e.at;
+    let last = lastAt ?? r.created_at;
+    if (lastAt === undefined) {
+      for (const e of this.d.events) if (e.job_id === r.id && e.at > last) last = e.at;
+    }
     const closed = r.closed_reason !== null;
     const idle = Math.floor((n - last) / DAY);
     let due = false, remind: string | null = null;
-    const nxt = closed ? null : this.nextInterview(r.id);
+    const nxt = closed ? null : nextInterviews ? nextInterviews.get(r.id) ?? null : this.nextInterview(r.id);
     if (nxt && !r.follow_up_on) { /* an interview is coming up, so there is nothing to chase */ }
     else if (!closed && r.stage !== 4) {
       if (r.follow_up_on) { remind = r.follow_up_on; due = r.follow_up_on <= this.today(); }
@@ -406,8 +408,21 @@ export class Engine {
     return out;
   }
   listJobs(includeClosed: boolean) {
+    const lastAt = new Map<number, number>();
+    for (const e of this.d.events) {
+      const previous = lastAt.get(e.job_id) ?? -Infinity;
+      if (e.at > previous) lastAt.set(e.job_id, e.at);
+    }
+    const now = this.nowDate();
+    const nextInterviews = new Map<number, string | null>();
+    for (const i of this.d.interviews) {
+      if (new Date(parseLocal(i.starts_at).getTime() + i.minutes * 60000) < now) continue;
+      const previous = nextInterviews.get(i.job_id);
+      if (previous == null || i.starts_at < previous) nextInterviews.set(i.job_id, i.starts_at);
+    }
     return this.d.jobs.filter((j) => includeClosed || j.closed_reason === null)
-      .sort((a, b) => a.stage - b.stage || b.stage_changed_at - a.stage_changed_at || b.id - a.id).map((r) => this.view(r));
+      .sort((a, b) => a.stage - b.stage || b.stage_changed_at - a.stage_changed_at || b.id - a.id)
+      .map((r) => this.view(r, lastAt.get(r.id) ?? r.created_at, nextInterviews));
   }
 
   // ---------- jobs
