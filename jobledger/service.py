@@ -6,6 +6,7 @@ import datetime as dt
 import io
 import re
 import time
+import unicodedata
 import zoneinfo
 from typing import Callable, Optional
 
@@ -81,6 +82,16 @@ def _column_message(field: str, error: Exception) -> str:
     text = str(error)
     rest = text[len(field) + 1:] if text.startswith(field + " ") else text
     return f"{IMPORT_LABELS.get(field, field)} {rest}"
+
+
+def _search_fold(text: str) -> str:
+    """The one way both search engines normalise text (Issue #469): Unicode NFKD, strip combining marks,
+    then case fold — so 'zoe' finds 'Zoë', 'cafe' finds 'Café Group' and 'strasse' finds 'Straße'. The twin
+    of searchFold in src/engine/local.ts; change the two together. Case folding is Python's str.casefold(),
+    which turns ß into ss, matching the phone engine's lower-then-ß expansion."""
+    decomposed = unicodedata.normalize("NFKD", text)
+    unmarked = "".join(ch for ch in decomposed if not unicodedata.category(ch).startswith("M"))
+    return unmarked.casefold()
 
 
 class Tracker:
@@ -338,10 +349,11 @@ class Tracker:
 
     def search(self, query) -> list[int]:
         """Ids of jobs (open or closed) where every word of the query appears somewhere: the job's own
-        fields, its notes, or its contacts. Case-insensitive."""
+        fields, its notes, or its contacts. Folding ignores accents and case on both engines (Issue #469):
+        NFKD, combining marks stripped, then case fold (the twin of searchFold in src/engine/local.ts)."""
         if not isinstance(query, str) or len(query) > 200:
             raise ValidationError("Search for up to 200 characters")
-        words = query.casefold().split()
+        words = _search_fold(query).split()
         if not words:
             return []
         with self.db.lock:
@@ -352,7 +364,7 @@ class Tracker:
                 " || ' ' || j.source || ' ' || COALESCE((SELECT group_concat(label || ' ' || place, ' ') FROM interviews i WHERE i.job_id = j.id), '')"
                 " AS hay FROM jobs j ORDER BY j.id"
             ).fetchall()
-        return [r["id"] for r in rows if all(w in r["hay"].casefold() for w in words)]
+        return [r["id"] for r in rows if all(w in _search_fold(r["hay"]) for w in words)]
 
     def update_job(self, job_id: int, patch: dict) -> dict:
         if not isinstance(patch, dict):

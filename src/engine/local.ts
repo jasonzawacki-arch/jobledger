@@ -76,16 +76,27 @@ export function postingLine(url: string): string | null {
 class Bad extends Error { status = 400; }
 class Missing extends Error { status = 404; constructor(m = 'Not found') { super(m); } }
 
+/** The one way the search normalises text (Issue #469): Unicode NFKD, strip combining marks, then case
+ *  fold, so accents and case never decide a match: 'zoe' finds 'Zoë', 'cafe' finds 'Café Group' and
+ *  'strasse' finds 'Straße'. The twin of _search_fold in jobledger/service.py; change the two together.
+ *  Case folding is Python's casefold(): toLocaleLowerCase('en') plus the ß to ss case, which lowercasing
+ *  alone leaves as ß — so 'STRASSE' and 'Straße' meet on both engines. */
+function searchFold(s: string): string {
+  return s.normalize('NFKD').replace(/\p{M}/gu, '').toLocaleLowerCase('en').replace(/ß/g, 'ss');
+}
+
 /** Answers which jobs (open or closed) match every word of the query, in job-id order.
  *
  *  The job's notes, contacts and interviews are grouped by job id once per call, so a big history
  *  costs O(jobs + events + contacts + interviews) per keystroke rather than jobs x events. Each
  *  haystack is assembled from those groups in the same shape the Python service (Tracker.search)
  *  concatenates in SQL, right down to the space between a contact's name, role and email and the
- *  order of the sections inside each job, so the answer is unchanged. */
+ *  order of the sections inside each job, so the answer is unchanged. Both the query words and the
+ *  haystack go through searchFold (Issue #469), so the ids match the Python service's for an accented
+ *  or a differently-cased query too. */
 export function searchJobs(d: Pick<Data, 'jobs' | 'events' | 'contacts' | 'interviews'>, q: unknown): number[] {
   if (typeof q !== 'string' || q.length > 200) throw new Bad('Search for up to 200 characters');
-  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  const words = searchFold(q).split(/\s+/).filter(Boolean);
   if (!words.length) return [];
   const notes = new Map<number, string[]>(), people = new Map<number, string[]>(), meetings = new Map<number, string[]>();
   for (const e of d.events) if (e.kind === 'note') {
@@ -101,10 +112,10 @@ export function searchJobs(d: Pick<Data, 'jobs' | 'events' | 'contacts' | 'inter
     if (list) list.push(line); else meetings.set(i.job_id, [line]);
   }
   return [...d.jobs].sort((a, b) => a.id - b.id).filter((j) => {
-    const hay = [j.company, j.title, j.location, j.pay, j.description, j.source,
+    const hay = searchFold([j.company, j.title, j.location, j.pay, j.description, j.source,
       ...(notes.get(j.id) ?? []),
       ...(people.get(j.id) ?? []),
-      ...(meetings.get(j.id) ?? [])].join(' ').toLowerCase();
+      ...(meetings.get(j.id) ?? [])].join(' '));
     return words.every((w) => hay.includes(w));
   }).map((j) => j.id);
 }
