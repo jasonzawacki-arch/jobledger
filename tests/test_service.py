@@ -98,6 +98,21 @@ class Rules(unittest.TestCase):
         t.close(a["id"], "rejected")
         self.assertEqual(due(), set())
 
+    def test_adding_a_job_with_a_follow_up_date_logs_it(self):
+        # Issue #378: a date given at add time is a follow-up like any other, so the card's date and
+        # its history agree from the first line — the same words update_job writes for a later date.
+        t, _ = make()
+        dated = t.add_job({"company": "A", "title": "x", "stage": 1, "follow_up_on": "2027-02-01"})
+        plain = t.add_job({"company": "B", "title": "y"})
+        def events(jid):
+            rows = t.db.conn.execute("SELECT kind, text FROM events WHERE job_id = ? ORDER BY at, id", (jid,)).fetchall()
+            return [(r["kind"], r["text"]) for r in rows]
+        self.assertEqual(events(dated["id"]), [("created", "Applied."), ("follow_up", "Follow-up set for 2027-02-01.")])
+        self.assertEqual(events(plain["id"]), [("created", "Saved the posting.")])
+        # the added date's line and a later date's line are the same event, so the history reads alike
+        t.update_job(dated["id"], {"follow_up_on": "2027-03-01"})
+        self.assertEqual(events(dated["id"])[2], ("follow_up", "Follow-up set for 2027-03-01."))
+
     def test_pulse_funnel(self):
         t, _ = make()
         a = t.add_job({"company": "A", "title": "x", "stage": 1}); t.move(a["id"], 3); t.close(a["id"], "rejected")

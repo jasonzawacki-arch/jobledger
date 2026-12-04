@@ -10,6 +10,9 @@
   every ics and Google Calendar link made from an HTTPS:// job.
 * Closing a job writes the same words into its history in both engines, and those words are what the
   person reads ("No response.") — never the stored key the CSV status cell keeps (Issue #294).
+* A follow-up date given when the job is added (addJob / add_job) writes the same
+  'Follow-up set for <date>.' line updateJob / update_job writes, right after 'created', and a job
+  added without a date writes none (Issue #378).
 
 The TypeScript half is skipped when Node is not installed."""
 import json, shutil, subprocess, sys, unittest
@@ -119,6 +122,54 @@ const ts=require('typescript'),cache=new Map(); function load(p){if(cache.has(p)
         self.assertEqual(len(got["duplicate"]["contacts"]), 1)
         self.assertEqual(len(got["blank2"]["contacts"]), 3)
         self.assertEqual(len(got["other"]["contacts"]), 1)
+
+
+@unittest.skipUnless(NODE, "needs node")
+class AddJobFollowUpParity(unittest.TestCase):
+    """Issue #378: a follow-up date given when the job is added is a follow-up like any other, so
+    add_job / addJob write the same 'Follow-up set for <date>.' line update_job / updateJob writes,
+    right after 'created' — and a job added without a date writes none. The same add payload goes
+    through both engines and the two event lists are compared whole."""
+
+    PAYLOAD = {"company": "Acme", "title": "Analyst", "stage": 1, "follow_up_on": "2027-02-01"}
+    PLAIN = {"company": "Beta", "title": "Dev"}
+
+    def setUp(self):
+        db = Database()
+        self.addCleanup(db.close)
+        self.t = Tracker(db, lambda: CLOCK)
+
+    def _engine_events(self):
+        script = r'''(async()=>{ const {Engine} = __engine;
+const mk = () => ({app:'jobledger',version:1,jobs:[],events:[],contacts:[],prep:[],interviews:[],resume:''});
+const e = new Engine(mk(), {now:()=>1800000000});
+const dated = e.addJob({company:'Acme',title:'Analyst',stage:1,follow_up_on:'2027-02-01'});
+const plain = e.addJob({company:'Beta',title:'Dev'});
+const evs = id => e.d.events.filter(x => x.job_id === id).map(x => ({kind:x.kind,text:x.text}));
+console.log(JSON.stringify({dated:evs(dated.id),plain:evs(plain.id)})); })();'''
+        loader = r'''const vm=require('node:vm'),fs=require('node:fs'),path=require('node:path');
+const ts=require('typescript'),cache=new Map(); function load(p){if(cache.has(p))return cache.get(p).exports;const m={exports:{}};cache.set(p,m);const o=ts.transpileModule(fs.readFileSync(p,'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2020,module:ts.ModuleKind.CommonJS}}).outputText;const req=s=>load(path.resolve(path.dirname(p),s.replace(/\.js$/,'')+'.ts'));vm.runInThisContext('(function(exports,require,module){'+o+String.fromCharCode(10)+'})')(m.exports,req,m);return m.exports;} const __engine=load(process.argv[1]); ''' + script
+        out = subprocess.run([NODE, "-e", loader, str(ROOT / "src/engine/local.ts")], capture_output=True, text=True, timeout=120, cwd=ROOT)
+        if out.returncode:
+            raise AssertionError(out.stderr)
+        return json.loads(out.stdout)
+
+    def _service_events(self, job_id):
+        rows = self.t.db.conn.execute("SELECT kind, text FROM events WHERE job_id = ? ORDER BY at, id", (job_id,)).fetchall()
+        return [{"kind": r["kind"], "text": r["text"]} for r in rows]
+
+    def test_both_engines_log_the_same_history_for_an_added_follow_up(self):
+        engine = self._engine_events()
+        dated = self.t.add_job(self.PAYLOAD)
+        plain = self.t.add_job(self.PLAIN)
+        # the whole lists match, in order, for the same payloads
+        self.assertEqual(engine["dated"], self._service_events(dated["id"]))
+        self.assertEqual(engine["plain"], self._service_events(plain["id"]))
+        # one 'follow_up' right after 'created', in the words update_job uses for a later date
+        self.assertEqual(engine["dated"], [{"kind": "created", "text": "Applied."},
+                                           {"kind": "follow_up", "text": "Follow-up set for 2027-02-01."}])
+        # no date, no line
+        self.assertEqual(engine["plain"], [{"kind": "created", "text": "Saved the posting."}])
 
 
 class FollowUpsDueOrder(unittest.TestCase):

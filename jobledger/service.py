@@ -160,6 +160,11 @@ class Tracker:
                 )
                 jid = cur.lastrowid
                 self._event(jid, "created", "Saved the posting." if stage == 0 else "Applied.")
+                # Issue #378: a date given at add time is a follow-up like any other, so the card's
+                # date and its history agree from the first line; update_job writes the same words
+                # for a date set later.
+                if follow:
+                    self._event(jid, "follow_up", f"Follow-up set for {follow}.")
                 c.execute("COMMIT")
             except Exception:
                 c.execute("ROLLBACK")
