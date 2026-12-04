@@ -18,6 +18,10 @@
   names the original due date (Issue #466). The phone and Python build byte-identical follow-up
   .ics files for the same data and clock, checked here over an overdue, a due-today and a future
   follow-up — before 09:00 (move to today's 09:00) and after it (move to tomorrow's).
+* A date set on an Offer is honoured like any other date you set: an open Offer whose follow-up
+  date is today or past is due and appears in the Pulse, while an Offer with no date still never
+  nudges, because the idle nudge stays off for stage 4 (Issue #442). Both engines answer the same
+  view for a due, an overdue, a future and an absent date.
 
 The TypeScript half is skipped when Node is not installed."""
 import datetime as dt, json, os, re, shutil, subprocess, sys, unittest
@@ -461,6 +465,108 @@ class ReopenParity(unittest.TestCase):
             self.assertEqual(got["days_in_stage"], 5)  # the count went on; it did not restart
         self.assertEqual(python["moved"], {"stage": 3, "max_stage": 3, "days_in_stage": 0,
                                            "reopened": ["Reopened at Interview."]})
+
+
+class OfferFollowUp(unittest.TestCase):
+    """Issue #442: an offer usually has a reply-by date, but the whole date branch was skipped for an
+    Offer, so the picker on the job view did nothing while the hint said 'Take your time'. A date
+    set on an Offer now flags like any other date you set — due today or already past makes the job
+    follow_up_due and puts it in the Pulse — while the idle nudge stays off for stage 4, so an
+    Offer with no date still never nudges."""
+
+    def setUp(self):
+        db = Database()
+        self.addCleanup(db.close)
+        self.clock = [CLOCK - 30 * DAY]  # created and settled on an Offer well past the idle window
+        self.t = Tracker(db, lambda: self.clock[0], tz=dt.timezone.utc)
+        self.today = dt.datetime.fromtimestamp(CLOCK, dt.timezone.utc).date().isoformat()  # 2027-01-15
+
+    def _offer(self, follow):
+        j = self.t.add_job({"company": f"Offer {follow}", "title": "Analyst", "follow_up_on": follow})
+        self.t.move(j["id"], 4)
+        return j["id"]
+
+    def test_a_date_set_on_an_offer_flags_once_that_day_arrives(self):
+        due_today = self._offer(self.today)
+        overdue = self._offer("2026-11-01")
+        future = self._offer("2031-03-04")
+        self.clock[0] = CLOCK
+        for jid in (due_today, overdue):
+            with self.subTest(jid=jid):
+                got = self.t.get_job(jid)
+                self.assertTrue(got["follow_up_due"])
+                self.assertEqual(got["reminder_on"], got["follow_up_on"])  # the date you set, not a nudge
+                self.assertFalse(got["reminder_is_nudge"])
+        got = self.t.get_job(future)
+        self.assertFalse(got["follow_up_due"])  # still ahead: the picker waits for its day
+        self.assertEqual(got["reminder_on"], "2031-03-04")
+        self.assertFalse(got["reminder_is_nudge"])
+        self.assertEqual([d["id"] for d in self.t.pulse()["follow_ups_due"]], [overdue, due_today])
+
+    def test_an_offer_with_no_date_still_never_nudges(self):
+        no_date = self._offer(None)
+        self.clock[0] = CLOCK  # 30 idle days later: an applied-to-interview job would be overdue
+        got = self.t.get_job(no_date)
+        self.assertGreaterEqual(got["idle_days"], 10)
+        self.assertFalse(got["follow_up_due"])
+        self.assertIsNone(got["reminder_on"])
+        self.assertFalse(got["reminder_is_nudge"])
+        self.assertEqual(self.t.pulse()["follow_ups_due"], [])
+
+
+@unittest.skipUnless(NODE, "needs node")
+class OfferFollowUpParity(unittest.TestCase):
+    """Issue #442: the phone engine's view() and Tracker._view must answer the same for an Offer with a
+    date — due today, overdue, still ahead — and for an Offer with no date at all, including the
+    Pulse's list of follow-ups due."""
+
+    SCRIPT = r'''(async () => {
+  const { Engine, emptyData } = __engine;
+  const T0 = 1800000000;          // 2027-01-15 08:00 UTC: 'today' is 2027-01-15
+  const made = T0 - 30 * 86400;   // every job settled on its Offer 30 idle days before the clock
+  const data = emptyData();
+  const mk = (id, follow) => data.jobs.push({ id, company: 'Offer ' + id, title: 'Analyst', location: '',
+    pay: '', url: '', posted_on: '', description: '', source: '', stage: 4, max_stage: 4,
+    closed_reason: null, follow_up_on: follow, stage_changed_at: made, created_at: made, updated_at: made });
+  mk(1, '2027-01-15');   // due today
+  mk(2, '2026-11-01');   // already overdue
+  mk(3, '2031-03-04');   // still ahead
+  mk(4, null);           // no date at all
+  const e = new Engine(data, { now: () => T0 });
+  const views = [1, 2, 3, 4].map((id) => {
+    const v = e.getJob(id);
+    return { follow_up_due: v.follow_up_due, reminder_on: v.reminder_on, reminder_is_nudge: v.reminder_is_nudge };
+  });
+  console.log(JSON.stringify({ views, due: e.pulse().follow_ups_due.map((x) => x.id) }));
+})().catch((err) => { console.error(err); process.exit(1); });'''
+
+    FOLLOWS = ["2027-01-15", "2026-11-01", "2031-03-04", None]
+
+    def _python(self):
+        db = Database()
+        self.addCleanup(db.close)
+        clock = [CLOCK - 30 * DAY]
+        t = Tracker(db, lambda: clock[0], tz=dt.timezone.utc)
+        for follow in self.FOLLOWS:
+            j = t.add_job({"company": "Offer", "title": "Analyst", "follow_up_on": follow})
+            t.move(j["id"], 4)
+        clock[0] = CLOCK
+        views = []
+        for jid in range(1, len(self.FOLLOWS) + 1):
+            v = t.get_job(jid)
+            views.append({"follow_up_due": v["follow_up_due"], "reminder_on": v["reminder_on"],
+                          "reminder_is_nudge": v["reminder_is_nudge"]})
+        return {"views": views, "due": [d["id"] for d in t.pulse()["follow_ups_due"]]}
+
+    def test_both_engines_flag_an_offer_with_a_date_the_same_way(self):
+        python = self._python()
+        engine = run_engine(self.SCRIPT)
+        self.assertEqual(engine, python)
+        self.assertEqual([v["follow_up_due"] for v in python["views"]], [True, True, False, False])
+        self.assertEqual([v["reminder_on"] for v in python["views"]],
+                         ["2027-01-15", "2026-11-01", "2031-03-04", None])
+        self.assertEqual([v["reminder_is_nudge"] for v in python["views"]], [False] * 4)
+        self.assertEqual(python["due"], [2, 1])  # the overdue one leads, the due-today one follows
 
 
 class ReminderTimeRule(unittest.TestCase):

@@ -131,7 +131,11 @@ class Tracker:
         nxt = self._next_interview(r["id"]) if not closed else None
         if nxt and not r["follow_up_on"]:
             pass  # an interview is coming up, so there is nothing to chase
-        elif not closed and r["stage"] != 4:
+        # Issue #442: a date set on an Offer counts like any other date you set — the picker is
+        # shown on the job view, so it has to do something — while the idle nudge stays off for
+        # an Offer, so an Offer with no date never nags. The twin of Engine.view in
+        # src/engine/local.ts; change the two together.
+        elif not closed and (r["stage"] != 4 or r["follow_up_on"]):
             if r["follow_up_on"]:
                 remind = r["follow_up_on"]
                 due = dt.date.fromisoformat(r["follow_up_on"]) <= self._today()

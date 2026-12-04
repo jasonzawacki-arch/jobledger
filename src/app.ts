@@ -506,6 +506,12 @@ function jobView(): string {
   // Offers have nowhere left to go and closed jobs are off the board, so it is omitted for both.
   const advance = !j.closed_reason && j.stage < STAGES.length - 1
     ? `<div class="btns"><button class="btn pri advance" data-advance>Move to ${STAGES[j.stage + 1]}</button></div>` : '';
+  // Issue #442: a date set on an Offer is honoured like any other date you set, so the hint names
+  // the date rule whenever there is one; only an Offer with no date keeps the 'not flagged' line.
+  const followHint = j.closed_reason ? 'Closed jobs are never flagged.'
+    : j.stage === 4 && !j.follow_up_on ? 'Offers are not flagged. Take your time.'
+    : j.follow_up_on ? 'You set a date. It is flagged once that day arrives.'
+    : `Without a date, applied-to-interview jobs are flagged after ${S.pulse?.stale_days ?? 10} idle days. You have been quiet for ${plural(j.idle_days, 'day')}.`;
   return `<button class="back" data-go="board">&larr; Back to board</button>
   ${nextLine(j)}
   ${S.form === 'edit' ? jobForm(j) : ''}
@@ -520,7 +526,7 @@ function jobView(): string {
   ${matchPanel()}
   <div class="bench">
     <section class="panel"><h3>Follow-up</h3>
-      <p class="hint" style="margin:0">${j.closed_reason ? 'Closed jobs are never flagged.' : j.stage === 4 ? 'Offers are not flagged. Take your time.' : j.follow_up_on ? 'You set a date. It is flagged once that day arrives.' : `Without a date, applied-to-interview jobs are flagged after ${S.pulse?.stale_days ?? 10} idle days. You have been quiet for ${plural(j.idle_days, 'day')}.`}</p>
+      <p class="hint" style="margin:0">${followHint}</p>
       <div class="btns"><label class="f" style="flex:1;min-width:150px"><span class="sr">Follow-up date</span><input type="date" data-fu value="${esc(j.follow_up_on ?? '')}" ${j.closed_reason ? 'disabled' : ''}></label>${j.follow_up_on ? '<button class="btn" data-fu-clear>Clear date</button>' : ''}</div>
       ${reminderPanel(j)}
       ${draftPanel(j)}

@@ -331,8 +331,12 @@ export class Engine {
     const idle = Math.floor((n - last) / DAY);
     let due = false, remind: string | null = null;
     const nxt = closed ? null : this.nextInterview(r.id);
+    // Issue #442: a date set on an Offer counts like any other date you set — the picker is shown
+    // on the job view, so it has to do something. Only the idle nudge stays off for an Offer, so
+    // an Offer with no date never asks for anything. The twin of Tracker._view in
+    // jobledger/service.py; change the two together.
     if (nxt && !r.follow_up_on) { /* an interview is coming up, so there is nothing to chase */ }
-    else if (!closed && r.stage !== 4) {
+    else if (!closed && (r.stage !== 4 || r.follow_up_on !== null)) {
       if (r.follow_up_on) { remind = r.follow_up_on; due = r.follow_up_on <= this.today(); }
       else if (r.stage >= 1 && r.stage <= 3) { due = idle >= STALE; remind = isoDate(new Date((last + STALE * DAY) * 1000)); }
     }
