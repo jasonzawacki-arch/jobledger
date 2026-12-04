@@ -213,6 +213,39 @@ class UI(unittest.TestCase):
         self.assertIn(",ghosted,", Path(dl.value.path()).read_text())
         self.assertEqual(self.errors, [])
 
+    def test_offer_close_as_wording_fits_the_stage(self):
+        # Issue #335 (DESIGN section 2, copy): at Offer the same three close options misdescribe
+        # the outcome — 'Withdrawn' hides that the person turned the offer down, 'Rejected' hides
+        # that the offer fell through, and 'No response' makes no sense once an offer is on the
+        # table. Display-only: the stored reason stays 'withdrawn'/'rejected' and every engine
+        # keeps reading those keys as before.
+        pg = self.page()
+        self.add(pg, "Offeraco", "Analyst")  # Applied = stage 1
+        pg.click(".card >> text=Offeraco")
+        pg.wait_for_selector("[data-stage='1'][aria-pressed='true']")
+        # other stages are unchanged: the same three stage-agnostic words
+        self.assertEqual(pg.eval_on_selector_all("[data-close]", "els => els.map((e) => e.textContent)"),
+                         ["Rejected", "Withdrawn", "No response"])
+        # walk the job up to Offer (stage 4) with the one-tap advance
+        for stage in (2, 3, 4):
+            pg.click("[data-advance]")
+            pg.wait_for_selector("[data-stage='%d'][aria-pressed='true']" % stage)
+        # at Offer the row carries the offer's own words, and there is no 'No response' button
+        self.assertEqual(pg.locator("[data-close=ghosted]").count(), 0)
+        self.assertEqual(pg.eval_on_selector_all("[data-close]", "els => els.map((e) => e.textContent)"),
+                         ["Offer fell through", "Turned it down"])
+        # closing as withdrawn: the banner says the same words the button did...
+        pg.click("[data-close=withdrawn]")
+        pg.wait_for_selector(".banner")
+        self.assertIn("Turned it down. This job is off your board.", pg.inner_text(".banner"))
+        # ...and so does the closed card on the board
+        pg.click("[data-go=board]")
+        pg.click("[data-toggle-closed]")
+        self.assertEqual(pg.inner_text(".closed-list .card .pill"), "Turned it down")
+        # the stored reason is still the engine's own key, not the new words
+        self.assertEqual(self.listed("Offeraco")["closed_reason"], "withdrawn")
+        self.assertEqual(self.errors, [])
+
     def test_old_close_events_read_as_no_response(self):
         # Issue #294: events stored before the copy changed keep the key in their text. The timeline
         # maps them as it draws, so old history reads like new history — display-time only, nothing
