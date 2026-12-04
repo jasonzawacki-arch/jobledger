@@ -585,6 +585,17 @@ class Tracker:
         with self.db.lock:
             if not self.db.conn.execute("SELECT 1 FROM contacts WHERE id = ? AND job_id = ?", (contact_id, job_id)).fetchone():
                 raise NotFound("No such contact")
+            # Issue #483: editing an email to one another contact on the same job already uses would
+            # leave two rows for one person. Refuse it whole, before any write, with the same words
+            # the phone engine (Engine, /contacts/:id PATCH) answers; keeping the contact's own email
+            # or clearing it still goes through. The twin of that route in src/engine/local.ts.
+            if f.get("email"):
+                duplicate = self.db.conn.execute(
+                    "SELECT name FROM contacts WHERE job_id = ? AND id != ? AND lower(trim(email)) = lower(?) ORDER BY id LIMIT 1",
+                    (job_id, contact_id, f["email"]),
+                ).fetchone()
+                if duplicate:
+                    raise ValidationError(f"That email is already on {duplicate['name']}")
             for k, v in f.items():
                 self.db.conn.execute(f"UPDATE contacts SET {k} = ? WHERE id = ?", (v, contact_id))
             self._touch(job_id)

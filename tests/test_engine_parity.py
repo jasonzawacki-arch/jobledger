@@ -14,6 +14,10 @@
   furthest stage it ever reached, and restarts days_in_stage only when the stage actually changed
   (Issue #448): closing does not move the stage, so reopening a closed job continues the count.
 
+* Editing a contact's email to one another contact on the same job uses is refused with the same
+  words ("That email is already on <name>") in both engines, and the contact is left unchanged;
+  keeping its own email or clearing it still goes through (Issue #483).
+
 The TypeScript half is skipped when Node is not installed."""
 import json, shutil, subprocess, sys, unittest
 from pathlib import Path
@@ -136,6 +140,32 @@ const ts=require('typescript'),cache=new Map(); function load(p){if(cache.has(p)
         self.assertEqual(len(got["duplicate"]["contacts"]), 1)
         self.assertEqual(len(got["blank2"]["contacts"]), 3)
         self.assertEqual(len(got["other"]["contacts"]), 1)
+
+    def test_phone_engine_refuses_a_patch_to_another_contacts_email(self):
+        got = run_engine(r'''(async()=>{
+  const data = {app:'jobledger',version:1,jobs:[
+{id:1,company:'A',title:'x',location:'',pay:'',url:'',posted_on:'',description:'',source:'',stage:0,max_stage:0,closed_reason:null,follow_up_on:null,stage_changed_at:1,created_at:1,updated_at:1}],events:[],contacts:[],prep:[],interviews:[],resume:''};
+  const {Engine} = __engine;
+  const e = new Engine(data, {now:()=>1800000000});
+  const call = async (method, path, body) => { const r = await e.handle(method, path, new URLSearchParams(), body, new Headers()); return {status: r.status, json: r.json}; };
+  await call('POST','/api/jobs/1/contacts',{name:'Dana Ruiz',email:'dana@example.com'});
+  await call('POST','/api/jobs/1/contacts',{name:'Sam',email:'sam@example.com'});
+  const refused = await call('PATCH','/api/jobs/1/contacts/2',{email:'  DANA@example.COM  '});
+  const after = (await call('GET','/api/jobs/1',null)).json.contacts;
+  const own = await call('PATCH','/api/jobs/1/contacts/1',{email:'DANA@example.com'});
+  const cleared = await call('PATCH','/api/jobs/1/contacts/2',{email:''});
+  console.log(JSON.stringify({refused, after, own, cleared}));
+})();''')
+        # a PATCH that would duplicate another contact's email is refused 400 with the Python words
+        self.assertEqual(got["refused"]["status"], 400)
+        self.assertEqual(got["refused"]["json"]["error"], "That email is already on Dana Ruiz")
+        # and the contact is left exactly as it was
+        self.assertEqual([c["email"] for c in got["after"]], ["dana@example.com", "sam@example.com"])
+        # keeping the contact's own email (up to case), and clearing it, both still go through
+        self.assertEqual(got["own"]["status"], 200)
+        self.assertEqual(got["own"]["json"]["contacts"][0]["email"], "DANA@example.com")
+        self.assertEqual(got["cleared"]["status"], 200)
+        self.assertEqual(got["cleared"]["json"]["contacts"][1]["email"], "")
 
 
 class FollowUpsDueOrder(unittest.TestCase):

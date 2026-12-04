@@ -514,6 +514,25 @@ class Extras(unittest.TestCase):
         self.assertEqual(len(t.add_contact(j["id"], {"name": "Also no email"})["contacts"]), 3)
         self.assertEqual(len(t.add_contact(other["id"], {"name": "Different job", "email": "dana@example.com"})["contacts"]), 1)
 
+    def test_contact_email_update_refuses_a_taken_email(self):
+        # Issue #483: a PATCH that would leave two rows for one person is refused with the same words
+        # in both engines, and the contact is left exactly as it was; keeping its own email or
+        # clearing it still goes through.
+        t, _ = make()
+        j = t.add_job({"company": "A", "title": "x"})
+        added = t.add_contact(j["id"], {"name": "Dana Ruiz", "email": "dana@example.com"})
+        cid = added["contacts"][0]["id"]
+        other = t.add_contact(j["id"], {"name": "Sam", "email": "sam@example.com"})["contacts"][1]["id"]
+        before = t.get_job(j["id"])
+        with self.assertRaises(ValidationError) as cm:
+            t.update_contact(j["id"], other, {"email": "  DANA@example.COM  "})
+        self.assertEqual(str(cm.exception), "That email is already on Dana Ruiz")
+        self.assertEqual(t.get_job(j["id"])["contacts"], before["contacts"])  # contact unchanged
+        # keeping the contact's own email, up to case, is not a duplicate of itself
+        self.assertEqual(t.update_contact(j["id"], cid, {"email": "DANA@example.com"})["contacts"][0]["email"], "DANA@example.com")
+        # clearing it is never a duplicate
+        self.assertEqual(t.update_contact(j["id"], other, {"email": ""})["contacts"][1]["email"], "")
+
     def test_prep_checklist(self):
         t, _ = make()
         j = t.add_job({"company": "A", "title": "x"})

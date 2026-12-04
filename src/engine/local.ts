@@ -865,7 +865,19 @@ export class Engine {
     if ((s = /^\/contacts\/(\d+)$/.exec(rest))) {
       const c = this.sub(this.d.contacts, id, Number(s[1]), 'contact');
       if (method === 'DELETE') this.d.contacts = this.d.contacts.filter((x) => x !== c);
-      else { Object.assign(c, this.contactFields(body, true)); this.touch(this.row(id)); }
+      else {
+        const f = this.contactFields(body, true), email = f.email?.toLowerCase();
+        // Issue #483: editing an email to one another contact on the same job already uses would
+        // leave two rows for one person. Refuse it whole, before the contact is touched, with the
+        // same words the Python service (Tracker.update_contact) answers; keeping the contact's own
+        // email or clearing it still goes through. The twin of update_contact in jobledger/service.py.
+        if (email) {
+          const taken = this.d.contacts.find((x) => x.id !== c.id && x.job_id === id && x.email.trim().toLowerCase() === email);
+          if (taken) throw new Bad(`That email is already on ${taken.name}`);
+        }
+        Object.assign(c, f);
+        this.touch(this.row(id));
+      }
       return this.changed(this.getJob(id));
     }
     if (rest === '/prep') { this.addPrep(id, (body as { text?: unknown } | null)?.text); return this.changed(this.getJob(id), 201); }
