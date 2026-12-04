@@ -1,5 +1,5 @@
 """Browser tests: drive the real UI against a real server. Skipped when Playwright or the built UI is missing."""
-import json, os, re, sys, tempfile, unittest
+import json, os, re, sys, tempfile, unittest, subprocess
 from pathlib import Path
 
 # `python3 tests/test_ui.py` puts tests/ (not the repo root) on sys.path; add the root so
@@ -50,6 +50,25 @@ def utc_stamp(pg, y, mo, d, h, mi):
     import datetime as dt, zoneinfo
     tz = pg.evaluate("Intl.DateTimeFormat().resolvedOptions().timeZone")
     return dt.datetime(y, mo, d, h, mi, tzinfo=zoneinfo.ZoneInfo(tz)).astimezone(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+
+
+class JobSummaryTests(unittest.TestCase):
+    def test_job_summary_function_cases(self):
+        root = Path(__file__).resolve().parent.parent
+        cases = [
+            [{"company": "Acme", "title": "Product Designer", "stage_name": "Applied", "notes": "PRIVATE_NOTE", "contacts": ["PRIVATE_CONTACT"], "resume": "PRIVATE_RESUME"}],
+            [{"company": "Acme", "title": "Product Designer", "stage_name": "Applied", "follow_up_on": "2031-05-06"}],
+            [{"company": "Acme", "title": "Product Designer", "stage_name": "Interview", "next_interview": "2031-05-06T14:30:00Z"}],
+            [{"company": "Acme", "title": "Product Designer", "stage_name": "Applied", "url": "https://example.com/job"}],
+        ]
+        run = subprocess.run(["node", str(root / "tools/ts_eval.mjs"), str(root / "src/engine/local.ts"), "jobSummary"], input=json.dumps(cases), text=True, capture_output=True, check=True, cwd=root)
+        out = json.loads(run.stdout)
+        self.assertEqual(out[0], "Acme: Product Designer. Stage: Applied.")
+        self.assertEqual(out[1], "Acme: Product Designer. Stage: Applied. Next: follow-up 2031-05-06.")
+        self.assertRegex(out[2], r"^Acme: Product Designer\. Stage: Interview\. Next: interview \w{3} \d{1,2}:\d{2} [AP]M\.$")
+        self.assertEqual(out[3], "Acme: Product Designer. Stage: Applied. https://example.com/job")
+        for secret in ("PRIVATE_NOTE", "PRIVATE_CONTACT", "PRIVATE_RESUME"):
+            self.assertNotIn(secret, " ".join(out))
 
 
 @unittest.skipUnless(sync_playwright and DIST.exists(), "needs playwright and `npm run build`")
@@ -148,6 +167,18 @@ class UI(unittest.TestCase):
             w, h = box
             self.assertGreaterEqual(h, 48, "%s height on %s" % (sel, where))
             self.assertGreaterEqual(w, 48, "%s width on %s" % (sel, where))
+
+    def test_copy_job_summary_button(self):
+        pg = self.page(390, 844)
+        pg.context.grant_permissions(["clipboard-read", "clipboard-write"])
+        self.add(pg, "Acme", "Product Designer")
+        pg.click(".card >> text=Acme")
+        button = pg.locator("[data-copy-summary]")
+        self.assertEqual(button.get_attribute("aria-label"), "Copy job summary")
+        self.assertGreaterEqual(button.bounding_box()["height"], 48)
+        button.click()
+        pg.wait_for_selector("#toast >> text=Summary copied.")
+        self.assertEqual(pg.evaluate("navigator.clipboard.readText()"), "Acme: Product Designer. Stage: Applied.")
 
     def test_add_move_note_close_delete(self):
         pg = self.page()

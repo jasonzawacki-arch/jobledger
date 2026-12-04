@@ -35,6 +35,16 @@ export interface Options {
 
 const DAY = 86400, STALE = 10;
 export const STAGES = ['Saved', 'Applied', 'Screen', 'Interview', 'Offer'];
+/** A deliberately small, shareable description of a job. Keep private history out of this string. */
+export function jobSummary(j: { company: string; title: string; stage_name: string; follow_up_on?: string | null; next_interview?: string | null; url?: string }): string {
+  const lines = [`${j.company}: ${j.title}.`, `Stage: ${j.stage_name}.`];
+  if (j.next_interview) {
+    const date = new Date(j.next_interview);
+    if (!Number.isNaN(date.getTime())) lines.push(`Next: interview ${date.toLocaleDateString(undefined, { weekday: 'short' })} ${date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}.`);
+  } else if (j.follow_up_on) lines.push(`Next: follow-up ${j.follow_up_on}.`);
+  if (j.url && /^https?:\/\//i.test(j.url)) lines.push(j.url);
+  return lines.join(' ');
+}
 const CLOSED = ['rejected', 'withdrawn', 'ghosted'];
 /** The words a close writes into the job's history. Never the stored key: the timeline is read by the
  *  person, and the key itself is only written to a CSV status cell. The twin of CLOSED_EVENT_TEXT in
