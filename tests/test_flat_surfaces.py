@@ -83,6 +83,27 @@ def toast_body(src):
     return m.group(1)
 
 
+def media_blocks(css):
+    """(condition, body) for every top-level @media block; the body keeps its balanced braces."""
+    for m in re.finditer(r"@media([^{]*)\{", css):
+        depth, i, start = 1, m.end(), m.end()
+        while i < len(css) and depth:
+            c = css[i]
+            if c == "{":
+                depth += 1
+            elif c == "}":
+                depth -= 1
+                if depth == 0:
+                    break
+            i += 1
+        yield m.group(1).strip(), css[start:i]
+
+
+def declarations(text):
+    """A block body's plain declarations as {property: value}, via ANY_DECL (tokens included)."""
+    return dict((k, v.strip()) for k, v in ANY_DECL.findall(text))
+
+
 class FlatSurfaces(unittest.TestCase):
     def css(self):
         return CSS_PATH.read_text()
@@ -204,6 +225,50 @@ class ToastAnnouncements(unittest.TestCase):
         self.assertIn('role="status"', tag)
         self.assertIn('aria-live="polite"', tag)
         self.assertIn('aria-atomic="true"', tag, "a partial re-read would drop the start of the message")
+
+
+class BoardReflowAtTabletWidths(unittest.TestCase):
+    """Issue #471 (DESIGN W4 / SPEC U-2): between the phone board (560px and below, one stage at a
+    time) and the full desktop row (901px and up, five columns), a Fold unfolded or a small tablet
+    wraps two or three full columns onto a second row instead of scrolling sideways. These read the
+    stylesheet directly, so they run without a browser."""
+
+    def css(self):
+        return CSS_PATH.read_text()
+
+    def tablet_block(self):
+        """The body of the 561px-to-900px media block, or a failure if the file has none."""
+        for condition, body in media_blocks(self.css()):
+            lo = re.search(r"min-width:\s*(\d+)\s*px", condition)
+            hi = re.search(r"max-width:\s*(\d+)\s*px", condition)
+            if lo and hi and int(lo.group(1)) == 561 and int(hi.group(1)) == 900:
+                return body
+        self.fail("src/style.css has no @media (min-width: 561px) and (max-width: 900px) block")
+
+    def board_rule(self, body):
+        m = re.search(r"\.board\s*\{([^}]*)\}", body)
+        if not m:
+            self.fail("the 561-900px block sets nothing on .board")
+        return declarations(m.group(1))
+
+    def test_the_query_covers_561_to_900(self):
+        # Exact bounds: 901px and up falls outside the query, so the desktop five-column row is untouched.
+        self.tablet_block()
+
+    def test_the_board_wraps_instead_of_scrolling_sideways(self):
+        rule = self.board_rule(self.tablet_block())
+        self.assertEqual(rule.get("grid-template-columns"), "repeat(auto-fit, minmax(260px, 1fr))",
+                         ".board should lay two or three full columns per row at 561-900px")
+        overflow = rule.get("overflow-x") or rule.get("overflow") or "visible"
+        self.assertNotIn(overflow.split()[0], ("auto", "scroll", "hidden"),
+                         ".board must not set horizontal overflow at 561-900px")
+
+    def test_the_stage_strip_tiles_stay_a_44px_target(self):
+        m = re.search(r"\.strip div\s*\{([^}]*)\}", self.tablet_block())
+        self.assertIsNotNone(m, "the stage strip tiles must stay a 44px target at 561-900px")
+        rule = declarations(m.group(1))
+        self.assertRegex(rule.get("min-height", ""), r"^\d+px$")
+        self.assertGreaterEqual(int(rule["min-height"][:-2]), 44)
 
 
 if __name__ == "__main__":
