@@ -14,6 +14,25 @@ LIMIT_MS = 150
 BIG_JOBS = 2000
 BIG_EVENTS = 40000
 
+# Issue #595: the shared case list both engines run. Each entry pairs a query with the exact ids it must
+# answer, in job-id order, for state_data() below. 'interview' finds the stage-3 job, 'no response' the
+# ghosted one, and 'offer' finds both the stage-4 job and the posting that happens to mention an offer
+# (so a posting that mentions the word is no longer the only hit). 'munchen'/'münchen' prove the state
+# words and the query still fold together.
+STATE_CASES = [
+    ("interview", [3]),
+    ("no response", [7]),
+    ("rejected", [5]),
+    ("withdrew", [6]),
+    ("ghosted", [7]),
+    ("screen", [5, 6]),
+    ("saved", [1, 8]),
+    ("applied", [2, 7]),
+    ("offer", [4, 8]),
+    ("munchen", [1]),
+    ("münchen", [1]),
+]
+
 
 def job(jid, company, title, *, location="Boston", description="", source="", stage=0, closed=None):
     return {
@@ -40,6 +59,28 @@ def sample_data():
         "prep": [],
         "interviews": [{"id": 1, "job_id": 3, "starts_at": "2027-01-18T14:30", "minutes": 60, "label": "Panel", "place": "Room 4"}],
         "resume": "",
+    }
+
+
+def state_data():
+    """Jobs whose state is the only place the state's words appear (Issue #595): the stage name, and the
+    card's word for why a closed job closed. No description, note, contact or interview carries a query
+    word, so a hit can only come from the state words the haystack now adds — except job 8, whose posting
+    mentions 'offer' on purpose, so the stage-4 job is no longer the only hit. Ids are listed out of
+    order, so STATE_CASES also proves the ids still come back in job-id order."""
+    return {
+        "app": "jobledger", "version": 1,
+        "jobs": [
+            job(3, "Initech", "Analyst", location="", stage=3),
+            job(1, "Acme", "Analyst", location="München", stage=0),
+            job(7, "Pell", "Analyst", location="", stage=1, closed="ghosted"),
+            job(2, "Globex", "Analyst", location="", stage=1),
+            job(8, "Quill", "Analyst", location="", description="Ask about the offer timeline"),
+            job(4, "Umbra", "Analyst", location="", stage=4),
+            job(6, "Orbis", "Analyst", location="", stage=2, closed="withdrawn"),
+            job(5, "Nadir", "Analyst", location="", stage=2, closed="rejected"),
+        ],
+        "events": [], "contacts": [], "prep": [], "interviews": [], "resume": "",
     }
 
 
@@ -136,6 +177,23 @@ class PhoneAndPythonAgree(unittest.TestCase):
         t.restore(copy.deepcopy(data))
         want = [t.search(q) for q in queries]
         self.assertEqual(want, [[7], [5], [6], [1, 2, 5], [7], [6]])
+        self.assertEqual(got, want)  # the phone half answers the same ids as the Python half
+
+
+    def test_state_words_find_the_jobs_in_that_state_on_both_engines(self):
+        """Issue #595: people search by state in their own words. The haystack carries the words the card
+        shows for a job's state — its stage name, and for a closed job the card's word for why — so
+        'interview' finds the stage-3 job and 'no response' the ghosted one, in job-id order. The case
+        list is shared: the expected ids are pinned here and the Python engine must answer the same, so a
+        one-sided change (one engine folding or appending the state words differently) cannot pass."""
+        data = state_data()
+        got = run_ts("searchJobs", [[data, q] for q, _ in STATE_CASES])
+        db = Database()
+        self.addCleanup(db.close)
+        t = Tracker(db, lambda: 1_700_000_000.0)
+        t.restore(copy.deepcopy(data))
+        want = [t.search(q) for q, _ in STATE_CASES]
+        self.assertEqual(want, [ids for _, ids in STATE_CASES])  # the pinned answer, not what the code happens to do
         self.assertEqual(got, want)  # the phone half answers the same ids as the Python half
 
 
