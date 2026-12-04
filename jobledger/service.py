@@ -725,6 +725,14 @@ class Tracker:
                         j["closed_reason"] or "active", j["follow_up_on"] or "", j["days_in_stage"], dt.datetime.fromtimestamp(j["created_at"], dt.timezone.utc).strftime("%Y-%m-%d %H:%M")])
         return buf.getvalue()
 
+    def _job_count(self) -> int:
+        return self.db.conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
+
+    def export_filename(self) -> str:
+        """Issue #411: the name the spreadsheet saves as — the same day and count as the app's own download."""
+        with self.db.lock:
+            return download_name("export", self._today(), self._job_count())
+
     def backup(self) -> dict:
         with self.db.lock:
             jobs = [dict(r) for r in self.db.conn.execute("SELECT * FROM jobs ORDER BY id")]
@@ -734,6 +742,12 @@ class Tracker:
             interviews = [dict(r) for r in self.db.conn.execute("SELECT * FROM interviews ORDER BY id")]
         return {"app": "jobledger", "version": 1, "exported_at": self.clock(), "jobs": jobs, "events": events, "resume": self.get_resume()["text"],
                 "contacts": contacts, "prep": prep, "interviews": interviews}
+
+    def backup_filename(self) -> str:
+        """Issue #411: the name the backup saves as — its local day and the job count it holds,
+        closed jobs included (they are in the file, and a restore brings them back)."""
+        with self.db.lock:
+            return download_name("backup", self._today(), self._job_count())
 
     def restore(self, data) -> dict:
         """Replaces everything with a backup. Validated first, applied in one transaction."""
@@ -836,3 +850,15 @@ def _csv_unsafe(v: str) -> str:
     src/engine/local.ts; change the two together. Issue #209: the guard covers a tab or carriage
     return too, so a cell that starts with one loses only the guard's own quote."""
     return v[1:] if len(v) > 1 and v[0] == "'" and v[1] in CSV_FORMULA else v
+
+
+def download_name(kind: str, day: dt.date, jobs: int) -> str:
+    """Issue #411: the name a download saves as, so a second backup never lands as
+    "jobledger-backup (1).json" with nobody able to tell which is newest when restoring on a new
+    phone. It carries the day the file was made — the user's own local day, not UTC's — and how
+    many jobs it holds, closed ones included: jobledger-backup-2026-12-03-4jobs.json, and one job
+    reads "1job". The twin of downloadName() in src/app.ts; change the two together."""
+    if kind not in ("backup", "export"):
+        raise ValueError("kind must be backup or export")
+    ext = "json" if kind == "backup" else "csv"
+    return f"jobledger-{kind}-{day.isoformat()}-{jobs}job{'' if jobs == 1 else 's'}.{ext}"
