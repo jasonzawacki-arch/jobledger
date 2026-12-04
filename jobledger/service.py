@@ -29,8 +29,9 @@ DEFAULT_PREP = [
     "Plan how you will say you are returning to work after a break",
 ]
 STALE_DAYS = 10  # a job in progress with no activity for this long needs a nudge
-FIELD_LIMITS = {"company": 120, "title": 160, "location": 120, "pay": 80, "url": 500, "posted_on": 10, "description": 60000, "source": 80}
-EDITABLE = ("company", "title", "location", "pay", "url", "posted_on", "description", "source")
+FIELD_LIMITS = {"company": 120, "title": 160, "location": 120, "pay": 80, "url": 500,
+                "posted_on": 10, "applied_on": 10, "description": 60000, "source": 80}
+EDITABLE = ("company", "title", "location", "pay", "url", "posted_on", "applied_on", "description", "source")
 SOURCES = ("LinkedIn", "Indeed", "Company site", "Referral", "Recruiter", "Job board", "Other")  # suggestions; any text is allowed
 STAGE_MOVE = re.compile(r"^Moved from (\w+) to (\w+)\.$")
 # The words a close writes into the job's history. Never the stored key: the timeline is read by the
@@ -44,6 +45,7 @@ CSV_HEADER_ALIASES = {
     "employer": "company", "organization": "company", "organisation": "company",
     "job_title": "title", "position": "title", "role": "title",
     "link": "url", "job_url": "url", "posting_url": "url", "job_link": "url",
+    "date_applied": "applied_on", "applied_date": "applied_on", "application_date": "applied_on",
     "city": "location",
     "salary": "pay", "compensation": "pay",
     "found_via": "source", "where_found": "source",
@@ -52,7 +54,7 @@ CSV_HEADER_ALIASES = {
 # Issue #139: the column names a reader sees in their spreadsheet, so a rejected import names
 # the one cell to fix. A blank stage cell means Saved; anything else is named, never guessed at.
 IMPORT_LABELS = {"company": "Company", "title": "Title", "location": "Location", "pay": "Pay", "url": "URL",
-                 "posted_on": "Posted on", "description": "Description", "source": "Source",
+                 "posted_on": "Posted on", "applied_on": "Date Applied", "description": "Description", "source": "Source",
                  "stage": "Stage", "status": "Status", "follow_up_on": "Follow up on"}
 
 
@@ -76,8 +78,10 @@ def _clean(field: str, value) -> str:
         raise ValidationError(f"{field} is required")
     if field == "url" and value and not value.lower().startswith(("http://", "https://")):
         raise ValidationError("url must start with http:// or https://")
-    if field == "posted_on" and value:
-        _date(value, "posted_on")
+    if field in ("posted_on", "applied_on") and value:
+        day = _date(value, field)
+        if field == "applied_on" and day.isoformat() != value:
+            raise ValidationError(f"{field} must be a date like 2026-10-24")
     return value
 
 
@@ -152,7 +156,7 @@ class Tracker:
                 remind = dt.datetime.fromtimestamp(last_at + self.stale_days * DAY, self.tz).date().isoformat()
         return {
             "id": r["id"], "company": r["company"], "title": r["title"], "location": r["location"], "pay": r["pay"],
-            "url": r["url"], "posted_on": r["posted_on"], "description": r["description"], "source": r["source"],
+            "url": r["url"], "posted_on": r["posted_on"], "applied_on": r["applied_on"], "description": r["description"], "source": r["source"],
             "stage": r["stage"], "stage_name": STAGES[r["stage"]], "max_stage": r["max_stage"],
             "closed_reason": r["closed_reason"], "follow_up_on": r["follow_up_on"],
             "reminder_on": remind, "reminder_is_nudge": bool(remind) and not r["follow_up_on"], "next_interview": nxt,
@@ -760,10 +764,12 @@ class Tracker:
     def export_csv(self) -> str:
         buf = io.StringIO()
         w = csv.writer(buf)
-        w.writerow(["company", "title", "location", "pay", "url", "posted_on", "source", "stage", "furthest_stage", "status", "follow_up_on", "days_in_stage", "created_utc"])
+        w.writerow(["company", "title", "location", "pay", "url", "posted_on", "source", "stage", "furthest_stage",
+                    "status", "follow_up_on", "days_in_stage", "created_utc", "applied_on"])
         for j in self.list_jobs(include_closed=True):
             w.writerow([_csv_safe(j["company"]), _csv_safe(j["title"]), _csv_safe(j["location"]), _csv_safe(j["pay"]), _csv_safe(j["url"]), j["posted_on"], _csv_safe(j["source"]), j["stage_name"], STAGES[j["max_stage"]],
-                        j["closed_reason"] or "active", j["follow_up_on"] or "", j["days_in_stage"], dt.datetime.fromtimestamp(j["created_at"], dt.timezone.utc).strftime("%Y-%m-%d %H:%M")])
+                        j["closed_reason"] or "active", j["follow_up_on"] or "", j["days_in_stage"],
+                        dt.datetime.fromtimestamp(j["created_at"], dt.timezone.utc).strftime("%Y-%m-%d %H:%M"), j["applied_on"]])
         return buf.getvalue()
 
     def _job_count(self) -> int:
@@ -808,11 +814,13 @@ class Tracker:
             raise ValidationError("The interviews in the backup are invalid")
         if len(jobs) > 5000 or len(events) > 100000:
             raise ValidationError("The backup is too large")
-        cols = ["id", "company", "title", "location", "pay", "url", "posted_on", "description", "stage", "max_stage", "closed_reason", "follow_up_on", "stage_changed_at", "created_at", "updated_at", "source"]
+        cols = ["id", "company", "title", "location", "pay", "url", "posted_on", "description", "stage", "max_stage",
+                "closed_reason", "follow_up_on", "stage_changed_at", "created_at", "updated_at", "source", "applied_on"]
         ids = set()
         for j in jobs:
             if isinstance(j, dict):
                 j.setdefault("source", "")  # older backups have no source
+                j["applied_on"] = _clean("applied_on", j.get("applied_on"))
             if not isinstance(j, dict) or set(cols) - set(j):
                 raise ValidationError("A job in the backup is incomplete")
             if not isinstance(j["id"], int) or j["id"] in ids:

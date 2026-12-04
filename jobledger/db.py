@@ -85,6 +85,8 @@ SCHEMA = [
     ALTER TABLE events_v4 RENAME TO events;
     CREATE INDEX events_job ON events (job_id, at);
     """,
+    # version 5: the application date supplied by a spreadsheet
+    "ALTER TABLE jobs ADD COLUMN applied_on TEXT NOT NULL DEFAULT '';",
 ]
 
 
