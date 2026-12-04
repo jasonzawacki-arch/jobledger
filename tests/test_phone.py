@@ -55,6 +55,16 @@ class ServiceWorkerSource(unittest.TestCase):
                       "'./icon-512.png', './icon-maskable-512.png'];",
                       src)
 
+    def test_navigation_races_the_network_against_three_seconds(self):
+        # Issue #465: a slow or captive connection used to hold the launch on a blank screen until
+        # the browser's own timeout. Navigations now race the network against three seconds, answer
+        # from the saved index.html when the timer wins, and still refresh the cache from a late reply.
+        src = SW.read_text()
+        self.assertIn("Promise.race([network.catch(() => null), timeout])", src)
+        self.assertIn("setTimeout(() => resolve(null), 3000)", src)
+        self.assertIn("caches.match('./index.html').then((r) => r || caches.match('./'))", src)
+        self.assertIn("c.put('./index.html', copy)", src)
+
 
 class BuiltManifest(unittest.TestCase):
     """Install metadata and image files must agree in the built phone package."""
@@ -125,6 +135,60 @@ stores.set('jobledger-app-old', new Map([[base + 'index.html', new Response('old
 """
 
 
+NAVIGATION_CHECK = r"""
+// Runs src/pwa/sw-phone.js' navigate handler against a fake cache and a network we release by hand.
+const vm = require('node:vm');
+const fs = require('node:fs');
+const base = 'http://phone.test/app/';
+const cache = new Map([[base + 'index.html', new Response('<html>saved</html>')]]);
+const puts = [];
+const caches = {
+  open: async () => ({
+    put: async (u, r) => { const key = new URL(u, base).href; cache.set(key, r); puts.push(key); },
+  }),
+  match: async (req) => { const key = typeof req === 'string' ? new URL(req, base).href : req.url;
+    return cache.has(key) ? cache.get(key).clone() : undefined; },
+};
+let release;
+let timer;
+const delays = [];
+const handlers = {};
+const self = { addEventListener: (type, fn) => { handlers[type] = fn; }, registration: { scope: base },
+  clients: { claim: async () => {} } };
+const fetch = () => new Promise((resolve) => { release = resolve; });
+const ctx = { self, caches, fetch, Response, URL, location: new URL(base + 'sw.js'), console,
+  setTimeout: (fn, ms) => { delays.push(ms); timer = fn; return delays.length; },
+  clearTimeout: () => { timer = null; } };
+vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), ctx);
+const navigate = () => {
+  const ev = { request: { url: base, method: 'GET', mode: 'navigate' } };
+  handlers.fetch({ ...ev, respondWith: (p) => { ev.responded = p; } });
+  return ev.responded;
+};
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+(async () => {
+  const out = {};
+  const first = navigate();
+  out.delays = delays.slice();
+  timer();
+  out.saved = await first.then((r) => r.text());
+  out.putsAtTimeout = puts.slice();
+  release(new Response('<html>fresh</html>'));
+  await flush(); await flush();
+  out.putsAfterLate = puts.slice();
+  out.cacheAfterLate = await cache.get(base + 'index.html').text();
+  puts.length = 0;
+  const second = navigate();
+  release(new Response('<html>fresh2</html>'));
+  out.inTime = await second.then((r) => r.text());
+  await flush(); await flush();
+  out.putsInTime = puts.slice();
+  out.cacheInTime = await cache.get(base + 'index.html').text();
+  console.log(JSON.stringify(out));
+})().catch((err) => { console.error(err); process.exit(1); });
+"""
+
+
 class ServiceWorkerInstall(unittest.TestCase):
     """Runs the built phone worker in node: install with one icon missing, then offline navigation (Issue #216)."""
 
@@ -139,6 +203,25 @@ class ServiceWorkerInstall(unittest.TestCase):
         self.assertRegex(out["cacheNames"][0], r"^jobledger-app-.+")  # the cache name carries the build version
         self.assertEqual(out["offlineNavigation"], "<html>app</html>")
         self.assertFalse(out["oldCacheKept"])  # activate deletes the previous version's cache
+
+
+class ServiceWorkerNavigation(unittest.TestCase):
+    """Runs the phone worker's navigate handler with a fake clock, cache and network (Issue #465)."""
+
+    @unittest.skipUnless(shutil.which("node"), "needs `node`")
+    def test_navigation_falls_back_after_the_timeout_and_refreshes_the_cache(self):
+        import subprocess
+        proc = subprocess.run(["node", "-e", NAVIGATION_CHECK, str(SW)], capture_output=True, text=True, timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        out = json.loads(proc.stdout)
+        self.assertEqual(out["delays"], [3000])  # the navigation waits three seconds, then answers
+        self.assertEqual(out["saved"], "<html>saved</html>")  # the timer won: the saved app is served
+        self.assertEqual(out["putsAtTimeout"], [])  # the stalled request has not refreshed anything yet
+        self.assertEqual(out["putsAfterLate"], ["http://phone.test/app/index.html"])  # the late reply still caches
+        self.assertEqual(out["cacheAfterLate"], "<html>fresh</html>")
+        self.assertEqual(out["inTime"], "<html>fresh2</html>")  # a timely reply is served as before
+        self.assertEqual(out["putsInTime"], ["http://phone.test/app/index.html"])
+        self.assertEqual(out["cacheInTime"], "<html>fresh2</html>")
 
 
 @unittest.skipUnless(sync_playwright and (APP / "index.html").exists(), "needs playwright and `npm run build`")
