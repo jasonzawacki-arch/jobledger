@@ -294,6 +294,36 @@ class UI(unittest.TestCase):
         self.assertGreaterEqual(pg.locator(".req mark").count(), 1)
         self.assertEqual(self.errors, [])
 
+    def test_resume_draft_survives_tab_switch_but_not_reload(self):
+        pg = self.page()
+        pg.click("[data-view=data]")
+        draft = "- Draft resume text that has not been saved"
+        pg.fill("[data-resume-form] textarea", draft)
+        self.assertEqual(pg.locator("[data-resume-unsaved]").inner_text(), "Not saved yet")
+        pg.click("[data-view=board]")
+        pg.click("[data-view=data]")
+        self.assertEqual(pg.locator("[data-resume-form] textarea").input_value(), draft)
+        self.assertEqual(pg.locator("[data-resume-unsaved]").inner_text(), "Not saved yet")
+        pg.reload()
+        pg.wait_for_selector(".board")
+        pg.click("[data-view=data]")
+        self.assertEqual(pg.locator("[data-resume-form] textarea").input_value(), "")
+        self.assertEqual(pg.locator("[data-resume-unsaved]").count(), 0)
+        self.assertEqual(self.errors, [])
+
+    def test_typing_resume_keeps_focus_and_every_keystroke(self):
+        # Real keystrokes, not fill(): the first character must not re-render the page and drop focus.
+        pg = self.page()
+        pg.click("[data-view=data]")
+        pg.click("[data-resume-form] textarea")
+        pg.evaluate("() => { window.__ta = document.querySelector('[data-resume-form] textarea'); }")
+        pg.keyboard.type("- Led a team of four")
+        self.assertEqual(pg.evaluate("() => document.activeElement === window.__ta"), True)
+        self.assertEqual(pg.evaluate("() => window.__ta === document.querySelector('[data-resume-form] textarea')"), True)
+        self.assertEqual(pg.locator("[data-resume-form] textarea").input_value(), "- Led a team of four")
+        self.assertEqual(pg.locator("[data-resume-unsaved]").inner_text(), "Not saved yet")
+        self.assertEqual(self.errors, [])
+
     def test_contacts_prep_and_draft(self):
         pg = self.page()
         self.add(pg, "Peopleco", "Analyst")
