@@ -198,8 +198,8 @@ function parseCsv(text: string): string[][] {
 /** Column names as a reader sees them in their spreadsheet, for import errors that name the cell to fix. */
 const CSV_LABELS: Record<string, string> = {
   company: 'Company', title: 'Title', location: 'Location', pay: 'Pay', url: 'URL', posted_on: 'Posted on',
-  description: 'Description', source: 'Source', stage: 'Stage', status: 'Status', follow_up_on: 'Follow up on',
-  created_utc: 'Created (UTC)',
+  description: 'Description', source: 'Source', stage: 'Stage', furthest_stage: 'Furthest stage', status: 'Status',
+  follow_up_on: 'Follow up on', days_in_stage: 'Days in stage', created_utc: 'Created (UTC)',
 };
 /** A row's field error, worded with its column name: "Company is required", not "company is required". */
 function columnError(field: string, message: string): string {
@@ -208,7 +208,7 @@ function columnError(field: string, message: string): string {
   return `${label} ${rest}`;
 }
 /** One CSV row, checked and ready to add: the values exactly as addJob takes them. */
-type ImportRow = { vals: Record<Editable, string>; follow: string | null; stage: number; status: string; created: number | null };
+type ImportRow = { vals: Record<Editable, string>; follow: string | null; stage: number; furthest: number; status: string; created: number | null; days: number | null };
 /** Issue #247: the created_utc cell exportCsv writes ("YYYY-MM-DD HH:MM", UTC) as epoch seconds, so an
  *  imported job keeps its age. Blank is null (the job is new as of now); anything else that is not a real
  *  date and time in that shape is refused, named by its column like every other cell (Issue #139). */
@@ -220,6 +220,15 @@ function createdUtc(cell: string): number | null {
     throw new Bad(columnError('created_utc', 'must be a date and time like 2026-01-31 14:05'));
   }
   return t / 1000;
+}
+/** Issue #418: the days_in_stage cell exportCsv writes — how long the job has been where it is — as a
+ *  number of days. Blank is null (the stage changed now), so an export from before the column existed
+ *  still imports; anything else that is not a number is refused, named by its column like every other
+ *  cell. The twin of _days_in_stage in jobledger/service.py; change the two together. */
+function daysInStage(cell: string): number | null {
+  if (!cell) return null;
+  if (!/^-?\d+(\.\d+)?$/.test(cell)) throw new Bad(columnError('days_in_stage', 'must be a number of days like 30'));
+  return Number(cell);
 }
 /** What makes two jobs the same one for an import (Issue #170): company, title and url, trimmed and
  *  case-insensitive. JSON keeps the three apart whatever characters a company or a title holds. */
@@ -627,9 +636,18 @@ export class Engine {
         // app does not recognise is named, never silently filed as Saved.
         const label = (r.stage || '').trim().toLowerCase(), si = STAGES.map((s) => s.toLowerCase()).indexOf(label);
         if (label && si < 0) throw new Bad(`Stage is not one of ${STAGES.join(', ')}`);
+        const stage = si < 0 ? 0 : si;
+        // Issue #418: furthest_stage says how far the job got before it closed, so Pulse's funnel
+        // counts it at that stage. A blank cell means it never went past where it is now; a cell that
+        // is not a stage, or one behind the job's own stage, is named like every other cell rather
+        // than skipped, so the funnel is never quietly wrong.
+        const flabel = (r.furthest_stage || '').trim().toLowerCase(), fi = STAGES.map((s) => s.toLowerCase()).indexOf(flabel);
+        if (flabel && fi < 0) throw new Bad(columnError('furthest_stage', `is not one of ${STAGES.join(', ')}`));
+        const furthest = fi < 0 ? stage : fi;
+        if (furthest < stage) throw new Bad(columnError('furthest_stage', 'cannot be before the stage'));
         const status = (r.status || 'active').trim().toLowerCase();
         if (status !== 'active' && !CLOSED.includes(status)) throw new Bad('Status must be active, rejected, withdrawn or ghosted');
-        rows.push({ vals, follow, stage: si < 0 ? 0 : si, status, created: createdUtc(r.created_utc || '') });
+        rows.push({ vals, follow, stage, furthest, status, created: createdUtc(r.created_utc || ''), days: daysInStage(r.days_in_stage || '') });
       } catch (e) {
         if (e instanceof Bad) throw new Bad(`Row ${n}: ${e.message}`);
         throw e;
@@ -665,18 +683,30 @@ export class Engine {
     // loop, so no error path can ever leave a partial import behind.
     const before = JSON.parse(JSON.stringify(this.d)) as Data;
     try {
-      for (const { vals, follow, stage, status, created } of fresh) {
+      for (const { vals, follow, stage, furthest, status, created, days } of fresh) {
         const firstEvent = this.d.events.length;
         const j = this.addJob({ ...vals, stage: Math.min(stage, 1), follow_up_on: follow });
         if (stage > 1) this.move(j.id, stage);
         if (status !== 'active') this.close(j.id, status);
+        const r = this.row(j.id);
+        // Issue #418: the furthest_stage cell keeps how far the job got before it closed, so Pulse's
+        // 'reached' funnel and response-rate counts carry on from the file instead of stopping at the
+        // stage it ended on. The row was checked above to be at or past the stage the job is at now,
+        // so this only ever raises the mark.
+        r.max_stage = Math.max(r.max_stage, furthest);
+        // Issue #418: a days_in_stage cell says how long the job has been where it is, so 'days here'
+        // carries on from the file instead of restarting at zero. A negative value (another device's
+        // clock running ahead, say) would land after now, so it is held to now like created_utc.
+        if (days !== null) { const now = this.now(); r.stage_changed_at = Math.min(now, now - days * DAY); }
         // Issue #247: a job exported with its created time keeps it, so idle days, the stale nudge and
         // the weekly applications chart carry on from the file instead of restarting at the import.
         // The file holds no later dates, so every event the import just wrote for the job takes the
         // same time. A time after now (another device's clock running ahead) is held to now.
         if (created !== null) {
-          const t = Math.min(created, this.now()), r = this.row(j.id);
-          r.created_at = r.stage_changed_at = t;
+          const t = Math.min(created, this.now());
+          r.created_at = t;
+          // a days_in_stage cell says exactly when this stage began, so it wins over the created time
+          if (days === null) r.stage_changed_at = t;
           for (const e of this.d.events.slice(firstEvent)) if (e.job_id === j.id) e.at = t;
         }
       }

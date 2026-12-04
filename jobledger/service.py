@@ -41,7 +41,8 @@ CONTACT_COLS = ("id", "name", "role", "email", "last_contacted_on")
 # the one cell to fix. A blank stage cell means Saved; anything else is named, never guessed at.
 IMPORT_LABELS = {"company": "Company", "title": "Title", "location": "Location", "pay": "Pay", "url": "URL",
                  "posted_on": "Posted on", "description": "Description", "source": "Source",
-                 "stage": "Stage", "status": "Status", "follow_up_on": "Follow up on"}
+                 "stage": "Stage", "furthest_stage": "Furthest stage", "status": "Status",
+                 "follow_up_on": "Follow up on", "days_in_stage": "Days in stage"}
 
 
 class ValidationError(ValueError):
@@ -81,6 +82,18 @@ def _column_message(field: str, error: Exception) -> str:
     text = str(error)
     rest = text[len(field) + 1:] if text.startswith(field + " ") else text
     return f"{IMPORT_LABELS.get(field, field)} {rest}"
+
+
+def _days_in_stage(cell: str) -> Optional[float]:
+    """Issue #418: the days_in_stage cell export_csv writes — how long the job has been where it is —
+    as a number of days. Blank is None (the stage changed now), so an export from before the column
+    existed still imports; anything else that is not a number is refused, named by its column like
+    every other cell. The twin of daysInStage in src/engine/local.ts; change the two together."""
+    if not cell:
+        return None
+    if not re.fullmatch(r"-?\d+(\.\d+)?", cell):
+        raise ValidationError(_column_message("days_in_stage", "must be a number of days like 30"))
+    return float(cell)
 
 
 class Tracker:
@@ -665,20 +678,42 @@ class Tracker:
                 if label and label not in stage_names:
                     raise ValidationError(f"Stage is not one of {', '.join(STAGES)}")
                 stage = stage_names.index(label) if label in stage_names else 0
+                # Issue #418: furthest_stage says how far the job got before it closed, so Pulse's
+                # funnel counts it at that stage. A blank cell means it never went past where it is
+                # now; a cell that is not a stage, or one behind the job's own stage, is named like
+                # every other cell rather than skipped, so the funnel is never quietly wrong.
+                flabel = (r.get("furthest_stage") or "").strip().lower()
+                if flabel and flabel not in stage_names:
+                    raise ValidationError(_column_message("furthest_stage", f"is not one of {', '.join(STAGES)}"))
+                furthest = stage_names.index(flabel) if flabel in stage_names else stage
+                if furthest < stage:
+                    raise ValidationError(_column_message("furthest_stage", "cannot be before the stage"))
                 status = (r.get("status") or "active").strip().lower()
                 if status not in ("active", *CLOSED_REASONS):
                     raise ValidationError("Status must be active, rejected, withdrawn or ghosted")
+                days = _days_in_stage(r.get("days_in_stage") or "")
             except ValidationError as e:
                 raise ValidationError(f"Row {n}: {e}") from None
-            rows.append((vals, follow, stage, status))
+            rows.append((vals, follow, stage, furthest, status, days))
         if not rows:
             raise ValidationError("No jobs found in the file")
-        for vals, follow, stage, status in rows:
+        for vals, follow, stage, furthest, status, days in rows:
             j = self.add_job({**vals, "stage": min(stage, 1), "follow_up_on": follow})
             if stage > 1:
                 self.move(j["id"], stage)
             if status != "active":
                 self.close(j["id"], status)
+            # Issue #418: the furthest_stage cell keeps how far the job got before it closed, so the
+            # 'reached' funnel and response-rate counts carry on from the file instead of stopping at
+            # the stage it ended on; the days_in_stage cell keeps how long it had been where it is, so
+            # "days here" does not restart at zero. A negative value would land after now, so it is
+            # held to now.
+            with self.db.lock:
+                self.db.conn.execute("UPDATE jobs SET max_stage = MAX(max_stage, ?) WHERE id = ?", (furthest, j["id"]))
+                if days is not None:
+                    now = self.clock()
+                    self.db.conn.execute("UPDATE jobs SET stage_changed_at = ? WHERE id = ?",
+                                         (min(now, now - days * DAY), j["id"]))
         return {"imported": len(rows)}
 
     # ---- resume and matching
