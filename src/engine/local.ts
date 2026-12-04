@@ -416,9 +416,13 @@ export class Engine {
   }
   addNote(id: number, text: unknown) {
     if (typeof text !== 'string' || !text.trim()) throw new Bad('A note cannot be empty');
-    if (text.length > 2000) throw new Bad('A note can be up to 2000 characters');
+    // Issue #382: the 2000-character limit counts the trimmed text — the note that is saved — so the
+    // newline a phone keyboard leaves behind never costs a character. The twin of add_note in
+    // jobledger/service.py; change the two together.
+    const note = text.trim();
+    if (note.length > 2000) throw new Bad('A note can be up to 2000 characters');
     const r = this.row(id);
-    this.event(id, 'note', text.trim()); this.touch(r);
+    this.event(id, 'note', note); this.touch(r);
     return this.getJob(id);
   }
 
