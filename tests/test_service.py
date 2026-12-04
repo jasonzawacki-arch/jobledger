@@ -5,7 +5,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import csv, datetime as dt, io, json, unittest, zoneinfo
 from jobledger.db import Database
-from jobledger.service import DAY, NotFound, Tracker, ValidationError
+from jobledger.service import DAY, NotFound, Tracker, ValidationError, download_name
 from jobledger.reminders import details, interview_details, _posting_line
 
 T0 = 1_800_000_000.0  # fixed start
@@ -170,6 +170,36 @@ class Rules(unittest.TestCase):
             tomorrow_utc = dt.datetime.fromtimestamp(c(), dt.timezone.utc).date().isoformat()
             t.update_job(j["id"], {"follow_up_on": tomorrow_utc})
             self.assertEqual(t.get_job(j["id"])["follow_up_due"], expect, tz)
+
+    def test_download_name_pins_n_jobs_for_one_or_more(self):
+        # Issue #411: the name builder takes the day and the job count (closed jobs included by the
+        # callers) and writes 1 job as "1job": jobledger-backup-2026-12-03-1job.json.
+        d = dt.date(2026, 12, 3)
+        self.assertEqual(download_name("backup", d, 1), "jobledger-backup-2026-12-03-1job.json")
+        self.assertEqual(download_name("backup", d, 0), "jobledger-backup-2026-12-03-0jobs.json")
+        self.assertEqual(download_name("backup", d, 4), "jobledger-backup-2026-12-03-4jobs.json")
+        self.assertEqual(download_name("export", d, 4), "jobledger-export-2026-12-03-4jobs.csv")
+        with self.assertRaises(ValueError):
+            download_name("other", d, 4)
+
+    def test_backup_and_export_names_use_local_day_and_total_count(self):
+        # Issue #411: the backup and the spreadsheet both carry the local day the download was made,
+        # not UTC's. T0 is 08:00 UTC = 03:00 the same day in New York; 18 hours later it is 02:00 UTC
+        # the next day but still 21:00 the evening before in New York, so a UTC builder writes
+        # tomorrow's date. Closed jobs count too: they ride in the backup and the spreadsheet.
+        ny = zoneinfo.ZoneInfo("America/New_York")
+        t, c = make(ny)
+        a = t.add_job({"company": "A", "title": "x", "stage": 1})
+        c.advance(18 / 24)
+        ny_day = dt.datetime.fromtimestamp(c(), ny).date()
+        utc_day = dt.datetime.fromtimestamp(c(), dt.timezone.utc).date()
+        self.assertNotEqual(ny_day, utc_day)  # the premise of the test: the two days differ here
+        self.assertEqual(t.backup_filename(), f"jobledger-backup-{ny_day.isoformat()}-1job.json")
+        self.assertEqual(t.export_filename(), f"jobledger-export-{ny_day.isoformat()}-1job.csv")
+        t.add_job({"company": "B", "title": "y"})
+        t.close(a["id"], "rejected")
+        self.assertTrue(t.backup_filename().endswith("-2jobs.json"), t.backup_filename())
+        self.assertTrue(t.export_filename().endswith("-2jobs.csv"), t.export_filename())
 
 
 class Search(unittest.TestCase):

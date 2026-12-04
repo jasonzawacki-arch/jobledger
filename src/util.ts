@@ -1,16 +1,32 @@
 const ENT: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 export const esc = (s: unknown): string => String(s ?? '').replace(/[&<>"']/g, (c) => ENT[c]);
-export const shortDate = (epochSeconds: number): string =>
-  new Date(epochSeconds * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+/** A history entry's date: "Dec 3" in the current year, "Dec 3, 2025" in any other, so a search
+ *  that spans New Year reads unambiguously. */
+export const shortDate = (epochSeconds: number): string => {
+  const d = new Date(epochSeconds * 1000);
+  const sameYear = d.getFullYear() === new Date().getFullYear();
+  return d.toLocaleDateString(undefined, sameYear ? { month: 'short', day: 'numeric' } : { month: 'short', day: 'numeric', year: 'numeric' });
+};
+/** The same instant with its year always named — the full date behind a short one (its title). */
+export const fullDate = (epochSeconds: number): string =>
+  new Date(epochSeconds * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 export const isoDay = (iso: string): string => {
   const [y, m, d] = iso.split('-').map(Number);
   return new Date(y, m - 1, d).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 };
 export const safeUrl = (u: string): string => (/^https?:\/\//i.test(u) ? u : '');
+/** A tile's initial: the first letter or digit of the trimmed name as one whole code point, so a name
+ *  starting with an emoji or a rare-script character is never split into half a glyph ('🚀 Rocketry' ->
+ *  'R, 'élan' -> 'É', '(stealth) Labs' -> 'S'), or '?' when the name has no letter or digit at all. */
+export const initial = (company: string): string => {
+  const first = Array.from(company.trim()).find((c) => /[\p{L}\p{N}]/u.test(c));
+  // Upper-casing can expand one letter into several ('ß' -> 'SS'); the tile holds a single glyph.
+  return first ? Array.from(first.toUpperCase())[0] : '?';
+};
 const HUES = [222, 168, 28, 285, 340];
 export const tile = (company: string, id: number): string => {
   const h = HUES[id % 5];
-  return `<span class="mono-tile" style="--tile-bg:hsl(${h} 70% 92%);--tile-fg:hsl(${h} 55% 30%)" aria-hidden="true">${esc(company.trim()[0]?.toUpperCase() ?? '?')}</span>`;
+  return `<span class="mono-tile" style="--tile-bg:hsl(${h} 70% 92%);--tile-fg:hsl(${h} 55% 30%)" aria-hidden="true">${esc(initial(company))}</span>`;
 };
 export const plural = (n: number, one: string, many = one + 's'): string => `${n} ${n === 1 ? one : many}`;
 /** "2026-10-24T14:30" (local wall-clock time) -> "Sat, Oct 24, 2:30 PM" */

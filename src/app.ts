@@ -1,8 +1,9 @@
 import { api, ApiError, getAiKey, getToken, setAiKey, setToken } from './api';
+import { dataKept } from './engine/store';
 import { FREE_JOB_CAP, isPro, restoreGateMessage } from './pro';
 import { CLOSED_LABEL, Job, Match, Pulse, Rewrite, SOURCES, STAGES } from './types';
 import { checkForUpdate, snoozeVersion, ReleaseInfo } from './update';
-import { calLink, esc, haptic, userTimeZone, isoDay, plural, safeUrl, shortDate, tile, whenLocal } from './util';
+import { calLink, esc, fullDate, haptic, userTimeZone, isoDay, plural, safeUrl, shortDate, tile, whenLocal } from './util';
 
 /** Which build this is: served by the Python server, the installable phone app, the demo, or the Play build. */
 const BUILD: 'server' | 'phone' | 'demo' | 'play' = ((window as unknown as { __JL_MODE__?: string }).__JL_MODE__ as 'phone' | 'demo' | 'play') || 'server';
@@ -34,6 +35,7 @@ const MODE: 'server' | 'phone' | 'demo' | 'play' = BUILD === 'phone' && REMOTE ?
 type View = 'board' | 'job' | 'pulse' | 'data';
 interface State {
   view: View; jobs: Job[]; sel: number | null; detail: Job | null; pulse: Pulse | null; match: Match | null; resume: string;
+  resumeDraft: boolean;
   showClosed: boolean; form: 'add' | 'edit' | null; confirmDelete: boolean; pendingRestore: any | null; confirmErase: boolean;
   needToken: boolean; error: string; importError: string; loaded: boolean; moveMenu: number | null; boardStage: number | null;
   rewrites: Record<string, Rewrite | 'busy'>; draft: boolean;
@@ -41,7 +43,7 @@ interface State {
   duplicateContact: { id: number; name: string } | null;
 }
 const S: State = {
-  view: 'board', jobs: [], sel: null, detail: null, pulse: null, match: null, resume: '', showClosed: false, form: null,
+  view: 'board', jobs: [], sel: null, detail: null, pulse: null, match: null, resume: '', resumeDraft: false, showClosed: false, form: null,
   confirmDelete: false, pendingRestore: null, confirmErase: false, needToken: false, error: '', importError: '', loaded: false, moveMenu: null, boardStage: null, rewrites: {}, draft: false,
   query: '', hits: null, whereError: false, duplicateContact: null,
 };
@@ -158,6 +160,15 @@ const plusDaysIso = (days: number): string => {
   t.setDate(t.getDate() + days);
   return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
 };
+/** Issue #411: the name a download saves as. It carries the day the file was made — the viewer's
+ *  own local day, not UTC's — and how many jobs it holds, closed ones included: a second backup
+ *  never lands as "jobledger-backup (1).json" with nobody able to tell which is newest when
+ *  restoring on a new phone, and one job reads "1job". Mirrors download_name() in
+ *  jobledger/service.py; change the two together. */
+function downloadName(kind: 'backup' | 'export', day: string, jobs: number): string {
+  const ext = kind === 'backup' ? 'json' : 'csv';
+  return `jobledger-${kind}-${day}-${jobs}job${jobs === 1 ? '' : 's'}.${ext}`;
+}
 /** Issue #311 (DESIGN W1, fewer taps): the add-interview date-time prefilled with the next weekday at
  *  10:00 in the viewer's own local time, as a datetime-local value. "Next weekday" is the day after
  *  today, so a Friday or a Saturday lands on Monday (the weekend is skipped); the person can still
@@ -210,7 +221,9 @@ async function guard<T>(fn: () => Promise<T>): Promise<T | undefined> {
 async function refresh(): Promise<void> {
   const q = S.query.trim();
   const [jobs, pulse, resume, hits] = await Promise.all([api.jobs(), api.pulse(), api.resume(), q ? api.search(q) : Promise.resolve(null)]);
-  S.jobs = jobs; S.pulse = pulse; S.resume = resume.text; S.loaded = true;
+  S.jobs = jobs; S.pulse = pulse;
+  if (!S.resumeDraft) S.resume = resume.text;
+  S.loaded = true;
   if (q === S.query.trim()) S.hits = hits ? new Set(hits.ids) : null;
   if (S.sel !== null) {
     if (!jobs.some((j) => j.id === S.sel)) { S.sel = null; S.detail = null; S.match = null; if (S.view === 'job') S.view = 'board'; }
@@ -436,6 +449,19 @@ function reminderPanel(j: Job): string {
    reads exactly like a new one — nothing is rewritten, and the key stays in the stored event. */
 const LEGACY_EVENT_TEXT: Record<string, string> = { 'No response. Marked as ghosted.': 'No response.' };
 const eventText = (text: string): string => LEGACY_EVENT_TEXT[text] ?? text;
+/* Issue #366 (SPEC W3): the job view opens on the one thing to do next, so what needs attention
+   reads in two seconds. In order: the next upcoming interview, then the follow-up date — worded
+   "Follow up now" once that day is here or past — and nothing at all for a job with neither, so
+   the line is hidden rather than shown empty. Closed jobs are off the board and get no line. The
+   words carry the meaning (plain text and the shared date formatters), never colour alone. */
+function nextLine(j: Job): string {
+  if (j.closed_reason) return '';
+  let what: string;
+  if (j.next_interview) what = `Interview ${esc(whenLocal(j.next_interview))}`;
+  else if (j.follow_up_on) what = j.follow_up_on <= todayIso() ? 'Follow up now' : `Follow up ${esc(isoDay(j.follow_up_on))}`;
+  else return '';
+  return `<p class="next" data-next><span class="mono mute">Next</span> <b>${what}</b></p>`;
+}
 function jobView(): string {
   const j = S.detail;
   if (!j) return `<div class="empty">Pick a job from the board to see its details.</div>`;
@@ -446,12 +472,15 @@ function jobView(): string {
   const del = S.confirmDelete
     ? `<div class="confirm" role="alert"><span>Delete this job and its whole history? This cannot be undone.</span><button class="btn danger" data-delete-yes>Delete</button><button class="btn" data-delete-no>Keep it</button></div>`
     : `<button class="btn danger" data-delete>Delete job</button>`;
-  const events = (j.events ?? []).map((e) => `<li><span class="mono mute">${shortDate(e.at)}</span><span class="pt"></span><span>${esc(eventText(e.text))}${e.kind === 'note' ? ' <span class="mono mute kind">note</span>' : ''}</span></li>`).join('');
+  // Issue #331: an event from an earlier year names its year, so a timeline that spans New Year
+  // reads unambiguously; the full date is on the element's title either way.
+  const events = (j.events ?? []).map((e) => `<li><span class="mono mute" title="${esc(fullDate(e.at))}">${shortDate(e.at)}</span><span class="pt"></span><span>${esc(eventText(e.text))}${e.kind === 'note' ? ' <span class="mono mute kind">note</span>' : ''}</span></li>`).join('');
   // Issue #71: one tap advances the job a stage from the job view too (SPEC W1/Req. 9).
   // Offers have nowhere left to go and closed jobs are off the board, so it is omitted for both.
   const advance = !j.closed_reason && j.stage < STAGES.length - 1
     ? `<div class="btns"><button class="btn pri advance" data-advance>Move to ${STAGES[j.stage + 1]}</button></div>` : '';
   return `<button class="back" data-go="board">&larr; Back to board</button>
+  ${nextLine(j)}
   ${S.form === 'edit' ? jobForm(j) : ''}
   <section class="hero">
     <div class="hero-top"><div class="ch" style="gap:14px">${tile(j.company, j.id)}<span><span class="mono mute">${esc(j.company)}</span><h2>${esc(j.title)}</h2></span></div>
@@ -612,6 +641,7 @@ function dataView(): string {
         : MODE === 'play' ? 'Everything is saved in the app on this device. Nothing is sent anywhere. Download a backup now and then: it is your copy if the phone is lost or the app data is cleared.'
         : 'This is a preview with sample data. Changes stay on this page until you reload, and nothing is saved.'}</p>
       ${backupWhen}${backupNudge}
+      ${MODE === 'phone' || MODE === 'play' ? `<p class="hint keep-hint">${dataKept() ? 'Your data is protected from automatic clean-up.' : 'Your browser may clear this data if the phone runs low on space. Export a backup now and then.'}</p>` : ''}
       <div class="btns"><button class="btn" data-export-csv>Export CSV</button><button class="btn" data-backup>Download backup (JSON)</button></div>
       <h3>Follow-up reminders</h3>
       <p class="hint" style="margin:0">One calendar file with a 9:00 AM event and alert for every open job's follow-up (your date, or the day its idle nudge fires). Import it into Google Calendar on the web, Outlook or Apple Calendar so reminders reach you while JobLedger is closed. Importing again updates events in calendars that support it.</p>
@@ -621,7 +651,7 @@ function dataView(): string {
       <label class="f"><span class="sr">CSV file</span><input type="file" accept=".csv,text/csv" data-import-file></label>
       ${S.importError ? `<p class="err" role="alert" data-import-error>${esc(S.importError)}</p>` : ''}
       <h3>Restore from a backup</h3>
-      <p class="hint" style="margin:0">Restoring replaces all current jobs and history with the file's contents.</p>
+      <p class="hint" style="margin:0">Restoring replaces all current jobs and history with the file's contents. Any file name works — JobLedger names its own backups by date and job count, but a renamed copy restores the same.</p>
       <label class="f"><span class="sr">Backup file</span><input type="file" accept="application/json,.json" data-restore-file></label>
       ${pr ? `<div class="confirm" role="alert"><span>Replace everything with this backup (${pr.jobs.length} jobs)?${gsync()?.state.on ? ' <b>Sync is on:</b> the restored file replaces the data on this device only. The next sync reconciles with your Drive copy — newer changes from your other devices win over the restored file, and jobs deleted there stay deleted. Restoring never pushes the backup over newer synced changes.' : ''}${restoreGate ? ' ' + esc(restoreGate) : ''}</span><button class="btn danger" data-restore-yes>Replace my data</button><button class="btn" data-restore-no>Cancel</button></div>` : ''}
       ${S.error ? `<p class="err" role="alert">${esc(S.error)}</p>` : ''}
@@ -633,7 +663,7 @@ function dataView(): string {
     <form class="panel" data-resume-form><h3>Your resume</h3>
       <p class="hint" style="margin:0">Paste your resume, one accomplishment per line (bullets are fine). It is stored only in your database and is used for matching on each job.</p>
       <label class="f"><span class="sr">Resume text</span><textarea name="text" rows="9" maxlength="40000">${esc(S.resume)}</textarea></label>
-      <div class="btns"><button class="btn pri" type="submit">Save resume</button></div></form>
+      <div class="btns"><button class="btn pri" type="submit">Save resume</button>${S.resumeDraft ? '<span class="hint" data-resume-unsaved>Not saved yet</span>' : ''}</div></form>
     ${BUILD === 'play' ? '' : `<form class="panel" data-key-form><h3>Wording suggestions (optional)</h3>
       <p class="hint" style="margin:0">Off by default and free. If you add your own Anthropic API key, a button appears under each matched requirement that asks Claude to reword that one resume line. Each suggestion costs a fraction of a cent on your own account. The key is kept in this browser and sent only with those requests.</p>
       <label class="f">API key<input name="key" type="password" autocomplete="off" placeholder="${getAiKey() ? 'A key is saved in this browser' : 'sk-ant-…'}"></label>
@@ -659,6 +689,28 @@ function gate(): string {
 let focusNext: (() => void) | null = null;
 const focusView = (): void => { focusNext = () => viewEl.focus(); };
 const focusSelector = (sel: string): void => { focusNext = () => document.querySelector<HTMLElement>(sel)?.focus(); };
+/* Issue #413: closing the Add job or Edit details form (Cancel or Escape) hands focus back to the button that opened it. */
+function closeForm(): void {
+  focusSelector(S.form === 'edit' ? '[data-edit]' : '[data-add]');
+  S.form = null; S.error = '';
+}
+function openForm(form: 'add' | 'edit'): void {
+  S.form = form;
+  history.pushState({ jobledgerForm: form }, '');
+}
+function closeFormFromBack(): void {
+  if (S.form === null) return;
+  closeForm();
+  render();
+}
+/* Issue #413: a form is dirty once any field differs from the value it was rendered with (defaultValue / defaultSelected). */
+function formIsDirty(f: HTMLFormElement): boolean {
+  return [...f.elements].some((el) => {
+    if (el instanceof HTMLSelectElement) return [...el.options].some((o) => o.selected !== o.defaultSelected);
+    if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) return el.value !== el.defaultValue;
+    return false;
+  });
+}
 function render(): void {
   renderTabs();
   const refocus = focusNext;
@@ -768,14 +820,22 @@ document.addEventListener('click', async (ev) => {
   if (d.gsOff !== undefined) { gsync()?.off(); return; }
   if (d.gsCh) { void gsync()?.choose(d.gsCh); return; }
   if (d.view) {
+    if (S.form !== null) history.back();
     focusView();
     S.view = d.view as View; S.form = null; S.error = ''; S.whereError = false;
     if (S.view === 'job' && !S.detail && S.jobs.length) { await open((active()[0] ?? S.jobs[0]).id); return; }
     if (S.view === 'pulse') await guard(refresh);
   } else if (d.open) { markHintSeen(); await open(Number(d.open)); return; }
-  else if (d.go) { focusView(); S.view = d.go as View; S.form = null; }
-  else if (d.add !== undefined) { if (S.form === 'add') focusSelector('[data-add]'); else focusView(); S.form = S.form === 'add' ? null : 'add'; S.error = ''; }
-  else if (d.cancelForm !== undefined) { focusSelector(S.form === 'edit' ? '[data-edit]' : '[data-add]'); S.form = null; S.error = ''; }
+  else if (d.go) { if (S.form !== null) history.back(); focusView(); S.view = d.go as View; S.form = null; }
+  else if (d.add !== undefined) {
+    if (S.form === 'add') { closeForm(); history.back(); }
+    else { focusView(); openForm('add'); S.error = ''; }
+  }
+  else if (d.edit !== undefined && S.sel !== null) {
+    if (S.form === 'edit') { closeForm(); history.back(); }
+    else { focusView(); openForm('edit'); S.error = ''; }
+  }
+  else if (d.cancelForm !== undefined) { closeForm(); history.back(); }
   else if (d.toggleClosed !== undefined) S.showClosed = !S.showClosed;
   else if (d.searchClear !== undefined) { S.query = ''; S.hits = null; render(); document.querySelector<HTMLInputElement>('[data-search]')?.focus(); return; }
   else if (d.stage !== undefined && S.sel !== null) { await moveTo(S.sel, Number(d.stage)); return; }
@@ -821,7 +881,7 @@ document.addEventListener('click', async (ev) => {
     return;
   }
   else if (d.keyRemove !== undefined) { setAiKey(''); S.rewrites = {}; toast('Key removed.'); }
-  else if (d.exportCsv !== undefined) { if (await guard(async () => { await api.download('/api/export.csv', 'jobledger.csv'); return true; })) toast('Spreadsheet downloaded.'); return; }
+  else if (d.exportCsv !== undefined) { if (await guard(async () => { await api.download('/api/export.csv', downloadName('export', todayIso(), S.jobs.length)); return true; })) toast('Spreadsheet downloaded.'); return; }
   else if (d.usePhone !== undefined) { (window as unknown as { __JL_CONNECT__?: { useThisPhone: () => void } }).__JL_CONNECT__?.useThisPhone(); location.reload(); return; }
   else if (d.delInterview && S.sel !== null) { const j = await guard(() => api.delInterview(S.sel!, Number(d.delInterview))); if (j) { setDetail(j); toast('Interview removed.'); await reload(); } return; }
   else if (d.fillLink !== undefined) { await fillFromLink(t as HTMLButtonElement); return; }
@@ -841,7 +901,7 @@ document.addEventListener('click', async (ev) => {
   else if (d.backup !== undefined) {
     // Issue #212: a successful download records today as the last backup, so the Data tab can show
     // when it was made and stop nudging until it goes stale. The demo build stores nothing.
-    if (await guard(async () => { await api.download('/api/backup', 'jobledger-backup.json'); return true; })) {
+    if (await guard(async () => { await api.download('/api/backup', downloadName('backup', todayIso(), S.jobs.length)); return true; })) {
       if (MODE !== 'demo') { markBackup(); render(); }
       toast('Backup downloaded.');
     }
@@ -922,8 +982,9 @@ document.addEventListener('submit', async (ev) => {
     setAiKey(k); S.error = ''; toast('Key saved in this browser.'); render(); return;
   }
   if (f.matches('[data-resume-form]')) {
-    const r = await guard(() => api.saveResume(String(new FormData(f).get('text') || '')));
-    if (r) { S.resume = r.text; toast('Resume saved.'); }
+    const text = String(new FormData(f).get('text') || '');
+    const r = await guard(() => api.saveResume(text));
+    if (r) { S.resume = r.text; S.resumeDraft = false; toast('Resume saved.'); }
     await reload();
     return;
   }
@@ -1034,15 +1095,33 @@ async function runSearch(): Promise<void> {
 }
 document.addEventListener('input', (ev) => {
   const t = ev.target as HTMLInputElement;
+  if (t.matches('[data-resume-form] textarea')) {
+    S.resume = t.value;
+    S.resumeDraft = true;
+    // Add the note in place: render() rebuilds the whole page and would drop focus from the textarea.
+    if (!document.querySelector('[data-resume-unsaved]')) {
+      t.form?.querySelector('.btns')?.insertAdjacentHTML('beforeend', '<span class="hint" data-resume-unsaved>Not saved yet</span>');
+    }
+    return;
+  }
   if (!t.matches('[data-search]')) return;
   S.query = t.value;
   clearTimeout(searchTimer);
   searchTimer = window.setTimeout(runSearch, 150);
 });
+window.addEventListener('popstate', () => {
+  closeFormFromBack();
+});
 document.addEventListener('keydown', (ev) => {
   const t = ev.target as HTMLInputElement;
   if (ev.key === 'Escape' && t.matches('[data-search]') && t.value) { t.value = ''; S.query = ''; clearTimeout(searchTimer); void runSearch(); }
   else if (ev.key === 'Escape' && S.moveMenu !== null) { const id = S.moveMenu; S.moveMenu = null; render(); focusMoveButton(id); }
+  else if (ev.key === 'Escape' && S.form !== null) {
+    // Issue #413: Escape closes the open Add job or Edit details form, but only while nothing typed would be lost.
+    // Dirty forms stay open; the discard confirm (#332) is not merged yet, so Cancel remains the way to drop typed changes.
+    const f = document.querySelector<HTMLFormElement>(`form[data-form="${S.form}"]`);
+    if (f && !formIsDirty(f)) { closeForm(); history.back(); render(); }
+  }
   else if ((ev.key === 'Enter' || ev.key === ' ') && t.matches('[data-jump]')) { ev.preventDefault(); selectStage(Number(t.dataset.jump)); }
   else if (t.matches('[role="tab"]') && ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(ev.key)) {
     // ARIA tabs with manual activation: arrows move focus, Enter or Space (the button's click) switches the view.
@@ -1079,6 +1158,7 @@ document.addEventListener('drop', async (ev) => {
 // Sync: the panel follows its state; data that arrived from another device is shown at once.
 window.addEventListener('jobledger:sync', () => { if (S.view === 'data') render(); });
 window.addEventListener('jobledger:data', () => { void reload(); });
+window.addEventListener('jobledger:persist', () => { if (S.view === 'data') render(); });
 window.addEventListener('jobledger:save-failed', () => toast('This browser would not save your change. Check that it has storage space, then download a backup.'));
 
 /* Issue #239: the Add job shortcut in the web app manifest opens ./?add=1. Open the add-job form
@@ -1114,7 +1194,7 @@ if (MODE !== 'demo' && MODE !== 'play' && 'serviceWorker' in navigator && (locat
   try { applyTheme(localStorage.getItem('jobledger.theme') || 'system'); } catch { /* ignore */ }
   const shortcutView = takeTabShortcut();
   if (shortcutView) S.view = shortcutView;
-  if (takeAddShortcut()) S.form = 'add';
+  if (takeAddShortcut()) openForm('add');
   render();
   void checkUpdateAtBoot(); // Issue #26: at most daily, fail-silent; never blocks first paint
   await guard(refresh);

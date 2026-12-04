@@ -377,9 +377,16 @@ export class Engine {
     const s = Engine.stage(stage);
     const r = this.row(id);
     if (r.stage === s && r.closed_reason === null) return this.getJob(id);
-    const wasClosed = r.closed_reason !== null, from = r.stage;
-    r.stage = s; r.max_stage = Math.max(r.max_stage, s); r.closed_reason = null; r.stage_changed_at = r.updated_at = this.now();
-    this.event(id, wasClosed ? 'reopened' : 'stage', wasClosed ? `Reopened at ${STAGES[s]}.` : `Moved from ${STAGES[from]} to ${STAGES[s]}.`);
+    const reopened = r.closed_reason !== null, from = r.stage, n = this.now();
+    r.closed_reason = null;
+    r.updated_at = n;
+    // Issue #448: the /reopen route calls move with the job's own stage, so this branch also runs
+    // for a plain reopen. days_in_stage counts from the last real stage change, so it only restarts
+    // when a move lands on a different stage. max_stage is the furthest the job ever reached and
+    // is never lowered by either path. The twin of Tracker.move in jobledger/service.py; change
+    // the two together.
+    if (from !== s) { r.stage = s; r.max_stage = Math.max(r.max_stage, s); r.stage_changed_at = n; }
+    this.event(id, reopened ? 'reopened' : 'stage', reopened ? `Reopened at ${STAGES[s]}.` : `Moved from ${STAGES[from]} to ${STAGES[s]}.`);
     return this.getJob(id);
   }
   updateJob(id: number, p: unknown) {

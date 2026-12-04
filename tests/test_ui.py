@@ -237,6 +237,43 @@ class UI(unittest.TestCase):
         self.assertIn("No response. Marked as ghosted.", [e["text"] for e in json.loads(raw)["events"]])
         self.assertEqual(self.errors, [])
 
+    def test_timeline_dates_name_the_year_outside_the_current_one(self):
+        # Issue #331: a search that spans New Year puts events from two years in one timeline.
+        # An entry from an earlier year names its year so it cannot read as this year's; a
+        # current-year entry keeps "Dec 3" and gains nothing. Every entry carries its full date
+        # on the element's title, so the short text is never the only copy of the date.
+        import datetime as dt
+        pg = self.page()
+        year = dt.date.today().year
+        last_year = dt.datetime(year - 1, 12, 3, 12, tzinfo=dt.timezone.utc)
+        this_year = dt.datetime(year, 1, 5, 12, tzinfo=dt.timezone.utc)
+        stamp = int(this_year.timestamp())
+        job = {"id": 1, "company": "New Year Co", "title": "Analyst", "location": "", "pay": "", "url": "",
+               "posted_on": "", "description": "", "stage": 1, "max_stage": 1, "closed_reason": None,
+               "follow_up_on": None, "stage_changed_at": stamp, "created_at": stamp, "updated_at": stamp, "source": ""}
+        events = [{"id": 1, "job_id": 1, "at": int(last_year.timestamp()), "kind": "created", "text": "Applied last year."},
+                  {"id": 2, "job_id": 1, "at": stamp, "kind": "note", "text": "Checked in this year."}]
+        self.assertEqual(self.s.call("POST", "/api/restore", {"app": "jobledger", "version": 1, "jobs": [job], "events": events})[0], 200)
+        pg.reload(); pg.wait_for_selector(".board")
+        pg.click(".card >> text=New Year Co")
+        pg.wait_for_selector(".tl")
+        rows = pg.eval_on_selector_all(".tl li", """els => els.map((e) => ({
+          date: e.children[0].textContent.trim(),
+          title: e.children[0].getAttribute('title'),
+          text: e.textContent.trim(),
+        }))""")
+        old = next(r for r in rows if "Applied last year." in r["text"])
+        new = next(r for r in rows if "Checked in this year." in r["text"])
+        # the prior year is named in the text; this year's text stays month and day
+        self.assertIn("Dec 3", old["date"])
+        self.assertIn(str(year - 1), old["date"])
+        self.assertIn("Jan 5", new["date"])
+        self.assertNotIn(str(year), new["date"])
+        # both carry the full date on the title, year included
+        self.assertIn(str(year - 1), old["title"])
+        self.assertIn(str(year), new["title"])
+        self.assertEqual(self.errors, [])
+
     def test_resume_match_flow(self):
         pg = self.page()
         pg.click("[data-add]")
@@ -255,6 +292,36 @@ class UI(unittest.TestCase):
         self.assertEqual(pg.locator(".req .pill.bad").count(), 1)
         self.assertIn("Built Python APIs", pg.inner_text(".req .why"))
         self.assertGreaterEqual(pg.locator(".req mark").count(), 1)
+        self.assertEqual(self.errors, [])
+
+    def test_resume_draft_survives_tab_switch_but_not_reload(self):
+        pg = self.page()
+        pg.click("[data-view=data]")
+        draft = "- Draft resume text that has not been saved"
+        pg.fill("[data-resume-form] textarea", draft)
+        self.assertEqual(pg.locator("[data-resume-unsaved]").inner_text(), "Not saved yet")
+        pg.click("[data-view=board]")
+        pg.click("[data-view=data]")
+        self.assertEqual(pg.locator("[data-resume-form] textarea").input_value(), draft)
+        self.assertEqual(pg.locator("[data-resume-unsaved]").inner_text(), "Not saved yet")
+        pg.reload()
+        pg.wait_for_selector(".board")
+        pg.click("[data-view=data]")
+        self.assertEqual(pg.locator("[data-resume-form] textarea").input_value(), "")
+        self.assertEqual(pg.locator("[data-resume-unsaved]").count(), 0)
+        self.assertEqual(self.errors, [])
+
+    def test_typing_resume_keeps_focus_and_every_keystroke(self):
+        # Real keystrokes, not fill(): the first character must not re-render the page and drop focus.
+        pg = self.page()
+        pg.click("[data-view=data]")
+        pg.click("[data-resume-form] textarea")
+        pg.evaluate("() => { window.__ta = document.querySelector('[data-resume-form] textarea'); }")
+        pg.keyboard.type("- Led a team of four")
+        self.assertEqual(pg.evaluate("() => document.activeElement === window.__ta"), True)
+        self.assertEqual(pg.evaluate("() => window.__ta === document.querySelector('[data-resume-form] textarea')"), True)
+        self.assertEqual(pg.locator("[data-resume-form] textarea").input_value(), "- Led a team of four")
+        self.assertEqual(pg.locator("[data-resume-unsaved]").inner_text(), "Not saved yet")
         self.assertEqual(self.errors, [])
 
     def test_contacts_prep_and_draft(self):
@@ -929,6 +996,57 @@ class UI(unittest.TestCase):
         self.assertEqual(self.errors, [])
         pg.context.close()
 
+    def test_job_view_next_line(self):
+        # Issue #366 (SPEC W3): the job view opens on the one thing to do next — the next upcoming
+        # interview, else the follow-up date ('Follow up now' once that day is here or past), else
+        # nothing at all (the line is hidden). Closed jobs show no line. The words carry the meaning;
+        # the line is plain text with the shared date formatters, never colour alone.
+        import datetime as dt
+        pg = self.page()
+        # no interview, no follow-up date: the line is hidden rather than shown empty
+        self.add(pg, "Quiet Co", "Analyst")
+        pg.click(".card >> text=Quiet Co")
+        pg.wait_for_selector(".hero h2")
+        self.assertEqual(pg.locator("[data-next]").count(), 0)
+        pg.click("[data-go=board]")
+        # a future follow-up date reads its own date through the shared formatter, not a colour
+        future = dt.date.today() + dt.timedelta(days=10)
+        self.add_with_follow_up(pg, "Future Co", "Analyst", future.isoformat())
+        pg.click(".card >> text=Future Co")
+        pg.wait_for_selector("[data-next]")
+        self.assertIn("Follow up %s" % self.week_name(pg, future), pg.inner_text("[data-next]"))
+        self.assertEqual(pg.locator("[data-next] .pill").count(), 0)  # text, not a colour-only chip
+        pg.click("[data-go=board]")
+        # an overdue follow-up switches the wording to 'Follow up now'
+        self.add_with_follow_up(pg, "Overdue Co", "Analyst", "2020-01-01")
+        pg.click(".card >> text=Overdue Co")
+        pg.wait_for_selector("[data-next]")
+        line = pg.inner_text("[data-next]")
+        self.assertIn("Follow up now", line)
+        self.assertNotIn("2020", line)
+        pg.click("[data-go=board]")
+        # the next upcoming interview wins over a follow-up date, and follows the shared formatter
+        self.add(pg, "Interview Co", "Analyst")
+        pg.click(".card >> text=Interview Co")
+        pg.wait_for_selector("[data-interview-form]")
+        pg.fill("[data-interview-form] input[name=starts_at]", "2031-05-06T14:30")
+        pg.fill("[data-interview-form] input[name=label]", "Phone screen")
+        pg.click("[data-interview-form] button[type=submit]")
+        pg.wait_for_selector("text=Phone screen")
+        pg.fill("[data-fu]", future.isoformat())
+        pg.dispatch_event("[data-fu]", "change")
+        pg.wait_for_selector("#toast >> text=Follow-up date set.")
+        line = pg.inner_text("[data-next]")
+        self.assertIn("Interview", line)
+        self.assertIn("2:30", line)  # whenLocal formats 14:30 as 2:30
+        self.assertNotIn("Follow up", line)
+        # a closed job is off the board and gets no line, even with a future follow-up date
+        pg.click("[data-close=ghosted]")
+        pg.wait_for_selector(".banner")
+        self.assertEqual(pg.locator("[data-next]").count(), 0)
+        self.assertEqual(self.errors, [])
+        pg.context.close()
+
     def test_board_move_menu_keyboard_focus(self):
         # Issue #19: render() replaces the board DOM; opening/closing the Move
         # menu must not drop keyboard focus to <body>.
@@ -1008,6 +1126,72 @@ class UI(unittest.TestCase):
         self.assertTrue(pg.evaluate("document.activeElement.matches('[data-add]')"))
         self.assertEqual(self.errors, [])
 
+    def test_escape_closes_clean_add_and_edit_forms_and_returns_focus(self):
+        # Issue #413: Escape closes an open Add job or Edit details form when no field is dirty,
+        # and focus goes back to the button that opened it. A dirty form stays open with its text.
+        pg = self.page()
+        self.add(pg, "Esc Co", "Analyst")
+        pg.click("[data-col='1'] .cardbody")
+        pg.wait_for_selector(".hero h2")
+        pg.click("[data-go=board]")
+
+        pg.click("[data-add]")
+        pg.wait_for_selector("form[data-form=add]")
+        # The opening action leaves focus on #view, an ancestor of the form.
+        pg.keyboard.press("Escape")
+        pg.wait_for_selector("form[data-form=add]", state="detached")
+        self.assertTrue(pg.evaluate("document.activeElement.matches('[data-add]')"))
+
+        pg.click("[data-add]")
+        pg.wait_for_selector("form[data-form=add]")
+        pg.fill("form[data-form=add] input[name=company]", "Half typed")
+        pg.focus("form[data-form=add] input[name=company]")
+        pg.keyboard.press("Escape")
+        self.assertTrue(pg.locator("form[data-form=add]").is_visible())
+        self.assertEqual(pg.locator("form[data-form=add] input[name=company]").input_value(), "Half typed")
+        pg.click("form[data-form=add] [data-cancel-form]")
+        pg.wait_for_selector("form[data-form=add]", state="detached")
+
+        pg.click("[data-col='1'] .cardbody")
+        pg.wait_for_selector(".hero h2")
+        pg.click("[data-edit]")
+        pg.wait_for_selector("form[data-form=edit]")
+        pg.focus("form[data-form=edit] input[name=title]")
+        pg.keyboard.press("Escape")
+        pg.wait_for_selector("form[data-form=edit]", state="detached")
+        self.assertTrue(pg.evaluate("document.activeElement.matches('[data-edit]')"))
+
+        pg.click("[data-edit]")
+        pg.wait_for_selector("form[data-form=edit]")
+        pg.fill("form[data-form=edit] input[name=title]", "Changed title")
+        pg.focus("form[data-form=edit] input[name=title]")
+        pg.keyboard.press("Escape")
+        self.assertTrue(pg.locator("form[data-form=edit]").is_visible())
+        self.assertEqual(pg.locator("form[data-form=edit] input[name=title]").input_value(), "Changed title")
+        self.assertEqual(self.errors, [])
+
+    def test_android_back_closes_clean_add_and_edit_forms(self):
+        pg = self.page()
+        self.add(pg, "Back Co", "Analyst")
+        pg.click("[data-col='1'] .cardbody")
+        pg.wait_for_selector(".hero h2")
+        pg.click("[data-go=board]")
+
+        pg.click("[data-add]")
+        pg.wait_for_selector("form[data-form=add]")
+        pg.evaluate("history.back()")
+        pg.wait_for_selector("form[data-form=add]", state="detached")
+        self.assertTrue(pg.evaluate("document.activeElement.matches('[data-add]')"))
+
+        pg.click("[data-col='1'] .cardbody")
+        pg.wait_for_selector(".hero h2")
+        pg.click("[data-edit]")
+        pg.wait_for_selector("form[data-form=edit]")
+        pg.evaluate("history.back()")
+        pg.wait_for_selector("form[data-form=edit]", state="detached")
+        self.assertTrue(pg.evaluate("document.activeElement.matches('[data-edit]')"))
+        self.assertEqual(self.errors, [])
+
     def test_focus_on_job_add_and_restore_confirm(self):
         # Opening these views replaces #view's contents; focus must remain in the
         # view or move to a meaningful control instead of falling back to <body>.
@@ -1069,6 +1253,15 @@ class UI(unittest.TestCase):
         pg.focus("#strip div[data-jump='4']")
         pg.keyboard.press("Enter")
         self.assertEqual(pg.locator(".board .col:visible").get_attribute("aria-label"), "Offer")
+        # #422: the Pulse tab's due badge gets the same 12px floor; an overdue follow-up makes it show
+        self.add_with_follow_up(pg, "Due Co", "Role", "2020-01-01")
+        badge_fs = float(pg.evaluate("getComputedStyle(document.querySelector('[data-view=pulse] .tabcount')).fontSize").replace("px", ""))
+        self.assertGreaterEqual(badge_fs, 12, "tab count")
+        fit = pg.evaluate("(() => { const t = document.querySelector('[data-view=pulse]').getBoundingClientRect();"
+                          " const b = document.querySelector('[data-view=pulse] .tabcount').getBoundingClientRect();"
+                          " return [t.height, b.left >= t.left, b.right <= t.right, b.top >= t.top, b.bottom <= t.bottom]; })()")
+        self.assertGreaterEqual(fit[0], 48, "pulse tab height")
+        self.assertEqual(fit[1:], [True, True, True, True], "tab count fits inside the Pulse tab")
         # job view: stage steps reach the touch target too
         self.add(pg, "Phone Co", "Role")
         pg.click(".cardbody")
@@ -1081,6 +1274,8 @@ class UI(unittest.TestCase):
         pg2 = self.page(w=1280, h=900)
         btn_h2 = pg2.evaluate("document.querySelector('button.btn').getBoundingClientRect().height")
         self.assertLess(btn_h2, 44, "desktop button stays small")
+        badge_fs2 = float(pg2.evaluate("getComputedStyle(document.querySelector('[data-view=pulse] .tabcount')).fontSize").replace("px", ""))
+        self.assertEqual(badge_fs2, 11.5, "desktop tab count unchanged")
         snap2 = pg2.evaluate("getComputedStyle(document.querySelector('.board')).scrollSnapType")
         self.assertEqual(snap2, "none")
         self.assertEqual(self.errors, [])

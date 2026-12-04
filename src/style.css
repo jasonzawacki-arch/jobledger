@@ -106,6 +106,11 @@ h1, h2, h3 { font-family: var(--display); margin: 0; letter-spacing: -0.015em; t
 
 /* job */
 .back { border: 0; background: transparent; color: var(--accent); font-weight: 600; padding: 4px 0 10px; }
+/* Issue #366 (SPEC W3): the job view opens on the one thing to do next, above the hero. Plain text on
+   a flat --panel-2 surface — the words ("Follow up now", the interview time) carry the meaning, never
+   colour alone, and the line is hidden entirely when a job has nothing to do next. */
+.next { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; margin: 0 0 12px; padding: 9px 13px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; font-size: 14px; }
+.next b { font-weight: 600; overflow-wrap: anywhere; }
 .hero { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 18px; box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 16px; margin-bottom: 14px; }
 .hero-top { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; justify-content: space-between; }
 .hero-top .mono-tile { width: 50px; height: 50px; border-radius: 14px; font-size: 22px; }
@@ -199,6 +204,8 @@ mark { background: var(--accent-soft); color: var(--ink); border-radius: 4px; pa
   .mono { font-size: 12px; }
   .tl .kind { font-size: 12px; }
   .wk small { font-size: 12px; }
+  /* #422: the Pulse tab's due count is the number a person most needs to read, so it takes the same 12px floor */
+  .tabcount { font-size: 12px; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 
