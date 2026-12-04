@@ -1,9 +1,13 @@
-"""The phone engine's CSV export and import (src/engine/local.ts) keep a job's posting text (Issue #169).
-Runs the TypeScript in Node, like tests/test_matcher_parity.py. Skipped when Node is not installed."""
-import csv, io, json, shutil, subprocess, unittest
+"""Phone CSV round trips and spreadsheet import parity with the Python service."""
+import csv, io, json, os, shutil, subprocess, sys, unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))  # support running this test file directly
+from jobledger.db import Database  # noqa: E402
+from jobledger.service import Tracker, ValidationError  # noqa: E402
+
 NODE = shutil.which("node")
 T0 = 1_800_000_000  # the fixed clock tests/test_service.py starts from
 
@@ -11,7 +15,7 @@ T0 = 1_800_000_000  # the fixed clock tests/test_service.py starts from
 def job(**over):
     """One job row in backup shape, as the phone engine keeps it."""
     row = {"id": 1, "company": "Acme, Inc.", "title": "Analyst", "location": "", "pay": "", "url": "", "posted_on": "",
-           "description": "", "source": "", "stage": 1, "max_stage": 1, "closed_reason": None, "follow_up_on": None,
+           "description": "", "source": "", "applied_on": "", "stage": 1, "max_stage": 1, "closed_reason": None, "follow_up_on": None,
            "stage_changed_at": T0, "created_at": T0, "updated_at": T0}
     row.update(over)
     return row
@@ -34,6 +38,112 @@ class CsvRoundTrip(unittest.TestCase):
 
     def import_csv(self, text):
         return self.run_engine({"method": "importCsv", "data": data(), "args": [text]})[0]
+
+    def assert_imports_on_both(self, text, *new_jobs):
+        db = Database()
+        self.addCleanup(db.close)
+        previous = Tracker(db, lambda: T0 - 86400)
+        previous.add_job({"company": "Already tracked", "title": "Editor"})
+        saved = previous.backup()
+        expected = saved["jobs"] + list(new_jobs)
+
+        with self.subTest(engine="TypeScript"):
+            phone = self.run_engine({"method": "importCsv", "data": saved, "args": [text]})[0]
+            self.assertNotIn("error", phone)
+            self.assertEqual(phone["result"]["imported"], len(new_jobs))
+            self.assertEqual(phone["data"]["jobs"], expected)
+        with self.subTest(engine="Python"):
+            server = Tracker(db, lambda: T0)
+            self.assertEqual(server.import_csv(text)["imported"], len(new_jobs))
+            self.assertEqual(server.backup()["jobs"], expected)
+
+    def test_job_title_employer_link_import_the_same_jobs(self):
+        self.assert_imports_on_both(
+            'Job Title, Employer, Link\r\n'
+            'Data Analyst,"Northwind, Inc.",https://example.org/jobs/42\r\n'
+            'Designer,Contoso,https://example.org/jobs/19\r\n',
+            job(id=2, company="Northwind, Inc.", title="Data Analyst", url="https://example.org/jobs/42", stage=0, max_stage=0),
+            job(id=3, company="Contoso", title="Designer", url="https://example.org/jobs/19", stage=0, max_stage=0),
+        )
+
+    def test_application_date_headers_keep_the_date_on_both_engines(self):
+        for header in ("Date Applied", "Applied-Date", "Application Date", "applied_on"):
+            with self.subTest(header=header):
+                self.assert_imports_on_both(
+                    f"Job Title,Employer,Link,{header},Status,Posted On\r\n"
+                    "Designer,Northwind,https://example.org/7,2026-10-24,active,2026-10-19\r\n",
+                    job(id=2, company="Northwind", title="Designer", url="https://example.org/7",
+                        applied_on="2026-10-24", posted_on="2026-10-19", stage=0, max_stage=0),
+                )
+
+    def test_application_date_is_independent_of_the_phone_time_zone(self):
+        # Samoa skipped this day locally. A date from another country's sheet is still valid.
+        with patch.dict(os.environ, TZ="Pacific/Apia"):
+            self.assert_imports_on_both(
+                "Employer,Job Title,Date Applied\nNorthwind,Designer,2011-12-30\n",
+                job(id=2, company="Northwind", title="Designer", applied_on="2011-12-30", stage=0, max_stage=0),
+            )
+
+    def test_imported_application_date_survives_backup_restore_and_csv_export(self):
+        older = data(job(company="Already tracked"))
+        del older["jobs"][0]["applied_on"]  # phone data from before this column
+        text = "Employer,Job Title,Date Applied\nNorthwind,Designer,2026-10-24\n"
+        phone = self.run_engine({"method": "importCsv", "data": older, "args": [text]})[0]
+        self.assertNotIn("error", phone)
+        with Database() as db:
+            server = Tracker(db, lambda: T0)
+            server.restore(phone["data"])
+            restored = self.run_engine({"method": "restore", "data": older, "args": [server.backup()]})[0]
+            self.assertNotIn("error", restored)
+            exported = self.run_engine({"method": "exportCsv", "data": restored["data"]})[0]
+            for engine, sheet in (("Python", server.export_csv()), ("TypeScript", exported["result"])):
+                with self.subTest(engine=engine):
+                    dates = {r["company"]: r.get("applied_on") for r in csv.DictReader(io.StringIO(sheet))}
+                    self.assertEqual(dates, {"Already tracked": "", "Northwind": "2026-10-24"})
+
+    def test_invalid_application_date_rejects_the_whole_file(self):
+        text = "Employer,Job Title,Date Applied\nGood,Designer,2026-10-24\nBad,Analyst,2026-02-30\n"
+        error = "Row 3: Date Applied must be a date like 2026-10-24"
+        with Database() as db:
+            server = Tracker(db, lambda: T0)
+            server.add_job({"company": "Already tracked", "title": "Editor"})
+            saved = server.backup()
+            with self.subTest(engine="TypeScript"):
+                phone = self.run_engine({"method": "importCsv", "data": saved, "args": [text]})[0]
+                self.assertEqual(phone.get("error"), error)
+                self.assertEqual(phone["data"], saved)
+            with self.subTest(engine="Python"):
+                with self.assertRaises(ValidationError) as raised:
+                    server.import_csv(text)
+                self.assertEqual(str(raised.exception), error)
+                self.assertEqual(server.backup(), saved)
+
+    def test_spreadsheet_aliases_accept_case_spaces_and_dashes(self):
+        for headers in (
+            " Organization ,POSITION, Job-URL ,City,Salary,Found Via,Follow-Up",
+            "Organisation,Role,Posting URL,City,Compensation,Where-Found,Next Step Date",
+            "Employer,Job Title,Job-Link,Location,Pay,Source,Follow Up On",
+        ):
+            with self.subTest(headers=headers):
+                self.assert_imports_on_both(
+                    headers + ",Stage,Status\r\n"
+                    "Northwind,Designer,https://example.org/7,Albany,$70k,Referral,2027-01-20,Screen,withdrawn\r\n",
+                    job(id=2, company="Northwind", title="Designer", url="https://example.org/7",
+                        location="Albany", pay="$70k", source="Referral", follow_up_on="2027-01-20",
+                        stage=2, max_stage=2, closed_reason="withdrawn"),
+                )
+
+    def test_exact_header_wins_in_either_order_even_when_its_cell_is_blank(self):
+        for text in (
+            "Company,Employer,Role,Title,URL,Job Link,Next-Step-Date,Follow Up On,Date Applied,applied_on\n"
+            "Northwind,Other Co,Other Role,Designer,,invalid link,invalid date,2027-01-20,2026-10-24,\n",
+            "Employer,Company,Title,Role,Job Link,URL,Follow Up On,Next-Step-Date,applied_on,Date Applied\n"
+            "Other Co,Northwind,Designer,Other Role,invalid link,,2027-01-20,invalid date,,2026-10-24\n",
+        ):
+            with self.subTest(headers=text.splitlines()[0]):
+                self.assert_imports_on_both(
+                    text, job(id=2, company="Northwind", title="Designer", follow_up_on="2027-01-20", stage=0, max_stage=0),
+                )
 
     def test_description_round_trips_commas_quotes_and_line_breaks(self):
         desc = 'Requirements:\n- "Strong" SQL, Python\r\n- Ship, then measure\n\nAsk about the "on-call" week'

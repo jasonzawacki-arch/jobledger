@@ -8,6 +8,7 @@ import { gateMessage, importGateMessage, isPro } from '../pro';
 
 export interface JobRow {
   id: number; company: string; title: string; location: string; pay: string; url: string; posted_on: string; description: string; source: string;
+  applied_on?: string; // absent from older phone records
   stage: number; max_stage: number; closed_reason: string | null; follow_up_on: string | null; stage_changed_at: number; created_at: number; updated_at: number;
 }
 export interface EventRow { id: number; job_id: number; at: number; kind: string; text: string }
@@ -42,8 +43,8 @@ const CLOSED = ['rejected', 'withdrawn', 'ghosted'];
 const CLOSED_TEXT: Record<string, string> = { rejected: 'Rejected.', withdrawn: 'Withdrew the application.', ghosted: 'No response.' };
 /** close()'s history line for a reason — exported so tests can compare it with the Python service's. */
 export function closeEventText(reason: string): string { return CLOSED_TEXT[reason]; }
-const LIMITS: Record<string, number> = { company: 120, title: 160, location: 120, pay: 80, url: 500, posted_on: 10, description: 60000, source: 80 };
-const EDITABLE = ['company', 'title', 'location', 'pay', 'url', 'posted_on', 'description', 'source'] as const;
+const LIMITS: Record<string, number> = { company: 120, title: 160, location: 120, pay: 80, url: 500, posted_on: 10, applied_on: 10, description: 60000, source: 80 };
+const EDITABLE = ['company', 'title', 'location', 'pay', 'url', 'posted_on', 'applied_on', 'description', 'source'] as const;
 type Editable = typeof EDITABLE[number];
 const RESUME_LIMIT = 40000, IMPORT_MAX_ROWS = 2000, IMPORT_MAX_BYTES = 2_000_000;
 export const DEFAULT_PREP = [
@@ -228,11 +229,24 @@ function parseCsv(text: string): string[][] {
   return rows;
 }
 
+// Change this table together with CSV_HEADER_ALIASES in jobledger/service.py.
+// Canonical headers pass through as written.
+const CSV_HEADER_ALIASES = new Map<string, string>([
+  ['employer', 'company'], ['organization', 'company'], ['organisation', 'company'],
+  ['job_title', 'title'], ['position', 'title'], ['role', 'title'],
+  ['link', 'url'], ['job_url', 'url'], ['posting_url', 'url'], ['job_link', 'url'],
+  ['date_applied', 'applied_on'], ['applied_date', 'applied_on'], ['application_date', 'applied_on'],
+  ['city', 'location'],
+  ['salary', 'pay'], ['compensation', 'pay'],
+  ['found_via', 'source'], ['where_found', 'source'],
+  ['follow_up', 'follow_up_on'], ['next_step_date', 'follow_up_on'],
+]);
+
 /** Column names as a reader sees them in their spreadsheet, for import errors that name the cell to fix. */
 const CSV_LABELS: Record<string, string> = {
   company: 'Company', title: 'Title', location: 'Location', pay: 'Pay', url: 'URL', posted_on: 'Posted on',
   description: 'Description', source: 'Source', stage: 'Stage', status: 'Status', follow_up_on: 'Follow up on',
-  created_utc: 'Created (UTC)',
+  created_utc: 'Created (UTC)', applied_on: 'Date Applied',
 };
 /** A row's field error, worded with its column name: "Company is required", not "company is required". */
 function columnError(field: string, message: string): string {
@@ -300,6 +314,12 @@ export class Engine {
     if ((f === 'company' || f === 'title') && !s) throw new Bad(`${f} is required`);
     if (f === 'url' && s && !/^https?:\/\//i.test(s)) throw new Bad('url must start with http:// or https://');
     if (f === 'posted_on' && s && !isDate(s)) throw new Bad('posted_on must be a date like 2026-10-24');
+    if (f === 'applied_on' && s) {
+      // A spreadsheet's calendar date is independent of the importing phone's time zone.
+      const day = new Date(`${s}T00:00:00Z`);
+      const valid = day.getUTCFullYear() > 0 && day.toISOString().slice(0, 10) === s;
+      if (!valid) throw new Bad('applied_on must be a date like 2026-10-24');
+    }
     return s;
   }
   private follow(v: unknown): string | null {
@@ -337,7 +357,7 @@ export class Engine {
       else if (r.stage >= 1 && r.stage <= 3) { due = idle >= STALE; remind = isoDate(new Date((last + STALE * DAY) * 1000)); }
     }
     return {
-      id: r.id, company: r.company, title: r.title, location: r.location, pay: r.pay, url: r.url, posted_on: r.posted_on,
+      id: r.id, company: r.company, title: r.title, location: r.location, pay: r.pay, url: r.url, posted_on: r.posted_on, applied_on: r.applied_on ?? '',
       description: r.description, source: r.source, stage: r.stage, stage_name: STAGES[r.stage], max_stage: r.max_stage,
       closed_reason: r.closed_reason, follow_up_on: r.follow_up_on, reminder_on: remind, reminder_is_nudge: !!remind && !r.follow_up_on,
       next_interview: nxt, days_in_stage: Math.floor((n - r.stage_changed_at) / DAY), idle_days: idle, follow_up_due: due,
@@ -638,11 +658,11 @@ export class Engine {
     // Issue #169: the posting text travels with the export. Without it a spreadsheet round trip (or a new
     // phone) dropped every description, and the resume match that ran on it went blank. importCsv reads
     // the column back, and a file exported before this column existed still imports (the cell is blank).
-    const rows = [['company', 'title', 'location', 'pay', 'url', 'posted_on', 'source', 'description', 'stage', 'furthest_stage', 'status', 'follow_up_on', 'days_in_stage', 'created_utc']];
+    const rows = [['company', 'title', 'location', 'pay', 'url', 'posted_on', 'source', 'description', 'stage', 'furthest_stage', 'status', 'follow_up_on', 'days_in_stage', 'created_utc', 'applied_on']];
     for (const j of this.listJobs(true)) {
       rows.push([csvSafe(j.company), csvSafe(j.title), csvSafe(j.location), csvSafe(j.pay), csvSafe(j.url), j.posted_on, csvSafe(j.source), csvSafe(j.description), j.stage_name,
         STAGES[j.max_stage], j.closed_reason || 'active', j.follow_up_on || '', String(j.days_in_stage),
-        new Date(j.created_at * 1000).toISOString().slice(0, 16).replace('T', ' ')]);
+        new Date(j.created_at * 1000).toISOString().slice(0, 16).replace('T', ' '), j.applied_on]);
     }
     return rows.map((r) => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
   }
@@ -652,15 +672,21 @@ export class Engine {
     const table = parseCsv(text.replace(/^\ufeff/, ''));
     const header = table.shift();
     if (!header || !header.some((h) => h)) throw new Bad('The file has no header row');
-    const norm = header.map((h) => h.trim().toLowerCase().replace(/ /g, '_'));
-    if (!norm.includes('company') || !norm.includes('title')) throw new Bad('The first row must include company and title columns');
+    const headers = new Map<string, number>();
+    header.forEach((h, i) => { if (h) headers.set(h.trim().toLowerCase().replace(/[ -]+/g, '_'), i); });
+    const columns = new Map<string, number>();
+    for (const [name, index] of headers) {
+      const field = CSV_HEADER_ALIASES.get(name) ?? name;
+      if (name === field || !columns.has(field)) columns.set(field, index);
+    }
+    if (!columns.has('company') || !columns.has('title')) throw new Bad('The first row must include company and title columns');
     const rows: ImportRow[] = [];
     let n = 1;
     for (const raw of table) {
       n++;
       if (n - 1 > IMPORT_MAX_ROWS) throw new Bad(`Too many rows (limit ${IMPORT_MAX_ROWS})`);
       const r: Record<string, string> = {};
-      norm.forEach((k, i) => { if (header[i]) r[k] = csvUnsafe((raw[i] ?? '').trim()); });
+      for (const [field, index] of columns) r[field] = csvUnsafe((raw[index] ?? '').trim());
       if (!Object.values(r).some((v) => v)) continue;
       try {
         // Issue #139: a rejected import names the 1-based row and the column to fix, so a reader
