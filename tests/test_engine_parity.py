@@ -10,6 +10,8 @@
   every ics and Google Calendar link made from an HTTPS:// job.
 * Closing a job writes the same words into its history in both engines, and those words are what the
   person reads ("No response.") — never the stored key the CSV status cell keeps (Issue #294).
+* A note's 2000-character limit counts the trimmed text — the note that is saved — in both engines,
+  so the newline a phone keyboard leaves behind never costs a character (Issue #382).
 
 The TypeScript half is skipped when Node is not installed."""
 import json, shutil, subprocess, sys, unittest
@@ -305,6 +307,66 @@ class CloseEventTextParity(unittest.TestCase):
             self.assertNotIn("ghost", text.lower())
         # the button, pill and banner read 'No response'; the timeline entry says the same
         self.assertEqual(engine[self.REASONS.index("ghosted")], "No response.")
+
+
+@unittest.skipUnless(NODE, "needs node")
+class NoteLimitParity(unittest.TestCase):
+    """Issue #382: both engines measure the 2000-character note limit on the trimmed text — the note
+    that is saved — then store the trimmed text. A note of exactly 2000 characters plus the trailing
+    newline a phone keyboard leaves behind used to be refused although the saved note fits; 2001
+    trimmed characters is still refused, in the same words."""
+
+    CASES = ["a" * 1999, "a" * 2000, "a" * 2000 + "\n", "  " + "a" * 2000 + " \n",
+             "a" * 2001, "a" * 2000 + "b\n", "\n" + "a" * 2001, " \n\t "]
+
+    def _python(self, text):
+        db = Database()
+        self.addCleanup(db.close)
+        t = Tracker(db, lambda: CLOCK)
+        jid = t.add_job({"company": "Acme", "title": "Analyst"})["id"]
+        try:
+            got = t.add_note(jid, text)
+        except ValidationError as e:
+            return {"ok": False, "error": str(e)}
+        return {"ok": True, "note": next(e["text"] for e in got["events"] if e["kind"] == "note")}
+
+    def _engine(self):
+        # The real route, POST /api/jobs/1/notes, through the engine's own router: what a phone's
+        # note sheet answers is exactly what this returns.
+        script = (
+            "(async()=>{ const cases = " + json.dumps(self.CASES) + "; const out = [];\n"
+            "for (const text of cases) {\n"
+            "  const data = {app:'jobledger',version:1,jobs:[{id:1,company:'A',title:'x',location:'',pay:'',url:'',posted_on:'',description:'',source:'',stage:0,max_stage:0,closed_reason:null,follow_up_on:null,stage_changed_at:1,created_at:1,updated_at:1}],events:[],contacts:[],prep:[],interviews:[],resume:''};\n"
+            "  const e = new __engine.Engine(data, {now:()=>1800000000});\n"
+            "  const r = await e.handle('POST', '/api/jobs/1/notes', new URLSearchParams(), {text}, new Headers());\n"
+            "  if (r.status !== 201) { out.push({ok:false, error:(r.json||{}).error}); continue; }\n"
+            "  out.push({ok:true, note: r.json.events.filter(x=>x.kind==='note').map(x=>x.text)[0]});\n"
+            "}\n"
+            "console.log(JSON.stringify(out)); })();"
+        )
+        loader = r'''const vm=require('node:vm'),fs=require('node:fs'),path=require('node:path');
+const ts=require('typescript'),cache=new Map(); function load(p){if(cache.has(p))return cache.get(p).exports;const m={exports:{}};cache.set(p,m);const o=ts.transpileModule(fs.readFileSync(p,'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2020,module:ts.ModuleKind.CommonJS}}).outputText;const req=s=>load(path.resolve(path.dirname(p),s.replace(/\.js$/,'')+'.ts'));vm.runInThisContext('(function(exports,require,module){'+o+String.fromCharCode(10)+'})')(m.exports,req,m);return m.exports;} const __engine=load(process.argv[1]); ''' + script
+        out = subprocess.run([NODE, "-e", loader, str(ROOT / "src/engine/local.ts")], capture_output=True, text=True, timeout=120, cwd=ROOT)
+        if out.returncode:
+            raise AssertionError(out.stderr)
+        return json.loads(out.stdout)
+
+    def test_both_engines_measure_the_trimmed_text(self):
+        engine = self._engine()
+        self.assertEqual(len(engine), len(self.CASES))
+        for text, got in zip(self.CASES, engine):
+            with self.subTest(length=len(text), tail=text[-1:]):
+                self.assertEqual(got, self._python(text))  # same verdict, same words, same stored note
+        self.assertEqual(engine[0], {"ok": True, "note": "a" * 1999})
+        self.assertEqual(engine[1], {"ok": True, "note": "a" * 2000})
+        # 2000 characters plus the newline (and any spaces) a phone keyboard leaves behind: accepted,
+        # stored trimmed — this is the refusal Issue #382 reports
+        self.assertEqual(engine[2], {"ok": True, "note": "a" * 2000})
+        self.assertEqual(engine[3], {"ok": True, "note": "a" * 2000})
+        self.assertEqual(engine[4], {"ok": False, "error": "A note can be up to 2000 characters"})
+        self.assertEqual(engine[5], {"ok": False, "error": "A note can be up to 2000 characters"})
+        self.assertEqual(engine[6], {"ok": False, "error": "A note can be up to 2000 characters"})
+        self.assertEqual(engine[7], {"ok": False, "error": "A note cannot be empty"})
 
 
 if __name__ == "__main__":

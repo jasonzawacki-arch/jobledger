@@ -425,11 +425,15 @@ class Tracker:
     def add_note(self, job_id: int, text) -> dict:
         if not isinstance(text, str) or not text.strip():
             raise ValidationError("A note cannot be empty")
+        # Issue #382: the 2000-character limit counts the trimmed text — the note that is saved — so
+        # the newline a phone keyboard leaves behind never costs a character. The twin of addNote in
+        # src/engine/local.ts; change the two together.
+        text = text.strip()
         if len(text) > 2000:
             raise ValidationError("A note can be up to 2000 characters")
         with self.db.lock:
             self._row(job_id)
-            self._event(job_id, "note", text.strip())
+            self._event(job_id, "note", text)
             self._touch(job_id)
             return self.get_job(job_id)
 

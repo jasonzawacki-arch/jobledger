@@ -114,6 +114,28 @@ class Rules(unittest.TestCase):
         with self.assertRaises(ValidationError): t.add_note(j["id"], "x" * 2001)
         with self.assertRaises(NotFound): t.add_note(999, "hi")
 
+    def test_note_limit_counts_the_trimmed_text(self):
+        # Issue #382: the limit was measured on the untrimmed text, so a note of exactly 2000
+        # characters plus the trailing newline a phone keyboard leaves behind was refused with
+        # 'up to 2000 characters' although the saved note fits. The limit counts what is saved.
+        t, _ = make()
+        j = t.add_job({"company": "A", "title": "x"})
+        def note(): return next(e["text"] for e in t.get_job(j["id"])["events"] if e["kind"] == "note")
+        t.add_note(j["id"], "a" * 1999)
+        self.assertEqual(note(), "a" * 1999)
+        t.add_note(j["id"], "a" * 2000)
+        self.assertEqual(note(), "a" * 2000)
+        t.add_note(j["id"], "  " + "a" * 2000 + " \n")  # whitespace either side is not counted
+        self.assertEqual(note(), "a" * 2000)
+        for refused in ("a" * 2001, "a" * 2000 + "b\n", "\n" + "a" * 2001):
+            with self.assertRaises(ValidationError, msg=len(refused)) as cm:
+                t.add_note(j["id"], refused)
+            self.assertEqual(str(cm.exception), "A note can be up to 2000 characters")
+        with self.assertRaises(ValidationError) as cm:
+            t.add_note(j["id"], " \n\t ")
+        self.assertEqual(str(cm.exception), "A note cannot be empty")
+        self.assertEqual(note(), "a" * 2000)  # nothing refused was written
+
     def test_delete_cascades(self):
         t, _ = make()
         j = t.add_job({"company": "A", "title": "x"})
