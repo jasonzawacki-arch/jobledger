@@ -2,7 +2,7 @@
 server-connect / install-instructions / API-key / sync panels are hidden (N-5, Req. 6), the
 free-tier Pro gate fires at addJob in the Play build only (Req. 5), and no update check runs
 there (Req. 2, Issue #405). Skipped when Playwright or the built files are missing."""
-import functools, http.server, json, re, subprocess, threading, unittest
+import functools, http.server, json, re, subprocess, tempfile, threading, time, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -165,6 +165,42 @@ def backup_of(n, prefix="Bak"):
     } for i in range(n)]
     return {"app": "jobledger", "version": 1, "jobs": jobs, "events": [],
             "contacts": [], "prep": [], "interviews": [], "resume": ""}
+
+
+def demo_page_with(n):
+    """The built demo page, with its sample-data snapshot swapped for one holding n jobs, so the
+    demo shell can boot past the Play free tier. made_at is now, so the demo engine's date shift
+    is 0 and the n jobs are shown as they are. Callers skip when dist/preview.html is missing."""
+    preview = (ROOT / "dist" / "preview.html").read_text(encoding="utf-8")
+    snap = {"made_at": time.time(),
+            "backup": {**backup_of(n, prefix="Demo"), "exported_at": time.time()}}
+    page, count = re.subn(
+        r"window\.__JL_SNAPSHOT__ = .*?</script>",
+        lambda _m: "window.__JL_SNAPSHOT__ = " + json.dumps(snap) + ";</script>",
+        preview, count=1, flags=re.S,
+    )
+    if count != 1:
+        raise AssertionError("dist/preview.html no longer carries a window.__JL_SNAPSHOT__ script")
+    return page
+
+
+# Issue #560: the free-tier counter and the Add job gate warning live in the shared src/app.ts
+# (the counter is a hint in the toolbar under BUILD === 'play') and src/pro.ts (gateMessage /
+# restoreGateMessage), both used by the Play, phone, demo and server shells. These are the exact
+# strings the Play build renders; the other shells must never carry them.
+COUNTER_TEXT = "free tier:"        # the counter's prefix, e.g. "Free tier: 3/20 applications"
+COUNTER_OF_20 = "of 20"             # the readable form: 'n of 20'
+COUNTER_RATIO_RE = re.compile(r"free tier:\s*\d+\s*/\s*20", re.I)
+WARNING_MARKER = "free tier tracks"  # "The free tier tracks 20 applications ..." from gateMessage
+
+
+def assert_free_tier_absent(tc, where, toolbar, body):
+    """Neither the counter line nor the gate warning leaks into a non-Play shell."""
+    toolbar_l, body_l = toolbar.lower(), body.lower()
+    tc.assertNotIn(COUNTER_TEXT, toolbar_l, f"the {where} must not render the Play free-tier counter")
+    tc.assertNotIn(COUNTER_TEXT, body_l, f"the {where} must not carry the free-tier counter")
+    tc.assertNotIn(COUNTER_OF_20, body_l, f"the {where} must not carry 'of 20' text")
+    tc.assertNotIn(WARNING_MARKER, body_l, f"the {where} must not carry the free-tier warning")
 
 
 @unittest.skipUnless(sync_playwright and (PLAY / "index.html").exists(), "needs playwright and `npm run build`")
@@ -334,6 +370,97 @@ class Play(unittest.TestCase):
         self.assertIn("free tier", denied["error"].lower())
         self.assertFalse(self.errors, self.errors)
 
+    def test_free_tier_text_and_gate_warning_are_play_only(self):
+        # Issue #560: app.ts renders the interface for the server, the phone app, the demo and the
+        # Play build alike, so the "Free tier: <n>/20 applications" line on the board and the
+        # "The free tier tracks 20 applications ..." warning the Add job gate raises (pro.ts) must
+        # reach the Play build only. Each shell is booted with 25 jobs — one past the cap so a leak
+        # lands the exact text on the page — and none may carry the counter or the warning; the
+        # Play shell then has to show the same counter over 25/20 and raise the gate warning on the
+        # 26th add.
+
+        # ---- phone app: 25 jobs on the built static bundle, no gate anywhere
+        phone = Static(PHONE)
+        try:
+            ctx = self.browser.new_context(viewport={"width": 390, "height": 844}, service_workers="allow")
+            try:
+                pg = ctx.new_page()
+                pg.on("pageerror", lambda e: self.errors.append(str(e)))
+                pg.goto(phone.base); pg.wait_for_selector(".board")
+                self.assertTrue(all(r["status"] == 201 for r in add_jobs(pg, 25)), "the phone build adds 25 jobs whole")
+                wait_saved(pg, 25)
+                pg.reload(); pg.wait_for_selector(".card")
+                self.assertEqual(job_count(pg), 25, "the phone build holds 25 jobs")
+                assert_free_tier_absent(self, "phone build",
+                    pg.evaluate("document.querySelector('.toolbar').innerText"),
+                    pg.evaluate("document.body.innerText"))
+            finally:
+                ctx.close()
+        finally:
+            phone.stop()
+
+        # ---- demo shell: 25 jobs from a swapped sample-data snapshot, nothing saved, no gate
+        if not (ROOT / "dist" / "preview.html").exists():
+            self.skipTest("run preview/build_preview.py to cover the demo shell")
+        f = Path(tempfile.mkdtemp()) / "demo25.html"
+        f.write_text(demo_page_with(25), encoding="utf-8")
+        ctx = self.browser.new_context(viewport={"width": 390, "height": 844})
+        try:
+            pg = ctx.new_page()
+            pg.on("pageerror", lambda e: self.errors.append(str(e)))
+            pg.goto(f.as_uri()); pg.wait_for_selector(".board .card")
+            assert_free_tier_absent(self, "demo shell",
+                pg.evaluate("document.querySelector('.toolbar').innerText"),
+                pg.evaluate("document.body.innerText"))
+        finally:
+            ctx.close()
+
+        # ---- server shell: the built UI served by a real Tracker, 25 rows in the database
+        from tests.test_api import Server
+        srv = Server()
+        try:
+            for i in range(25):
+                st, _ = srv.call("POST", "/api/jobs", {"company": f"SRV Co {i}", "title": "Role"})
+                self.assertEqual(st, 201)
+            ctx = self.browser.new_context(viewport={"width": 390, "height": 844}, service_workers="block")
+            try:
+                pg = ctx.new_page()
+                pg.on("pageerror", lambda e: self.errors.append(str(e)))
+                track_update_checks(pg)  # the server build's daily feed check stays offline
+                pg.goto(srv.base + "/"); pg.wait_for_selector(".board .card")
+                assert_free_tier_absent(self, "server build",
+                    pg.evaluate("document.querySelector('.toolbar').innerText"),
+                    pg.evaluate("document.body.innerText"))
+            finally:
+                ctx.close()
+        finally:
+            srv.stop()
+
+        # ---- Play build: the same 25 jobs, this time over a restored backup (a free user can hold
+        #      more than the cap), must show the counter and raise the gate warning on the next add.
+        pg = self.open()
+        pg.click("[data-view=data]")
+        pg.wait_for_selector("text=Restore from a backup")
+        pg.set_input_files("[data-restore-file]", files=[{
+            "name": "backup.json", "mimeType": "application/json",
+            "buffer": json.dumps(backup_of(25)).encode("utf-8"),
+        }])
+        pg.wait_for_selector(".confirm")
+        pg.click("[data-restore-yes]")
+        pg.wait_for_function("() => fetch('/api/jobs?closed=1').then(r => r.json()).then(j => j.length === 25)")
+        pg.click("[data-view=board]")
+        pg.wait_for_selector(".board .card")
+        toolbar = pg.evaluate("document.querySelector('.toolbar').innerText").lower()
+        self.assertRegex(toolbar, COUNTER_RATIO_RE, "the Play build shows the counter as free tier: 25/20")
+        pg.click("[data-add]")
+        pg.fill("input[name=company]", "Over the cap"); pg.fill("input[name=title]", "Role")
+        pg.click("form[data-form=add] button[type=submit]")
+        pg.wait_for_selector(".toast.on")
+        self.assertIn(WARNING_MARKER, pg.evaluate("document.querySelector('.toast').textContent").lower(),
+                      "the Play build raises the Add job gate warning")
+        self.assertEqual(job_count(pg), 25, "the refused add did not touch the count")
+        self.assertFalse(self.errors, self.errors)
+
     def test_csv_import_unrestricted_in_phone_build(self):
         # The phone PWA shares the engine but is never gated: a 21-row import succeeds whole.
         site = Static(PHONE)
@@ -419,3 +546,4 @@ class PrivacyPage(unittest.TestCase):
         ]:
             self.assertIn(claim, text, f"privacy page must state: {claim}")
         self.assertNotIn("AI-powered", text)
+
