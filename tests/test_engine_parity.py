@@ -13,16 +13,19 @@
 * A reopen lands the job on its own stage with the history line "Reopened at <Stage>.", keeps the
   furthest stage it ever reached, and restarts days_in_stage only when the stage actually changed
   (Issue #448): closing does not move the stage, so reopening a closed job continues the count.
+* The "Add the usual steps" checklist holds the same steps in both engines, and none of them names a
+  break, a gap or returning to work (Issue #482). The button only adds a step a job does not have, so
+  a job that already carries an older step keeps it.
 
 The TypeScript half is skipped when Node is not installed."""
-import json, shutil, subprocess, sys, unittest
+import json, re, shutil, subprocess, sys, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))  # the repo root, so `python3 tests/test_engine_parity.py` runs like `unittest discover`
 from jobledger.db import Database  # noqa: E402
 from jobledger.reminders import _posting_line  # noqa: E402
-from jobledger.service import CLOSED_EVENT_TEXT, DAY, STAGES, Tracker, ValidationError  # noqa: E402
+from jobledger.service import CLOSED_EVENT_TEXT, DAY, DEFAULT_PREP, STAGES, Tracker, ValidationError  # noqa: E402
 
 NODE = shutil.which("node")
 MESSAGE = "stage must be a number from 0 to 4"
@@ -451,6 +454,56 @@ class ReopenParity(unittest.TestCase):
             self.assertEqual(got["days_in_stage"], 5)  # the count went on; it did not restart
         self.assertEqual(python["moved"], {"stage": 3, "max_stage": 3, "days_in_stage": 0,
                                            "reopened": ["Reopened at Interview."]})
+
+
+class DefaultChecklist(unittest.TestCase):
+    """Issue #482: the "Add the usual steps" checklist used to end with "Plan how you will say you are
+    returning to work after a break". Most users have no break, and for the rest it names something
+    they may not want written on a job, so the step is neutral now. The button only ever adds a step
+    a job does not already have: a job that carries an older step keeps it untouched."""
+
+    NEUTRAL = "Plan your answer to why this role, and why now"
+    FORBIDDEN = re.compile(r"\b(break|gap|returning to work|return to work|career break|time off)\b")
+    OLD = "Plan how you will say you are returning to work after a break"
+
+    def test_the_neutral_step_replaces_the_break_step(self):
+        self.assertIn(self.NEUTRAL, DEFAULT_PREP)
+        self.assertNotIn(self.OLD, DEFAULT_PREP)
+
+    def test_no_default_step_names_a_break_a_gap_or_returning_to_work(self):
+        for text in DEFAULT_PREP:
+            self.assertIsNone(self.FORBIDDEN.search(text.lower()), text)
+
+    def test_a_job_that_already_has_the_old_step_keeps_it(self):
+        db = Database()
+        self.addCleanup(db.close)
+        t = Tracker(db, lambda: CLOCK)
+        jid = t.add_job({"company": "Acme", "title": "Analyst"})["id"]
+        t.add_prep(jid, self.OLD)
+        t.add_default_prep(jid)
+        texts = [p["text"] for p in t.get_job(jid)["prep"]]
+        self.assertEqual(texts.count(self.OLD), 1)  # left alone: not edited, not removed, not doubled
+        self.assertIn(self.NEUTRAL, texts)
+        # and asking again adds nothing twice: the ordered positions stay unique and stable
+        again = [p["text"] for p in t.add_default_prep(jid)["prep"]]
+        self.assertEqual(again, texts)
+
+
+@unittest.skipUnless(NODE, "needs node")
+class DefaultChecklistParity(unittest.TestCase):
+    """Issue #482: both engines hold the same usual steps, and neither names a break, a gap or
+    returning to work. The phone's list is read out of the real module, so editing one twin alone
+    fails here."""
+
+    def _engine_prep(self):
+        return run_engine("console.log(JSON.stringify(__engine.DEFAULT_PREP));")
+
+    def test_both_engines_hold_the_same_usual_steps(self):
+        self.assertEqual(self._engine_prep(), DEFAULT_PREP)
+
+    def test_the_phones_list_names_no_break_either(self):
+        for text in self._engine_prep():
+            self.assertIsNone(DefaultChecklist.FORBIDDEN.search(text.lower()), text)
 
 
 if __name__ == "__main__":
