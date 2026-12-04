@@ -1,7 +1,7 @@
 """Browser tests for the Google Play build (dist/play): no service worker is registered, the
-server-connect / install-instructions / API-key / sync panels are hidden (N-5, Req. 6), and the
-free-tier Pro gate fires at addJob in the Play build only (Req. 5). Skipped when Playwright or
-the built files are missing."""
+server-connect / install-instructions / API-key / sync panels are hidden (N-5, Req. 6), the
+free-tier Pro gate fires at addJob in the Play build only (Req. 5), and no update check runs
+there (Req. 2, Issue #405). Skipped when Playwright or the built files are missing."""
 import functools, http.server, json, re, subprocess, threading, unittest
 from pathlib import Path
 
@@ -18,7 +18,7 @@ except ImportError:  # pragma: no cover
 # entries are embedded in shared code/interface text but are not Play egress.
 PLAY_HOSTS = {
     "calendar.google.com": "User-tapped calendar links carry the event details to Google Calendar.",
-    "api.github.com": "TODO #26: public release check; remove this temporary entry if that item is reverted.",
+    "api.github.com": "Shared release-check code literal (src/update.ts); the Play build never calls it (checkUpdateAtBoot returns early, Issue #405).",
     "api.anthropic.com": "Shared wording-suggestion code literal; that feature is unavailable in Play and makes no request.",
     "your-computer.tail1234.ts.net": "Example server-address placeholder in shared UI; Play does not connect to it.",
 }
@@ -29,6 +29,9 @@ PLAY_FETCH_CALLS = {
     "fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });":
         "The in-page API transport uses relative /api paths handled locally in the Play build.",
 }
+
+# The public GitHub Releases feed the server/phone/demo builds check for updates.
+GITHUB_RELEASES_RE = re.compile(r"api\.github\.com/repos/jasonzawacki-arch/jobledger/releases")
 
 
 class PlayBundleEgress(unittest.TestCase):
@@ -77,6 +80,19 @@ class Static:
 
     def stop(self):
         self.httpd.shutdown(); self.httpd.server_close()
+
+
+def track_update_checks(pg):
+    """Route the GitHub Releases feed and return the list of requests the page made to it.
+    Every request is aborted, so a run that does check stays offline and shows no banner."""
+    hits = []
+
+    def handle(route):
+        hits.append(route.request.url)
+        route.abort()
+
+    pg.route(GITHUB_RELEASES_RE, handle)
+    return hits
 
 
 def add_jobs(pg, n, start=0):
@@ -183,7 +199,7 @@ class Play(unittest.TestCase):
             self.assertIn(kept, body, f"panel should stay in the Play build: {kept}")
         self.assertFalse(self.errors, self.errors)
 
-    def test_add_job_opens_cap_panel_at_20_and_traps_focus(self):
+    def test_add_job_at_cap_explains_limit_before_opening_form(self):
         pg = self.open()
         res = add_jobs(pg, 20)
         self.assertTrue(all(r["status"] == 201 for r in res), res)
@@ -191,22 +207,14 @@ class Play(unittest.TestCase):
           headers:{'Content-Type':'application/json'}, body:JSON.stringify({reason:'rejected'})}).then(r => r.status)""",
           res[0]["job"]["id"])
         self.assertEqual(closed, 200)
-        # At the cap, Add job explains the limit before the user fills out the form.
+        # At the cap, Add job still opens the form; the limit is explained inline before typing.
         pg.click("[data-add]")
-        pg.wait_for_selector("[data-cap-panel]")
-        panel = pg.locator("[data-cap-panel]")
-        self.assertIn("20 of 20 applications, including 1 closed job", panel.inner_text())
-        self.assertIn("$12.99 once", panel.inner_text())
-        self.assertFalse(pg.locator("form[data-form=add]").count())
-        close = pg.locator("[data-cap-close]")
-        self.assertGreaterEqual(close.bounding_box()["height"], 48)
-        close.focus(); pg.keyboard.press("Tab")
-        self.assertEqual(pg.evaluate("document.activeElement.dataset.capClose !== undefined"), True)
-        pg.keyboard.press("Escape")
+        pg.wait_for_selector("form[data-form=add]")
+        self.assertIn("Free tier limit reached", pg.locator(".toolbar").inner_text())
         self.assertFalse(pg.locator("[data-cap-panel]").count())
-        self.assertEqual(pg.evaluate("document.activeElement.matches('[data-add]')"), True)
         self.assertEqual(job_count(pg), 20)
         self.assertFalse(self.errors, self.errors)
+
 
     def test_cap_counts_closed_jobs(self):
         pg = self.open()
@@ -225,8 +233,8 @@ class Play(unittest.TestCase):
         self.assertIn("free tier", denied["error"].lower())
         self.assertFalse(self.errors, self.errors)
 
-    def test_board_hint_counts_remaining_at_16_and_17(self):
-        for count, expected in [(16, "4 left on the free tier"), (17, "3 left on the free tier")]:
+    def test_board_hint_shows_usage_at_16_and_17(self):
+        for count, expected in [(16, "4 applications left on the free tier"), (17, "3 applications left on the free tier")]:
             with self.subTest(count=count):
                 pg = self.open()
                 res = add_jobs(pg, count)
@@ -235,6 +243,17 @@ class Play(unittest.TestCase):
                 pg.reload(); pg.wait_for_selector(".board")
                 self.assertIn(expected, pg.evaluate("document.querySelector('.toolbar').innerText"))
                 pg.close()
+
+    def test_add_form_and_usage_hint_are_visible_at_cap(self):
+        pg = self.open()
+        self.assertTrue(all(r["status"] == 201 for r in add_jobs(pg, 20)))
+        wait_saved(pg, 20)
+        pg.reload(); pg.wait_for_selector(".board")
+        pg.click("[data-add]")
+        pg.wait_for_selector("form[data-form=add]")
+        self.assertIn("Free tier limit reached", pg.locator(".toolbar").inner_text())
+        self.assertFalse(pg.locator("[data-cap-panel]").count())
+        self.assertFalse(self.errors, self.errors)
 
     def test_csv_import_over_cap_is_atomic_19_plus_3(self):
         # Issue #24: 19 tracked + a 3-row import must reject BEFORE mutating anything.
@@ -350,6 +369,41 @@ class Play(unittest.TestCase):
             self.assertFalse(self.errors, self.errors)
         finally:
             site.stop()
+
+    def test_play_build_makes_no_update_request(self):
+        # Issue #405: Play policy forbids a sideloaded self-update, so the Play build must not
+        # reach the GitHub Releases feed at all — not even the throttled launch check — and no
+        # "Update available" banner may be created.
+        pg = self.ctx.new_page()
+        pg.on("pageerror", lambda e: self.errors.append(str(e)))
+        hits = track_update_checks(pg)
+        pg.goto(self.site.base)
+        pg.wait_for_selector(".board")
+        pg.wait_for_timeout(900)  # the launch check would have fired by now in a build that checks
+        self.assertEqual(hits, [], "the Play build must not request the GitHub Releases feed")
+        self.assertIsNone(pg.query_selector("#update-banner"), "the Play build must not create an update banner")
+        self.assertIsNone(pg.evaluate("localStorage.getItem('jobledger.update.lastCheck')"),
+                          "the Play build must return before recording an update-check attempt")
+        self.assertFalse(self.errors, self.errors)
+
+    def test_phone_build_still_checks_the_feed_once(self):
+        # The gate is Play-only: the phone build makes its one launch check, as before.
+        site = Static(PHONE)
+        # The phone build registers a service worker, and a request a worker controls is not
+        # routable by page.route(); block it so the check stays visible and offline.
+        ctx = self.browser.new_context(viewport={"width": 390, "height": 844}, service_workers="block")
+        try:
+            pg = ctx.new_page()
+            pg.on("pageerror", lambda e: self.errors.append(str(e)))
+            hits = track_update_checks(pg)
+            pg.goto(site.base)
+            pg.wait_for_selector(".board")
+            pg.wait_for_timeout(900)
+            self.assertEqual(len(hits), 1, f"the phone build's launch check makes one feed request, got: {hits}")
+            self.assertIsNone(pg.query_selector("#update-banner"), "an unreachable feed shows no banner")
+            self.assertFalse(self.errors, self.errors)
+        finally:
+            ctx.close(); site.stop()
 
 
 PRIVACY = ROOT / "dist" / "app" / "privacy.html"

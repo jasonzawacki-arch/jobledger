@@ -24,7 +24,7 @@
 <main>
 <h1>Job Ledger privacy policy</h1>
 <p class="draft"><strong>Draft.</strong> This policy describes the Job Ledger Android app and takes
-effect when it launches on Google Play. Last updated October 21, 2026.</p>
+effect when it launches on Google Play. Last updated December 3, 2026.</p>
 
 <p>Job Ledger (Android) is made by an independent developer. This policy explains what the app does
 with your information. Questions or requests: the support email shown on the Play Store listing.</p>
@@ -32,14 +32,14 @@ with your information. Questions or requests: the support email shown on the Pla
 <h2>The short version</h2>
 <ul>
   <li>There is no account and no sign-in. You don't give your name or email to use the app.</li>
-  <li>Everything you enter is stored on your phone, in the app's own storage. The app checks
-      <code>api.github.com</code> for public release information; it does not send your app data.</li>
+  <li>Everything you enter is stored on your phone, in the app's own storage. The app makes no
+      update check and contacts no service of its own; Google Play delivers updates.</li>
   <li>No ads, no analytics, no tracking, and no selling of data.</li>
   <li>Backup and restore are file-only: you download a JSON backup or export a CSV from the app, keep the
       file yourself, and restore it when you need it. There is no Google sign-in and no cloud sync.</li>
   <li>Your information leaves your phone only when you send it: a backup or CSV file you save or share,
       or an "Add to calendar" link to <code>https://calendar.google.com</code> that you tap — it carries the
-      event details you typed. The release check contacts <code>https://api.github.com</code> without your data.</li>
+      event details you typed.</li>
   <li>You can delete everything by uninstalling the app or clearing its storage.</li>
 </ul>
 
@@ -69,8 +69,11 @@ your resume text.</p>
 "Add to Google Calendar" (or "Add to calendar"). That opens <code>https://calendar.google.com</code> carrying the event
 details you entered — title, company, date and time, and any notes — so Google receives that text when
 you tap. Nothing is sent before you tap.</p>
-<p><strong>Release check.</strong> The app checks <code>https://api.github.com</code> at most once a day for
-public release information. This request contains no application data.</p>
+<p><strong>Release check (phone web app and computer server only).</strong> The phone web app and the
+computer server check <code>https://api.github.com</code> at most once a day for public release
+information; that request carries no application data and nothing you entered. The Android app makes
+no such request — Google Play updates it — and the address appears only in code shared from those
+versions.</p>
 <p><strong>Optional one-time Pro upgrade.</strong> Job Ledger is free for up to 20 tracked applications
 (closed jobs count), including the resume matcher, backup/restore, and calendar export. A single
 one-time Pro purchase unlocks unlimited applications. Payment is handled entirely by Google Play; the

@@ -8,10 +8,11 @@
  * an empty feed, an unreachable feed, or no applicable newer release all
  * produce no prompt, by design.
  *
- * Play-installed builds defer to Google Play's own updater. Installer
- * detection lands with the Capacitor wrap (Req. 2); until then this
- * web-layer check ships in the shared app shell for every build, and the
- * deferral is applied at that layer when it exists.
+ * Play-installed builds defer to Google Play's own updater (Req. 2), and that
+ * gate is in place: checkUpdateAtBoot in src/app.ts returns before calling
+ * checkForUpdate, so a Play build never reaches this module's fetch and never
+ * shows the banner whose button would sideload an APK. The server, phone and
+ * demo builds check as before.
  *
  * Issue #29: a discovered release is cached locally so its banner persists
  * on same-day relaunches (until dismissed or superseded) without breaking
@@ -249,6 +250,9 @@ export function lastCheckAt(): number {
  * successful fetch whose applicable pick is empty, or a different release)
  * clears or replaces the cache; offline/unreachable/malformed attempts
  * leave it intact.
+ *
+ * Issue #405: the Play build never calls this — src/app.ts's
+ * checkUpdateAtBoot returns before it, so no request and no banner there.
  */
 export async function checkForUpdate(opts?: {
   now?: number;
