@@ -371,6 +371,9 @@ export class Engine {
     const n = this.now(), id = this.nextId(this.d.jobs);
     this.d.jobs.push({ ...vals, id, stage, max_stage: stage, closed_reason: null, follow_up_on: follow, stage_changed_at: n, created_at: n, updated_at: n });
     this.event(id, 'created', stage === 0 ? 'Saved the posting.' : 'Applied.');
+    // Issue #378: a date given at add time is a follow-up like any other, so the card's date and its
+    // history agree from the first line; updateJob writes the same words for a date set later.
+    if (follow) this.event(id, 'follow_up', `Follow-up set for ${follow}.`);
     return this.getJob(id);
   }
   move(id: number, stage: unknown) {
