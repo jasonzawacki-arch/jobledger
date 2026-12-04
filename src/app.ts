@@ -583,11 +583,12 @@ function pulseView(): string {
   const due = p.follow_ups_due.map((d) => `<div class="fu"><span><b>${esc(d.company)}</b><br><small class="mute">${esc(d.title)} · ${esc(d.stage_name)} · ${d.follow_up_on ? 'follow-up ' + esc(isoDay(d.follow_up_on)) : plural(d.idle_days, 'day') + ' quiet'}</small></span><button class="btn" data-open="${d.id}">Open</button></div>`).join('');
   const soon = p.upcoming_interviews.map((u) => `<div class="fu"><span><b>${esc(whenLocal(u.starts_at))}</b><br><small class="mute">${esc(u.label || 'Interview')} · ${esc(u.company)} · ${esc(u.title)}${u.prep_total ? ` · Prep ${u.prep_done} of ${u.prep_total}` : ''}</small></span><span class="btns">${calLink(u.calendar_link) ? `<a class="btn" href="${esc(calLink(u.calendar_link))}" target="_blank" rel="noopener noreferrer">Add to calendar</a>` : ''}<button class="btn" data-open="${u.job_id}">Open</button></span></div>`).join('');
   const wmax = Math.max(...p.weekly_applied.map((w) => w.applied), 1);
+  const weeklyEarly = p.applied_total < 3;
   const weeklyHistory = p.weekly_applied.slice(-2);
-  const weeklySummary = p.weekly_applied.some((w) => w.applied > 0)
+  const weeklySummary = !weeklyEarly && p.weekly_applied.some((w) => w.applied > 0)
     ? `<p class="hint" style="margin:0 0 8px">${plural(weeklyHistory[weeklyHistory.length - 1]?.applied ?? 0, 'application')} this week, ${weeklyHistory[weeklyHistory.length - 2]?.applied ?? 0} last week.</p>`
     : '';
-  const weeks = p.weekly_applied.map((w, i) => `<div class="wk" title="Week of ${esc(isoDay(w.week_of))}: ${plural(w.applied, 'application')}"><b>${w.applied || ''}</b><span style="height:calc((100% - 40px) * ${(w.applied / wmax).toFixed(3)})"></span><small>${i === p.weekly_applied.length - 1 ? 'Now' : esc(shortDay(w.week_of))}</small></div>`).join('');
+  const weeks = weeklyEarly ? '<div class="empty">No data yet</div>' : p.weekly_applied.map((w, i) => `<div class="wk" title="Week of ${esc(isoDay(w.week_of))}: ${plural(w.applied, 'application')}"><b>${w.applied || ''}</b><span style="height:calc((100% - 40px) * ${(w.applied / wmax).toFixed(3)})"></span><small>${i === p.weekly_applied.length - 1 ? 'Now' : esc(shortDay(w.week_of))}</small></div>`).join('');
   // Issue #346: the chart is one role=img, so its label has to name every week and its number —
   // the sighted tooltip (each bar's title) is never announced. The span runs from the first week
   // in the history to the current one, and each pair reads "week of Oct 12, 2026, 2". A week with
@@ -596,11 +597,8 @@ function pulseView(): string {
   const weekLabel = weekNames.length
     ? `Applications per week, ${isoDay(p.weekly_applied[0].week_of)} to ${isoDay(p.weekly_applied[p.weekly_applied.length - 1].week_of)}: ${weekNames.join('; ')}`
     : 'Applications per week';
-  // Issue #473: with one or two applications a reply rate and a median are a single data point,
-  // and one point reads as a promise (100%) or a verdict (0%). Below three applied jobs the rate,
-  // the median and the by-source Rate column show the counts and say the number is too early to
-  // read; the engine's figures are untouched (only the view holds them back). At three or more
-  // the percentages appear exactly as before. The weekly chart below keeps its real bars either way.
+  // Issue #473: with fewer than three applications, outcome metrics and the weekly chart both
+  // show no data yet. At three or more, the chart and percentage figures appear as before.
   const early = p.applied_total < 3;
   const counts = p.heard_back + ' of ' + p.applied_total + ' heard back';
   const src = p.by_source.map((r) => `<tr><td>${esc(r.source)}</td><td class="num">${r.applied}</td><td class="num">${r.heard_back}</td><td class="num">${early ? 'Too early to read' : Math.round((r.heard_back / r.applied) * 100) + '%'}</td></tr>`).join('');
@@ -612,7 +610,7 @@ function pulseView(): string {
   <div class="two">
     <section class="panel"><h3>Coming up</h3>${soon || '<div class="empty">No interviews in the next two weeks.</div>'}</section>
     <section class="panel"><h3>Follow-ups due</h3>${due || '<div class="empty">Nothing is waiting. Nice.</div>'}</section>
-    <section class="panel"><h3>Applications per week</h3>${weeklySummary}<div class="weeks" role="img" aria-label="${esc(weekLabel)}">${weeks}</div></section>
+    <section class="panel"><h3>Applications per week</h3>${weeklySummary}${weeklyEarly ? weeks : `<div class="weeks" role="img" aria-label="${esc(weekLabel)}">${weeks}</div>`}</section>
     <section class="panel"><h3>How far applications get</h3><div class="mono mute">Jobs that ever reached this stage</div>
       ${STAGES.map((n, i) => `<div class="bar"><span>${n}</span><span class="trk"><i style="--c:${stColor(i)};width:${(p.reached[i] / max) * 100}%"></i></span><b>${p.reached[i]}</b></div>`).join('')}
       <p class="hint" style="margin:0">${closedTotal ? `Closed: ${p.closed.rejected} rejected, ${p.closed.ghosted} no response, ${p.closed.withdrawn} withdrawn.` : 'Nothing closed yet.'}</p>

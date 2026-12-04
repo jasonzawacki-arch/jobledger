@@ -1,4 +1,4 @@
-"""Browser test for Issue #473: Pulse holds its percentages back below three applied jobs.
+"""Browser test for Issue #473: Pulse holds its weekly chart and percentages below three applied jobs.
 
 The same harness as tests/test_ui.py (a real browser against a real server), kept in its own small
 module so the counting panels have a focused test of their own: response rate, median days to reply
@@ -100,9 +100,9 @@ class PulseEarly(unittest.TestCase):
         self.assertIn("Too early to read", self.tile(pg, "Days to a reply"))
         self.assertEqual(self.rates(pg), ["Too early to read"])
         self.assertNotIn("%", pg.inner_text(".srct"))
-        # the weekly chart keeps its real bar while the rate is held back
-        self.assertEqual(pg.locator(".weeks .wk").count(), 8)
-        self.assertEqual(pg.inner_text(".weeks .wk:last-child b"), "1")
+        weekly = pg.locator(".panel:has(h3:text('Applications per week'))")
+        self.assertIn("No data yet", weekly.inner_text())
+        self.assertEqual(weekly.locator(".wk").count(), 0)
 
         # 2 applied, 1 heard back: still a single data point
         restore(2, 1)
@@ -111,7 +111,8 @@ class PulseEarly(unittest.TestCase):
         self.assertIn("1 of 2 heard back", self.tile(pg, "Heard back"))
         self.assertIn("Too early to read", self.tile(pg, "Days to a reply"))
         self.assertEqual(self.rates(pg), ["Too early to read"])
-        self.assertEqual(pg.inner_text(".weeks .wk:last-child b"), "2")
+        self.assertIn("No data yet", weekly.inner_text())
+        self.assertEqual(weekly.locator(".wk").count(), 0)
 
         # 3 applied, 1 heard back: the engine's own figures appear as before
         restore(3, 1)
@@ -122,7 +123,8 @@ class PulseEarly(unittest.TestCase):
         self.assertIn("median, applied to first answer", self.tile(pg, "Days to a reply"))
         self.assertEqual(self.rates(pg), ["33%"])
         self.assertNotIn("Too early to read", pg.inner_text("body"))
-        self.assertEqual(pg.inner_text(".weeks .wk:last-child b"), "3")
+        self.assertEqual(weekly.locator(".wk").count(), 8)
+        self.assertEqual(weekly.inner_text(".wk:last-child b"), "3")
         self.assertEqual(self.errors, [])
 
 
