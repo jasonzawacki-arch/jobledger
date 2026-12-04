@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import datetime as dt
 import html
+import http.client
 import ipaddress
 import json
 import re
@@ -55,6 +56,12 @@ def check_url(url: str, resolve: Resolver = _resolve) -> str:
         raise PostingError("That link has no site name")
     if parts.username or parts.password:
         raise PostingError("Links with a user name or password are not allowed")
+    _addresses(host, resolve)
+    return url
+
+
+def _addresses(host: str, resolve: Resolver) -> list[str]:
+    """Resolves the host and refuses the whole set if any address is not public."""
     try:
         addrs = [host] if _is_ip(host) else resolve(host)
     except (socket.gaierror, UnicodeError, OSError):
@@ -67,7 +74,7 @@ def check_url(url: str, resolve: Resolver = _resolve) -> str:
             ip = ip.ipv4_mapped
         if not ip.is_global or ip.is_multicast:
             raise PostingError("That address is on this computer or your local network, so it is not fetched")
-    return url
+    return addrs
 
 
 def _is_ip(host: str) -> bool:
@@ -85,13 +92,43 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None  # we follow redirects ourselves so each hop is checked
 
 
+Dialer = Callable[[tuple[str, int], float], socket.socket]
+
+
+def _opener(resolve: Resolver, dial: Dialer) -> urllib.request.OpenerDirector:
+    """An opener whose connections go to the address that was validated, not to whatever the name resolves to later.
+
+    The host is resolved and checked once, inside connect(), and the socket is opened to that address. The Host
+    header and TLS server name (SNI and certificate check) still use the original host name.
+    """
+    class Http(http.client.HTTPConnection):
+        def connect(self):
+            ip = _addresses(self.host, resolve)[0]
+            self.sock = dial((ip, self.port), self.timeout)
+
+    class Https(http.client.HTTPSConnection):
+        def connect(self):
+            ip = _addresses(self.host, resolve)[0]
+            self.sock = self._context.wrap_socket(dial((ip, self.port), self.timeout), server_hostname=self.host)
+
+    class HttpHandler(urllib.request.HTTPHandler):
+        def http_open(self, req):
+            return self.do_open(Http, req)
+
+    class HttpsHandler(urllib.request.HTTPSHandler):
+        def https_open(self, req):
+            return self.do_open(Https, req)
+
+    return urllib.request.build_opener(_NoRedirect, HttpHandler, HttpsHandler)
+
+
 Fetcher = Callable[[str], tuple[int, dict, bytes]]
 
 
-def _http_get(url: str) -> tuple[int, dict, bytes]:
+def _http_get(url: str, resolve: Resolver = _resolve, dial: Dialer = socket.create_connection) -> tuple[int, dict, bytes]:
     req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5",
                                                "Accept-Language": "en-US,en;q=0.8"})
-    opener = urllib.request.build_opener(_NoRedirect)
+    opener = _opener(resolve, dial)
     try:
         with opener.open(req, timeout=TIMEOUT) as r:
             body = r.read(MAX_BYTES + 1)
@@ -100,8 +137,9 @@ def _http_get(url: str) -> tuple[int, dict, bytes]:
         return e.code, {k.lower(): v for k, v in (e.headers or {}).items()}, b""
 
 
-def fetch(url: str, get: Fetcher = _http_get, resolve: Resolver = _resolve) -> tuple[str, str]:
+def fetch(url: str, get: Optional[Fetcher] = None, resolve: Resolver = _resolve, dial: Dialer = socket.create_connection) -> tuple[str, str]:
     """Downloads a page, following up to five redirects and checking each address. Returns (final url, html)."""
+    get = get or (lambda u: _http_get(u, resolve, dial))
     for _ in range(MAX_REDIRECTS + 1):
         check_url(url, resolve)
         try:
@@ -336,8 +374,8 @@ def read(page_html: str, url: str = "") -> dict:
     return {"source": source, "fields": out}
 
 
-def from_url(url: str, get: Fetcher = _http_get, resolve: Resolver = _resolve) -> dict:
-    final, page = fetch(url, get, resolve)
+def from_url(url: str, get: Optional[Fetcher] = None, resolve: Resolver = _resolve, dial: Dialer = socket.create_connection) -> dict:
+    final, page = fetch(url, get, resolve, dial)
     r = read(page, final)
     r["fields"]["url"] = url.strip()[:500]  # keep the link as pasted; the final address may carry tracking
     return r

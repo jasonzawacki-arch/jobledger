@@ -1,5 +1,5 @@
 """Reading a job from its link. The network is faked: tests never leave this machine."""
-import json, unittest
+import json, socket, threading, unittest
 from jobledger import posting as p
 
 GREENHOUSE_LIKE = """<!doctype html><html><head><title>Data Analyst - Initech Careers</title>
@@ -113,6 +113,76 @@ class Addresses(unittest.TestCase):
         r = p.from_url("https://jobs.example.com/1?ref=me", page(GREENHOUSE_LIKE), PUBLIC)
         self.assertEqual(r["fields"]["url"], "https://jobs.example.com/1?ref=me")
         self.assertEqual(r["fields"]["company"], "Initech")
+
+
+def _serve(response: bytes):
+    """A fake web server on one end of a socketpair (no real network). Returns (client end, list of request heads seen)."""
+    ours, theirs = socket.socketpair()
+    seen = []
+
+    def run():
+        head = b""
+        while b"\r\n\r\n" not in head:
+            chunk = theirs.recv(4096)
+            if not chunk:
+                break
+            head += chunk
+        seen.append(head.decode("latin-1"))
+        theirs.sendall(response)
+        theirs.close()
+
+    threading.Thread(target=run, daemon=True).start()
+    return ours, seen
+
+
+def _ok(body: bytes) -> bytes:
+    return b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % len(body) + body
+
+
+class Pinning(unittest.TestCase):
+    def test_connects_to_the_validated_address_and_keeps_the_host_name(self):
+        ours, seen = _serve(_ok(GRAPH_REMOTE.encode()))
+        dialed = []
+
+        def dial(addr, timeout):
+            dialed.append(addr)
+            return ours
+
+        _, html = p.fetch("http://jobs.example.com/1", None, lambda h: ["93.184.216.34"], dial)
+        self.assertEqual(dialed, [("93.184.216.34", 80)])  # the address that was checked, not the name
+        self.assertIn("Host: jobs.example.com", seen[0])
+        self.assertIn("Platform Engineer", html)
+
+    def test_dns_rebinding_is_refused(self):
+        # public when the link is checked, loopback when the connection is made: nothing may be dialed
+        answers = iter([["93.184.216.34"], ["127.0.0.1"]])
+        dialed = []
+
+        def dial(addr, timeout):
+            dialed.append(addr)
+            raise AssertionError("connected to " + str(addr))
+
+        with self.assertRaisesRegex(p.PostingError, "local network"):
+            p.fetch("http://jobs.example.com/1", None, lambda h: next(answers), dial)
+        self.assertEqual(dialed, [])
+
+    def test_each_redirect_hop_is_pinned(self):
+        # hop 1 is public and pinned; hop 2's name then resolves to loopback at connect time and must be refused
+        answers = {"short.example": iter([["93.184.216.34"], ["93.184.216.34"]]),
+                   "jobs.example.com": iter([["93.184.216.34"], ["127.0.0.1"]])}
+        redirect = b"HTTP/1.1 302 Found\r\nLocation: http://jobs.example.com/b\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        ours, _ = _serve(redirect)
+        dialed = []
+
+        def dial(addr, timeout):
+            dialed.append(addr)
+            if len(dialed) > 1:
+                raise AssertionError("second hop connected")
+            return ours
+
+        with self.assertRaisesRegex(p.PostingError, "local network"):
+            p.fetch("http://short.example/a", None, lambda h: next(answers[h]), dial)
+        self.assertEqual(dialed, [("93.184.216.34", 80)])
 
 
 if __name__ == "__main__":
