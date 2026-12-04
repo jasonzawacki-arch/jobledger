@@ -131,6 +131,25 @@ function downloadName(kind: 'backup' | 'export', day: string, jobs: number): str
   const ext = kind === 'backup' ? 'json' : 'csv';
   return `jobledger-${kind}-${day}-${jobs}job${jobs === 1 ? '' : 's'}.${ext}`;
 }
+/* Issue #488: which backup a chosen file is, before it replaces everything. Three similar files on a
+   phone are indistinguishable by name, and the person is deciding whether this is yesterday's backup
+   or an old one. The file's own exported_at (epoch seconds, written by both the phone engine's
+   backup() and the server's Tracker.backup) names the day it was saved, read in the viewer's own
+   calendar as "3 Dec 2026"; the jobs and contacts it holds say how much it brings, and the current
+   job count says what it replaces. A file saved before the field existed, or one whose exported_at
+   is not a real time, reads "Backup of unknown date" instead of being given a guessed one. */
+const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+function backupSavedOn(exportedAt: unknown): string | null {
+  if (typeof exportedAt !== 'number' || !Number.isFinite(exportedAt) || exportedAt <= 0) return null;
+  const d = new Date(exportedAt * 1000);
+  if (Number.isNaN(d.getTime())) return null;
+  return `${d.getDate()} ${MONTHS_SHORT[d.getMonth()]} ${d.getFullYear()}`;
+}
+function restoreSummary(backup: { jobs: unknown[]; contacts?: unknown[]; exported_at?: unknown }, currentJobs: number): string {
+  const on = backupSavedOn(backup.exported_at);
+  const jobs = backup.jobs.length, contacts = Array.isArray(backup.contacts) ? backup.contacts.length : 0;
+  return `${on ? `Backup saved ${on}` : 'Backup of unknown date'}: ${plural(jobs, 'job')}, ${plural(contacts, 'contact')}. This replaces your current ${plural(currentJobs, 'job')}.`;
+}
 /** Issue #311 (DESIGN W1, fewer taps): the add-interview date-time prefilled with the next weekday at
  *  10:00 in the viewer's own local time, as a datetime-local value. "Next weekday" is the day after
  *  today, so a Friday or a Saturday lands on Monday (the weekend is skipped); the person can still
@@ -615,7 +634,7 @@ function dataView(): string {
       <h3>Restore from a backup</h3>
       <p class="hint" style="margin:0">Restoring replaces all current jobs and history with the file's contents. Any file name works — JobLedger names its own backups by date and job count, but a renamed copy restores the same.</p>
       <label class="f"><span class="sr">Backup file</span><input type="file" accept="application/json,.json" data-restore-file></label>
-      ${pr ? `<div class="confirm" role="alert"><span>Replace everything with this backup (${pr.jobs.length} jobs)?${gsync()?.state.on ? ' <b>Sync is on:</b> the restored file replaces the data on this device only. The next sync reconciles with your Drive copy — newer changes from your other devices win over the restored file, and jobs deleted there stay deleted. Restoring never pushes the backup over newer synced changes.' : ''}${restoreGate ? ' ' + esc(restoreGate) : ''}</span><button class="btn danger" data-restore-yes>Replace my data</button><button class="btn" data-restore-no>Cancel</button></div>` : ''}
+      ${pr ? `<div class="confirm" role="alert"><span data-restore-summary>${esc(restoreSummary(pr, S.jobs.length))}${gsync()?.state.on ? ' <b>Sync is on:</b> the restored file replaces the data on this device only. The next sync reconciles with your Drive copy — newer changes from your other devices win over the restored file, and jobs deleted there stay deleted. Restoring never pushes the backup over newer synced changes.' : ''}${restoreGate ? ' ' + esc(restoreGate) : ''}</span><button class="btn danger" data-restore-yes>Replace my data</button><button class="btn" data-restore-no>Cancel</button></div>` : ''}
       ${S.error ? `<p class="err" role="alert">${esc(S.error)}</p>` : ''}
       ${MODE === 'phone' || MODE === 'play' ? `<h3>Erase everything on this phone</h3>
       <p class="hint" style="margin:0">Removes every job, its history, people, checklists, interviews, your resume and the last-backup date from this ${MODE === 'play' ? 'app' : 'browser'}. It cannot be undone.</p>
@@ -1010,6 +1029,10 @@ document.addEventListener('change', async (ev) => {
       if (!data || data.app !== 'jobledger' || !Array.isArray(data.jobs)) throw new Error('That file is not a JobLedger backup.');
       S.pendingRestore = data; S.error = '';
     } catch (e) { S.pendingRestore = null; S.error = e instanceof Error && e.message.startsWith('That') ? e.message : 'That file could not be read as a backup.'; }
+    // Issue #488: the confirm reads which backup this is before anything is replaced, so Cancel —
+    // the safe answer — takes the focus. A file that could not be read leaves focus in the view
+    // with the error in place, as before.
+    if (S.pendingRestore) focusSelector('[data-restore-no]');
     render();
   }
 });
