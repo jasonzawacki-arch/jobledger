@@ -892,8 +892,13 @@ export class Engine {
       if (method === 'PUT') {
         const t = (body as { text?: unknown } | null)?.text;
         if (typeof t !== 'string') throw new Bad('The resume must be text');
-        if (t.length > RESUME_LIMIT) throw new Bad(`The resume is too long (limit ${RESUME_LIMIT} characters)`);
-        this.d.resume = t.trim();
+        // Issue #485: the length limit is measured on the text that is stored — the trimmed text —
+        // so a resume that fits after trimming is saved instead of refused, and one that is still
+        // over after trimming is refused with the same message. The twin of Tracker.set_resume in
+        // jobledger/service.py; change the two together.
+        const trimmed = t.trim();
+        if (trimmed.length > RESUME_LIMIT) throw new Bad(`The resume is too long (limit ${RESUME_LIMIT} characters)`);
+        this.d.resume = trimmed;
         return this.changed({ text: this.d.resume, updated_at: null });
       }
       return { status: 200, json: { text: this.d.resume, updated_at: null } };

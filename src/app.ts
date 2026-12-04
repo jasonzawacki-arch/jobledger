@@ -695,7 +695,7 @@ function dataView(): string {
     </section>
     <form class="panel" data-resume-form><h3>Your resume</h3>
       <p class="hint" style="margin:0">Paste your resume, one accomplishment per line (bullets are fine). It is stored only in your database and is used for matching on each job.</p>
-      <label class="f"><span class="sr">Resume text</span><textarea name="text" rows="9" maxlength="40000">${esc(S.resume)}</textarea></label>
+      <label class="f"><span class="sr">Resume text</span><textarea name="text" rows="9" maxlength="60000">${esc(S.resume)}</textarea></label>
       <div class="btns"><button class="btn pri" type="submit">Save resume</button>${S.resumeDraft ? '<span class="hint" data-resume-unsaved>Not saved yet</span>' : ''}</div></form>
     ${BUILD === 'play' ? '' : `<form class="panel" data-key-form><h3>Wording suggestions (optional)</h3>
       <p class="hint" style="margin:0">Off by default and free. If you add your own Anthropic API key, a button appears under each matched requirement that asks Claude to reword that one resume line. Each suggestion costs a fraction of a cent on your own account. The key is kept in this browser and sent only with those requests.</p>

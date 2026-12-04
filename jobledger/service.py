@@ -745,9 +745,13 @@ class Tracker:
     def set_resume(self, text) -> dict:
         if not isinstance(text, str):
             raise ValidationError("The resume must be text")
+        # Issue #485: the length limit is measured on the text that is stored — the trimmed text —
+        # so a resume that fits after trimming is saved instead of refused, and one that is still
+        # over after trimming is refused with the same message. The twin of the /api/resume PUT in
+        # src/engine/local.ts; change the two together.
+        text = text.strip()
         if len(text) > RESUME_LIMIT:
             raise ValidationError(f"The resume is too long (limit {RESUME_LIMIT} characters)")
-        text = text.strip()
         with self.db.lock:
             if text:
                 self.db.conn.execute("INSERT INTO resume (id, text, updated_at) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET text = excluded.text, updated_at = excluded.updated_at", (text, self.clock()))
