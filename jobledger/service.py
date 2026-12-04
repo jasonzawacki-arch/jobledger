@@ -19,13 +19,17 @@ DAY = 86400
 RESUME_LIMIT = 40000
 IMPORT_MAX_ROWS = 2000
 IMPORT_MAX_BYTES = 2_000_000
+# The "Add the usual steps" checklist. Issue #482: the last step is neutral — nothing about a break, a
+# gap or returning to work, which most users do not have and the rest may not want written on a job. The
+# twin of DEFAULT_PREP in src/engine/local.ts; change the two together. The button only adds a step a job
+# does not already have, so a job holding an older step keeps it untouched.
 DEFAULT_PREP = [
     "Re-read the posting and note three requirements to speak to",
     "Prepare a two-minute summary of your background",
     "Pick two or three stories that fit the main requirements",
     "Look up the company and the people you will meet",
     "Write down questions to ask them",
-    "Plan how you will say you are returning to work after a break",
+    "Plan your answer to why this role, and why now",
 ]
 STALE_DAYS = 10  # a job in progress with no activity for this long needs a nudge
 FIELD_LIMITS = {"company": 120, "title": 160, "location": 120, "pay": 80, "url": 500, "posted_on": 10, "description": 60000, "source": 80}

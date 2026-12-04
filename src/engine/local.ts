@@ -46,13 +46,17 @@ const LIMITS: Record<string, number> = { company: 120, title: 160, location: 120
 const EDITABLE = ['company', 'title', 'location', 'pay', 'url', 'posted_on', 'description', 'source'] as const;
 type Editable = typeof EDITABLE[number];
 const RESUME_LIMIT = 40000, IMPORT_MAX_ROWS = 2000, IMPORT_MAX_BYTES = 2_000_000;
+/** The "Add the usual steps" checklist. Issue #482: the last step is neutral — nothing about a break, a
+ *  gap or returning to work, which most users do not have and the rest may not want written on a job.
+ *  The twin of DEFAULT_PREP in jobledger/service.py; change the two together. The button only adds a
+ *  step a job does not already have, so a job holding an older step keeps it untouched. */
 export const DEFAULT_PREP = [
   'Re-read the posting and note three requirements to speak to',
   'Prepare a two-minute summary of your background',
   'Pick two or three stories that fit the main requirements',
   'Look up the company and the people you will meet',
   'Write down questions to ask them',
-  'Plan how you will say you are returning to work after a break',
+  'Plan your answer to why this role, and why now',
 ];
 const STAGE_MOVE = /^Moved from (\w+) to (\w+)\.$/;
 /** What a refused stage value says. The Python service (Tracker._check_stage) answers with these same words. */
