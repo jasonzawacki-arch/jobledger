@@ -2,18 +2,24 @@
 not offered without a client ID or in the demo, turn on, jobs sync between devices both ways, deletes travel,
 records from two devices with the same id are renumbered on the first Combine, restored child records get
 distinct ids so an unrelated remote item at the same small id cannot replace them, conflicting edits resolve
-per-record last-writer-wins (ties go to the remote copy, as mergeItems() implements), and expired access shows
-a Sync button. Skipped when Playwright or the built files are missing.
+per-record last-writer-wins (ties go to the remote copy, as mergeItems() implements), expired access shows
+a Sync button, and a sync that fails says what happened and what to do in plain words (offline, refused or
+out of space, busy) with no status code in the text. Skipped when Playwright or the built files are missing.
 
 Standalone-run prerequisite: the demo check in test_not_offered_without_client_id_or_in_demo loads
 `demo/` served next to the phone app, and that folder only exists after `python preview/build_preview.py`
 (which itself needs `npm run build` first). Run `npm run build && python preview/build_preview.py` before
 running this module on its own. CI's browser job does exactly that, then runs this module with the others."""
-import json, os, re, unittest
+import json, os, re, sys, unittest
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
-from tests.test_phone import APP, ROOT, Static, sync_playwright
+# Run by path (`python3 tests/test_gsync.py`) the script's own folder is sys.path[0], not the repo root;
+# put the root on the path so the shared test helpers import as `tests.test_phone` either way.
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from tests.test_phone import APP, Static, sync_playwright
 
 FAKE_GSI = """window.google = { accounts: { oauth2: {
   initTokenClient(cfg) { return { requestAccessToken(o) { window.__gsi = (window.__gsi || 0) + 1;
@@ -25,6 +31,7 @@ CORS = {"access-control-allow-origin": "*", "access-control-allow-headers": "aut
 class FakeDrive:
     def __init__(self):
         self.files = {}
+        self.fail = None  # a status code, or "network", to answer every call to Google with
 
     def items(self):
         f = [x for x in self.files.values() if x["name"] == "jobledger-sync.json"]
@@ -37,6 +44,12 @@ class FakeDrive:
             return route.fulfill(status=204, headers=CORS)
         if not (req.headers.get("authorization") or "").startswith("Bearer tok"):
             return route.fulfill(status=401, headers=CORS, body="{}")
+        if self.fail == "network":
+            return route.abort("failed")  # what an offline device gets: fetch rejects, no response at all
+        if self.fail:
+            code = int(self.fail)
+            return route.fulfill(status=code, headers={**CORS, "content-type": "application/json"},
+                                 body=json.dumps({"error": {"code": code, "message": "forced failure for test"}}))
         j = lambda o: route.fulfill(status=200, headers={**CORS, "content-type": "application/json"}, body=json.dumps(o))
         if u.path == "/oauth2/v3/userinfo":
             return j({"email": "tester@example.com"})
@@ -115,6 +128,15 @@ class GoogleDriveSync(unittest.TestCase):
     def sync_now(self, pg):
         pg.click("[data-view=data]")
         pg.click("[data-gs-now]"); pg.wait_for_timeout(1200)
+
+    def sync_panel(self, pg):
+        return pg.inner_text("section:has(h3:text('Sync with Google Drive'))")
+
+    def sync_msg(self, pg):
+        """The sync panel's role=status line: what the last sync said, or "" when it said nothing."""
+        pg.click("[data-view=data]")
+        el = pg.locator("section:has(h3:text('Sync with Google Drive')) [role=status]")
+        return el.inner_text().strip() if el.count() else ""
 
     def set_remote(self, key, t, v):
         """Rewrite one record in the fake Drive file, as if another device had synced it."""
@@ -509,6 +531,45 @@ class GoogleDriveSync(unittest.TestCase):
         self.assertEqual(a.evaluate("window.__gsi"), before + 1)
         self.assertIn("Initech", [v["v"]["company"] for k, v in self.drive.items().items() if k.startswith("jobs:") and v["v"]])
         self.assertNotIn("tok", a.evaluate("JSON.stringify(localStorage)"))
+        self.assertEqual(self.errors, [])
+
+    # --- Issue #510: a failed sync says what happened and what to do, and never a status code ---
+    def test_a_failed_sync_reads_in_plain_words(self):
+        a = self.device()
+        self.add(a, "Acme")
+        self.turn_on(a)
+        cases = [
+            (403, "Google Drive refused the request or is out of space. Free space in Drive, then tap Sync now."),
+            (429, "Google Drive is busy. Try again in a minute."),
+            (500, "Google Drive is busy. Try again in a minute."),
+            (503, "Google Drive is busy. Try again in a minute."),
+            (404, "Google Drive could not complete the request. Try again in a minute."),
+            ("network", "You are offline. Your data is safe on this phone; sync again when you are back online."),
+        ]
+        for failure, expected in cases:
+            self.drive.fail = failure
+            self.sync_now(a)
+            msg = self.sync_msg(a)
+            self.assertEqual(msg, expected, failure)
+            panel = self.sync_panel(a)
+            self.assertIn(expected, panel)
+            self.assertNotIn("Failed to fetch", panel)
+            self.assertIsNone(re.search(r"\b\d{3}\b", msg), msg)
+            self.assertIn("Acme", self.board(a))  # a failed sync never touches the phone's data
+        # A working sync after the failures clears the message.
+        self.drive.fail = None
+        self.sync_now(a)
+        self.assertEqual(self.sync_msg(a), "")
+        self.assertEqual(self.errors, [])
+
+    def test_offline_before_the_first_sync_reads_in_plain_words(self):
+        a = self.device()
+        self.add(a, "Acme")
+        self.drive.fail = "network"
+        self.turn_on(a)
+        self.assertEqual(self.sync_msg(a),
+                         "You are offline. Your data is safe on this phone; sync again when you are back online.")
+        self.assertIn("Acme", self.board(a))
         self.assertEqual(self.errors, [])
 
 

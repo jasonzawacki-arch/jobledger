@@ -28,6 +28,15 @@ export function mergeItems(local: Items, remote: Items): { merged: Items; toLoca
 const SCOPE = 'https://www.googleapis.com/auth/drive.appdata openid email';
 const API = 'https://www.googleapis.com';
 
+/** A request that never reached Google: the phone is offline or the connection dropped mid-sync. */
+const OFFLINE = 'You are offline. Your data is safe on this phone; sync again when you are back online.';
+/** What a refused request says, in words instead of a status code: what happened, and what the person can do. */
+function driveMessage(status: number): string {
+  if (status === 403) return 'Google Drive refused the request or is out of space. Free space in Drive, then tap Sync now.';
+  if (status === 429 || status >= 500) return 'Google Drive is busy. Try again in a minute.';
+  return 'Google Drive could not complete the request. Try again in a minute.';
+}
+
 declare const google: any;
 
 /** Google sign-in through Google Identity Services (token model): no server, about an hour of access per sign-in. */
@@ -73,9 +82,15 @@ class GoogleAuth {
 class DriveFile {
   constructor(private name: string, private tok: () => string) {}
   private async call(url: string, init: RequestInit = {}): Promise<Response> {
-    const r = await fetch(url, { ...init, headers: { Authorization: 'Bearer ' + this.tok(), ...(init.headers || {}) } });
+    let r: Response;
+    try {
+      r = await fetch(url, { ...init, headers: { Authorization: 'Bearer ' + this.tok(), ...(init.headers || {}) } });
+    } catch (e) {
+      // fetch rejects ("Failed to fetch") when the request never reached Google: say so in plain words.
+      throw new Error(OFFLINE);
+    }
     if (r.status === 401) throw Object.assign(new Error('Google access expired.'), { expired: true });
-    if (!r.ok) throw new Error('Google Drive answered ' + r.status + '.');
+    if (!r.ok) throw new Error(driveMessage(r.status));
     return r;
   }
   async find(): Promise<string | null> {
@@ -263,7 +278,8 @@ export class Sync {
       this.tok = '';
       return this.set({ busy: false, tap: true, msg: 'Google access expired. Tap Sync.' });
     }
-    this.set({ busy: false, msg: 'Sync failed: ' + ((e && e.message) || e) });
+    // Every message from here already says what happened and what to do, so it stands on its own.
+    this.set({ busy: false, msg: (e && e.message) || String(e) });
   }
   private async upload(items: Items) {
     this.fileId = await this.file.write(this.fileId, { app: this.app, version: 1, at: Date.now(), items });
