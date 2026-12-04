@@ -384,7 +384,7 @@ function firstRun(): string {
 function board(): string {
   const search = S.jobs.length
     ? `<label class="search"><span class="sr">Search jobs</span><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="m20 20-4-4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><input type="search" data-search placeholder="Search company, title, notes, people" value="${esc(S.query)}" autocomplete="off" enterkeyhint="search"></label>` : '';
-  const proHint = BUILD === 'play' && !isPro() ? `<span class="hint mono pro-hint" role="status">Free tier: ${S.jobs.length}/${FREE_JOB_CAP} applications</span>` : '';
+  const proHint = BUILD === 'play' && !isPro() ? `<span class="hint mono pro-hint" role="status">${S.jobs.length >= FREE_JOB_CAP ? 'Free tier limit reached' : `${plural(Math.max(FREE_JOB_CAP - S.jobs.length, 0), 'application')} left on the free tier`}</span>` : '';
   // Issue #76: hide the how-to paragraph once the user has opened or moved a card at least once.
   const howTo = hintSeen() ? '' : `<p class="hint board-hint">${TOUCH ? 'Tap a stage above to switch to it, tap a card to open it, or use its Move button to change stage.' : 'Drag a card to another column to move it, or tap it to open.'}</p>`;
   return `<div class="row toolbar">${search}<button class="btn pri" data-add>Add job</button>${proHint}</div>${howTo}${S.form === 'add' ? jobForm(null) : ''}

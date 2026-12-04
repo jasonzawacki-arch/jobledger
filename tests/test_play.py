@@ -212,18 +212,22 @@ class Play(unittest.TestCase):
             self.assertIn(kept, body, f"panel should stay in the Play build: {kept}")
         self.assertFalse(self.errors, self.errors)
 
-    def test_free_tier_cap_at_add_job(self):
+    def test_add_job_at_cap_explains_limit_before_opening_form(self):
         pg = self.open()
         res = add_jobs(pg, 20)
         self.assertTrue(all(r["status"] == 201 for r in res), res)
-        # the 21st add is rejected with the free-tier message
+        closed = pg.evaluate("""id => fetch('/api/jobs/' + id + '/close', {method:'POST',
+          headers:{'Content-Type':'application/json'}, body:JSON.stringify({reason:'rejected'})}).then(r => r.status)""",
+          res[0]["job"]["id"])
+        self.assertEqual(closed, 200)
+        # At the cap, Add job still opens the form; the limit is explained inline before typing.
         pg.click("[data-add]")
-        pg.fill("input[name=company]", "Over the cap"); pg.fill("input[name=title]", "Role")
-        pg.click("form[data-form=add] button[type=submit]")
-        pg.wait_for_selector(".toast.on")
-        self.assertIn("free tier", pg.evaluate("document.querySelector('.toast').textContent").lower())
+        pg.wait_for_selector("form[data-form=add]")
+        self.assertIn("Free tier limit reached", pg.locator(".toolbar").inner_text())
+        self.assertFalse(pg.locator("[data-cap-panel]").count())
         self.assertEqual(job_count(pg), 20)
         self.assertFalse(self.errors, self.errors)
+
 
     def test_cap_counts_closed_jobs(self):
         pg = self.open()
@@ -242,12 +246,27 @@ class Play(unittest.TestCase):
         self.assertIn("free tier", denied["error"].lower())
         self.assertFalse(self.errors, self.errors)
 
-    def test_board_shows_free_tier_counter(self):
+    def test_board_hint_shows_usage_at_16_and_17(self):
+        for count, expected in [(16, "4 applications left on the free tier"), (17, "3 applications left on the free tier")]:
+            with self.subTest(count=count):
+                pg = self.open()
+                res = add_jobs(pg, count)
+                self.assertTrue(all(r["status"] == 201 for r in res), res)
+                wait_saved(pg, count)
+                pg.reload(); pg.wait_for_selector(".board")
+                self.assertIn(expected, pg.evaluate("document.querySelector('.toolbar').innerText"))
+                pg.close()
+
+    def test_add_form_and_usage_hint_are_visible_at_cap(self):
         pg = self.open()
-        add_jobs(pg, 3)
-        wait_saved(pg, 3)  # the engine's IndexedDB save is fire-and-forget; reloading earlier can drop a job
+        self.assertTrue(all(r["status"] == 201 for r in add_jobs(pg, 20)))
+        wait_saved(pg, 20)
         pg.reload(); pg.wait_for_selector(".board")
-        self.assertIn("free tier: 3/20", pg.evaluate("document.querySelector('.toolbar').innerText").lower())
+        pg.click("[data-add]")
+        pg.wait_for_selector("form[data-form=add]")
+        self.assertIn("Free tier limit reached", pg.locator(".toolbar").inner_text())
+        self.assertFalse(pg.locator("[data-cap-panel]").count())
+        self.assertFalse(self.errors, self.errors)
 
     def test_csv_import_over_cap_is_atomic_19_plus_3(self):
         # Issue #24: 19 tracked + a 3-row import must reject BEFORE mutating anything.
@@ -356,9 +375,9 @@ class Play(unittest.TestCase):
             pg = self.ctx.new_page()
             pg.on("pageerror", lambda e: self.errors.append(str(e)))
             pg.goto(site.base); pg.wait_for_selector(".board")
-            res = add_jobs(pg, 21)
+            res = add_jobs(pg, 25)
             self.assertTrue(all(r["status"] == 201 for r in res), res)
-            self.assertEqual(job_count(pg), 21)
+            self.assertEqual(job_count(pg), 25)
             self.assertNotIn("Free tier:", pg.evaluate("document.querySelector('.toolbar').innerText"))
             self.assertFalse(self.errors, self.errors)
         finally:
