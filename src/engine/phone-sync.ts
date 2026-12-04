@@ -59,19 +59,26 @@ export class Tracker {
   }
 }
 
-/** Puts merged items into the data set; returns nothing, the caller saves. */
-function applyItems(d: Data, items: Items, keys: string[]): void {
+/** Puts merged items into the data set and returns the keys it actually applied. A key with no item
+ * in the map, or one for a table this app does not sync, is skipped rather than read: apply must not
+ * throw on it, since that would leave the caller's `applying` guard set and drop every later local
+ * change from the upload queue. */
+function applyItems(d: Data, items: Items, keys: string[]): string[] {
+  const done: string[] = [];
   for (const k of keys) {
     const x = items[k];
-    if (k === 'resume') { d.resume = (x.v as string) ?? ''; continue; }
+    if (!x) continue;
+    if (k === 'resume') { d.resume = (x.v as string) ?? ''; done.push(k); continue; }
     const [t, sid] = k.split(':') as [Table, string];
     if (!TABLES.includes(t)) continue;
     const id = Number(sid), list = d[t] as Rec[], i = list.findIndex((r) => r.id === id);
     if (x.v === null) { if (i >= 0) list.splice(i, 1); }
     else if (i >= 0) list[i] = x.v as Rec;
     else list.push(x.v as Rec);
+    done.push(k);
   }
   for (const t of TABLES) (d[t] as Rec[]).sort((a, b) => a.id - b.id);
+  return done;
 }
 
 /** Before the first Combine: local records whose ids mean something else in Drive get new ids. */
@@ -110,12 +117,15 @@ export function startSync(engine: Engine, tr: Tracker): Sync | null {
     items: async () => tr.items(engine.d),
     async apply(items, keys) {
       applying = true;
-      applyItems(engine.d, items, keys);
-      tr.snap = snapshot(engine.d);
-      for (const k of keys) tr.mt[k] = items[k].t;
-      await saveMeta(tr.mt);
-      await save(engine.d);
-      applying = false;
+      try {
+        const done = applyItems(engine.d, items, keys);
+        tr.snap = snapshot(engine.d);
+        for (const k of done) tr.mt[k] = items[k].t;
+        await saveMeta(tr.mt);
+        await save(engine.d);
+      } finally {
+        applying = false; // never leave the guard set: it would drop every later local change
+      }
       window.dispatchEvent(new CustomEvent('jobledger:data'));
     },
     hasData: () => engine.d.jobs.length > 0,

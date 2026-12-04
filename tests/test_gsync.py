@@ -2,17 +2,21 @@
 not offered without a client ID or in the demo, turn on, jobs sync between devices both ways, deletes travel,
 records from two devices with the same id are renumbered on the first Combine, restored child records get
 distinct ids so an unrelated remote item at the same small id cannot replace them, conflicting edits resolve
-per-record last-writer-wins (ties go to the remote copy, as mergeItems() implements), and expired access shows
+per-record last-writer-wins (ties go to the remote copy, as mergeItems() implements), an apply whose merged
+map omits a key it lists skips that key and still lets later local changes sync, and expired access shows
 a Sync button. Skipped when Playwright or the built files are missing.
 
-Standalone-run prerequisite: the demo check in test_not_offered_without_client_id_or_in_demo loads
-`demo/` served next to the phone app, and that folder only exists after `python preview/build_preview.py`
+Standalone-run prerequisite: this module imports `tests.test_phone`, so ROOT (the repo root) has to be on
+sys.path even when the file is launched as `python tests/test_gsync.py` — the bootstrap below adds it, the
+same way test_phone.py does for `jobledger`. The demo check in test_not_offered_without_client_id_or_in_demo
+loads `demo/` served next to the phone app, and that folder only exists after `python preview/build_preview.py`
 (which itself needs `npm run build` first). Run `npm run build && python preview/build_preview.py` before
 running this module on its own. CI's browser job does exactly that, then runs this module with the others."""
-import json, os, re, unittest
+import json, os, re, sys, unittest
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # `python tests/test_gsync.py`: tests.test_phone is importable
 from tests.test_phone import APP, ROOT, Static, sync_playwright
 
 FAKE_GSI = """window.google = { accounts: { oauth2: {
@@ -496,6 +500,34 @@ class GoogleDriveSync(unittest.TestCase):
         a.click("[data-view=board]")  # sync_now leaves the page on the Data view
         a.click(".card >> text=Acme"); a.click("[data-edit]")
         self.assertEqual(a.input_value("textarea[name=description]"), "remote tie text")
+        self.assertEqual(self.errors, [])
+
+    def test_apply_skips_a_missing_key_and_still_queues_later_changes(self):
+        # Issue #556: applyItems read items[k].v for every key it was handed; a key missing from the
+        # merged map threw inside apply, which left `applying` true and stopped every later local
+        # change from being queued (__JL_SYNC_CHANGED__ saw the guard and dropped it). The apply below
+        # hands it one key with no item and one key for a table this app does not sync, next to a
+        # valid one: the valid key must apply, and the `applying` guard must be reset afterwards.
+        a = self.device()
+        self.add(a, "Acme")
+        self.turn_on(a)
+        a.wait_for_timeout(1500)  # first sync uploads Acme
+        injected = dict(self.drive.items()["jobs:1"]["v"])
+        injected["id"] = 2; injected["company"] = "Injected"
+        result = a.evaluate("""(inj) => window.__JL_SYNC__.adapter
+            .apply({ 'jobs:2': { t: Date.now(), v: inj }, 'widgets:5': { t: Date.now(), v: { id: 5 } } },
+                   ['jobs:3', 'widgets:5', 'jobs:2'])
+            .then(() => 'ok', (e) => 'error: ' + ((e && e.message) || e))""", injected)
+        self.assertEqual(result, "ok")  # the missing key and the unknown table were skipped, not read
+        self.assertIn("Injected", self.board(a))  # the valid key was still applied
+
+        # The guard was reset: a later change made through the app still reaches sync.changed(),
+        # so it syncs on its own and lands in Drive.
+        self.add(a, "Beta")
+        a.wait_for_timeout(5500)
+        companies = [v["v"]["company"] for k, v in self.drive.items().items() if k.startswith("jobs:") and v["v"]]
+        self.assertIn("Beta", companies)
+        self.assertFalse([k for k in self.drive.items() if k.startswith("widgets:")])  # nothing invented
         self.assertEqual(self.errors, [])
 
     def test_expired_access_shows_sync_button(self):
