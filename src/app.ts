@@ -125,6 +125,8 @@ function toastHold(why: keyof typeof toastHeld, on: boolean): void {
 toastEl.addEventListener('pointerenter', () => toastHold('hover', true));
 toastEl.addEventListener('pointerleave', () => { toastHeld.press = false; toastHold('hover', false); });
 toastEl.addEventListener('pointerdown', () => toastHold('press', true));
+toastEl.addEventListener('pointerup', () => toastHold('press', false));
+toastEl.addEventListener('pointercancel', () => toastHold('press', false));
 toastEl.addEventListener('focusin', () => toastHold('focus', true));
 toastEl.addEventListener('focusout', () => toastHold('focus', false));
 function toast(msg: string, action?: ToastAction): void {
