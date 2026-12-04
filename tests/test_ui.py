@@ -695,6 +695,146 @@ class UI(unittest.TestCase):
         self.assertEqual(order, ["Oldest Due Co", "Middle Due Co", "Newest Due Co", "Fresh Co"])
         self.assertEqual(self.errors, [])
 
+    def follow_up_flags(self):
+        """{company: follow_up_due} exactly as the board's own list endpoint returns it."""
+        _, raw = self.s.call("GET", "/api/jobs")
+        return {j["company"]: j["follow_up_due"] for j in json.loads(raw)}
+
+    def seeded_due_board(self, pg):
+        """Issue #410: one job due, one quiet, one covered by an upcoming interview, one closed."""
+        self.add_with_follow_up(pg, "Due Co", "Analyst", "2020-01-01")
+        self.add(pg, "Quiet Co", "Analyst")  # no follow-up date and no idle nudge: not due
+        self.add(pg, "Interviewed Co", "Analyst")
+        pg.click(".card >> text=Interviewed Co")
+        pg.wait_for_selector("[data-interview-form]")
+        pg.fill("[data-interview-form] input[name=starts_at]", "2031-05-06T14:30")
+        pg.click("[data-interview-form] button[type=submit]")
+        pg.wait_for_selector("section:has(h3:text('Interviews')) .fu")
+        # an overdue date on a job with an interview coming up is never flagged
+        pg.fill("[data-fu]", "2020-01-01")
+        pg.dispatch_event("[data-fu]", "change")
+        pg.wait_for_selector("#toast >> text=Follow-up date set.")
+        pg.click("[data-go=board]")
+        self.add(pg, "Closed Co", "Analyst")
+        pg.click(".card >> text=Closed Co")
+        pg.wait_for_selector("[data-close=ghosted]")
+        pg.click("[data-close=ghosted]")
+        pg.wait_for_selector(".banner")
+        pg.click("[data-go=board]")
+        pg.wait_for_selector(".board")
+
+    def test_board_due_chip_limits_every_column_to_due_jobs(self):
+        # Issue #410 (DESIGN W5): follow-up is the signature moment, and a person with thirty cards
+        # should not scan them for the pill. The 'Due N' chip beside the search toggles aria-pressed
+        # and limits every column to the engine's own due flag — the same flag the card's pill and
+        # the Pulse tab read — while the stage strip keeps the true per-stage totals. A job covered by
+        # an upcoming interview is not due, and a closed job is never shown.
+        pg = self.page()
+        self.seeded_due_board(pg)
+        flags = self.follow_up_flags()
+        self.assertIs(flags["Due Co"], True)
+        for name in ("Quiet Co", "Interviewed Co", "Closed Co"):
+            self.assertIs(flags[name], False, name)
+        chip = pg.locator("[data-due]")
+        self.assertEqual(chip.inner_text(), "Due 1")
+        self.assertEqual(chip.get_attribute("aria-pressed"), "false")
+        self.assertEqual(pg.locator(".board .card").count(), 3)
+        self.assertEqual(pg.inner_text("[data-jump='1'] b"), "3")  # the strip's true total
+        chip.click()
+        pg.wait_for_selector("[data-due][aria-pressed='true']")
+        self.assertEqual(pg.locator(".board .card").count(), 1)
+        self.assertIn("Due Co", pg.inner_text("[data-col='1']"))
+        self.assertEqual(pg.inner_text("[data-jump='1'] b"), "3")  # totals stay true while filtering
+        # a stage with nothing due says so instead of explaining how a job gets in
+        self.assertIn("Nothing due here.", pg.inner_text("[data-col='2'] .empty"))
+        # the closed job is never shown, and the closed section is not drawn at all while filtering
+        self.assertNotIn("Closed Co", pg.inner_text("body"))
+        self.assertEqual(pg.locator("[data-toggle-closed]").count(), 0)
+        # keyboard operable, and focus stays on the chip when it toggles
+        pg.focus("[data-due]")
+        pg.keyboard.press("Enter")
+        pg.wait_for_selector("[data-due][aria-pressed='false']")
+        self.assertTrue(pg.evaluate("document.activeElement.matches('[data-due]')"))
+        self.assertEqual(pg.locator(".board .card").count(), 3)
+        self.assertEqual(self.errors, [])
+
+    def test_board_due_chip_composes_with_search_and_is_cleared(self):
+        # Issue #410: the chip and the search narrow together, and both the existing Clear action
+        # and leaving the board (for a job or another tab) drop the filter. The filter alone also
+        # has its own Clear, so a board whose due jobs were all dealt with can never trap the reader.
+        pg = self.page()
+        self.seeded_due_board(pg)
+        pg.click("[data-due]")
+        pg.wait_for_selector("[data-due][aria-pressed='true']")
+        # a search narrows within the filter, and the count line says the filter is on
+        pg.fill("[data-search]", "due")
+        pg.wait_for_selector(".search-count >> text=1 job match")
+        self.assertIn("Due only.", pg.inner_text(".search-count"))
+        self.assertEqual(pg.locator(".board .card").count(), 1)
+        pg.fill("[data-search]", "quiet")
+        pg.wait_for_selector(".search-count >> text=Nothing matches")
+        self.assertEqual(pg.locator(".board .card").count(), 0)
+        # the existing Clear action drops the search and the filter together
+        pg.click("[data-search-clear]")
+        pg.wait_for_selector("[data-due][aria-pressed='false']")
+        self.assertEqual(pg.locator(".board .card").count(), 3)
+        # the filter's own Clear line works with no search in the box
+        pg.click("[data-due]")
+        pg.wait_for_selector("[data-due][aria-pressed='true']")
+        pg.wait_for_selector(".due-count >> text=1 job due")
+        pg.click("[data-search-clear]")
+        pg.wait_for_selector("[data-due][aria-pressed='false']")
+        self.assertEqual(pg.locator(".board .card").count(), 3)
+        # opening a job leaves the board, so the filter goes with it
+        pg.click("[data-due]")
+        pg.wait_for_selector("[data-due][aria-pressed='true']")
+        pg.click(".card >> text=Due Co")
+        pg.wait_for_selector(".hero h2")
+        pg.click("[data-go=board]")
+        pg.wait_for_selector(".board")
+        self.assertEqual(pg.get_attribute("[data-due]", "aria-pressed"), "false")
+        self.assertEqual(pg.locator(".board .card").count(), 3)
+        # and so does switching tabs
+        pg.click("[data-due]")
+        pg.wait_for_selector("[data-due][aria-pressed='true']")
+        pg.click("[data-view=pulse]")
+        pg.wait_for_selector(".tiles")
+        pg.click("[data-view=board]")
+        pg.wait_for_selector(".board")
+        self.assertEqual(pg.get_attribute("[data-due]", "aria-pressed"), "false")
+        self.assertEqual(pg.locator(".board .card").count(), 3)
+        self.assertEqual(self.errors, [])
+
+    def test_board_due_chip_is_hidden_at_zero_and_a_phone_target(self):
+        # Issue #410: the chip is hidden while nothing is due, and on a phone it clears the 44px bar
+        # (it is a .btn, so the house 48px phone floor covers it).
+        pg = self.page(w=390, h=844)
+        self.add(pg, "No Due Co", "Analyst")
+        self.assertEqual(pg.locator("[data-due]").count(), 0)
+        pg.click(".card >> text=No Due Co")
+        pg.wait_for_selector("[data-fu]")
+        pg.fill("[data-fu]", "2020-01-01")
+        pg.dispatch_event("[data-fu]", "change")
+        pg.wait_for_selector("#toast >> text=Follow-up date set.")
+        pg.click("[data-go=board]")
+        pg.wait_for_selector("[data-due]")
+        self.assertEqual(pg.inner_text("[data-due]"), "Due 1")
+        box = pg.evaluate(SIZE, "[data-due]")
+        self.assertGreaterEqual(box[0], 44, "due chip width on a phone")
+        self.assertGreaterEqual(box[1], 44, "due chip height on a phone")
+        pg.click("[data-due]")
+        pg.wait_for_selector("[data-due][aria-pressed='true']")
+        self.assertEqual(pg.locator(".board .col:visible .card").count(), 1)
+        # clearing the only follow-up date leaves nothing due: the chip is gone again
+        pg.click(".card >> text=No Due Co")
+        pg.wait_for_selector("[data-fu-clear]")
+        pg.click("[data-fu-clear]")
+        pg.wait_for_selector("[data-fu-clear]", state="detached")
+        pg.click("[data-go=board]")
+        pg.wait_for_selector(".board")
+        self.assertEqual(pg.locator("[data-due]").count(), 0)
+        self.assertEqual(self.errors, [])
+
     def test_drag_and_drop(self):
         pg = self.page()
         self.add(pg, "Dragco", "Analyst")

@@ -39,13 +39,13 @@ interface State {
   showClosed: boolean; form: 'add' | 'edit' | null; confirmDelete: boolean; pendingRestore: any | null; confirmErase: boolean;
   needToken: boolean; error: string; importError: string; loaded: boolean; moveMenu: number | null; boardStage: number | null;
   rewrites: Record<string, Rewrite | 'busy'>; draft: boolean;
-  query: string; hits: Set<number> | null; whereError: boolean;
+  query: string; hits: Set<number> | null; whereError: boolean; dueOnly: boolean;
   duplicateContact: { id: number; name: string } | null;
 }
 const S: State = {
   view: 'board', jobs: [], sel: null, detail: null, pulse: null, match: null, resume: '', resumeDraft: false, showClosed: false, form: null,
   confirmDelete: false, pendingRestore: null, confirmErase: false, needToken: false, error: '', importError: '', loaded: false, moveMenu: null, boardStage: null, rewrites: {}, draft: false,
-  query: '', hits: null, whereError: false, duplicateContact: null,
+  query: '', hits: null, whereError: false, dueOnly: false, duplicateContact: null,
 };
 /* ---------- Issue #76: the board's how-to hint collapses after the first card open or move ---------- */
 // The user learns the board once. After they open or move a card, hide the how-to paragraph
@@ -118,6 +118,10 @@ function toast(msg: string): void {
 }
 const active = () => S.jobs.filter((j) => !j.closed_reason);
 const closed = () => S.jobs.filter((j) => j.closed_reason);
+/** Issue #410 (DESIGN W5): the jobs the engine has flagged for a follow-up — the very flag the
+ *  card's "Follow-up due" pill and the Pulse tab count read. A job covered by an upcoming
+ *  interview, an offer, or a closed job is never counted here, because the flag is false. */
+const dueJobs = (): Job[] => active().filter((j) => j.follow_up_due);
 /** Today in the viewer's own calendar, as "YYYY-MM-DD" — the shape every date input holds. */
 const todayIso = (): string => {
   const t = new Date();
@@ -278,15 +282,19 @@ function renderTabs(): void {
   viewEl.setAttribute('aria-labelledby', `tab-${S.view}`);
 }
 /** Issue #140: which stage the phone board shows — the one the reader picked in the strip, else the
-    first stage that holds a card (so the board never opens on an empty column), else Saved. */
+    first stage that holds a card (so the board never opens on an empty column), else Saved.
+    Issue #410: while the due filter is on, "holds a card" means holds a due one, so the phone
+    board never opens on a column the filter has emptied. */
 function boardStageNow(): number {
   if (S.boardStage !== null) return S.boardStage;
-  const i = STAGES.findIndex((_, n) => active().some((j) => j.stage === n));
+  const i = STAGES.findIndex((_, n) => active().some((j) => j.stage === n && (!S.dueOnly || j.follow_up_due)));
   return i === -1 ? 0 : i;
 }
 function renderStrip(): void {
   // Req. 12 (U-2) + Issue #140: at phone widths the strip is the board's stage switch, and
   // aria-pressed marks the stage on screen (data-jump handled in the click/keydown listeners below).
+  // Issue #410: the counts stay the true per-stage totals while the due filter is on — the strip
+  // says how the whole board is doing, the chip says what is being shown.
   const cur = boardStageNow();
   stripEl.innerHTML = STAGES.map((n, i) => `<div style="--c:${stColor(i)}" data-jump="${i}" role="button" tabindex="0" aria-pressed="${cur === i}" aria-label="Show the ${n} column"><span>${n}</span><b>${active().filter((j) => j.stage === i).length}</b></div>`).join('');
 }
@@ -331,6 +339,9 @@ function card(j: Job, draggable: boolean): string {
   return `<div class="card" draggable="true" data-open="${j.id}">${body}<button class="movebtn" data-move="${j.id}" aria-haspopup="menu" aria-expanded="${open}" title="Move to another stage" aria-label="Move ${esc(j.company)} to another stage">⇄</button>${menu}${acts}</div>`;
 }
 const shown = (j: Job) => S.hits === null || S.hits.has(j.id);
+/** Issue #410: what the board shows right now — the job matches the search and, while the due chip
+ *  is pressed, it is due. Closed jobs are never due, so the filter hides the closed section too. */
+const visible = (j: Job) => shown(j) && (!S.dueOnly || j.follow_up_due);
 /** Issue #238: a column leads with the follow-ups due, most overdue first — the day each came due
     (its follow-up date, or the day its idle nudge fired), earliest first — then the rest in the
     board's own order. The sort is stable, so cards due the same day keep that order. */
@@ -348,22 +359,27 @@ function boardResults(): string {
   const searching = S.hits !== null;
   const cur = boardStageNow();
   const cols = STAGES.map((n, i) => {
-    const list = boardOrder(active().filter((j) => j.stage === i && shown(j)));
+    const list = boardOrder(active().filter((j) => j.stage === i && visible(j)));
     // Issue #73: an empty column always says how a job gets into it. Saved opens the Add job form;
     // the later stages name the Move button on touch (no drag there) or the drag on a pointer.
+    // Issue #410: while a filter is on, an empty column says it is empty of what was asked for.
     const empty = searching ? 'No matches.'
+      : S.dueOnly ? 'Nothing due here.'
       : i === 0 ? '<button class="btn" data-add>Add job</button>'
       : TOUCH ? 'Move a job here from its Move button.' : 'Drop a job here.';
     // Issue #140: .sel marks the stage the phone board shows; above 560px every column shows.
     return `<section class="col${cur === i ? ' sel' : ''}" data-col="${i}" aria-label="${n}"><h3><span class="dot" style="--c:${stColor(i)}"></span>${n}<span class="mono mute">${list.length}</span></h3>${
       list.map((j) => card(j, true)).join('') || `<div class="empty">${empty}</div>`}</section>`;
   }).join('');
-  const c = closed().filter(shown);
+  const c = closed().filter(visible);
   const open = S.showClosed;
   const closedSec = c.length
     ? `<div class="sect"><button class="btn" data-toggle-closed aria-expanded="${open}">${open ? 'Hide' : 'Show'} closed (${c.length})</button>${open ? `<div class="closed-list">${c.map((j) => card(j, false)).join('')}</div>` : ''}</div>` : '';
+  // Issue #410: the count line is also the filter's own Clear action, so the due chip is never a
+  // trap even in the rare case every due job stops being due while the filter is pressed.
   const count = searching
-    ? `<p class="hint search-count" role="status">${S.hits!.size ? `${plural(S.hits!.size, 'job')} match \u201c${esc(S.query.trim())}\u201d${c.length ? ', including closed ones' : ''}.` : `Nothing matches \u201c${esc(S.query.trim())}\u201d.`} <button class="linkbtn" data-search-clear>Clear search</button></p>`
+    ? `<p class="hint search-count" role="status">${S.hits!.size ? `${plural(S.hits!.size, 'job')} match \u201c${esc(S.query.trim())}\u201d${c.length ? ', including closed ones' : ''}.` : `Nothing matches \u201c${esc(S.query.trim())}\u201d.`}${S.dueOnly ? ' Due only.' : ''} <button class="linkbtn" data-search-clear>Clear search</button></p>`
+    : S.dueOnly ? `<p class="hint search-count due-count" role="status">${plural(dueJobs().length, 'job')} due. <button class="linkbtn" data-search-clear>Clear filter</button></p>`
     : '';
   // Issue #140: a search stacks every stage at phone widths — a match can be in any column.
   return `${count}<div class="board${searching ? ' all' : ''}">${cols}</div>${closedSec}`;
@@ -384,10 +400,18 @@ function firstRun(): string {
 function board(): string {
   const search = S.jobs.length
     ? `<label class="search"><span class="sr">Search jobs</span><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="m20 20-4-4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><input type="search" data-search placeholder="Search company, title, notes, people" value="${esc(S.query)}" autocomplete="off" enterkeyhint="search"></label>` : '';
+  // Issue #410 (DESIGN W5): follow-up is the signature moment, and a person with thirty cards should
+  // not have to scan them for the pill. The chip beside the search carries the engine's own due
+  // count as its word ("Due 3") and limits every column to those jobs; it is hidden while nothing
+  // is due, and the stage strip keeps the true totals beside it.
+  const due = dueJobs().length;
+  const dueChip = due > 0
+    ? `<button class="btn duechip" type="button" data-due aria-pressed="${S.dueOnly}" aria-label="Show only the ${plural(due, 'job')} due">Due ${due}</button>`
+    : '';
   const proHint = BUILD === 'play' && !isPro() ? `<span class="hint mono pro-hint" role="status">Free tier: ${S.jobs.length}/${FREE_JOB_CAP} applications</span>` : '';
   // Issue #76: hide the how-to paragraph once the user has opened or moved a card at least once.
   const howTo = hintSeen() ? '' : `<p class="hint board-hint">${TOUCH ? 'Tap a stage above to switch to it, tap a card to open it, or use its Move button to change stage.' : 'Drag a card to another column to move it, or tap it to open.'}</p>`;
-  return `<div class="row toolbar">${search}<button class="btn pri" data-add>Add job</button>${proHint}</div>${howTo}${S.form === 'add' ? jobForm(null) : ''}
+  return `<div class="row toolbar">${search}${dueChip}<button class="btn pri" data-add>Add job</button>${proHint}</div>${howTo}${S.form === 'add' ? jobForm(null) : ''}
     ${S.jobs.length === 0 && S.loaded ? firstRun() : ''}
     <div data-results>${boardResults()}</div>`;
 }
@@ -763,7 +787,8 @@ function applyTheme(t: string): void {
 }
 async function open(id: number): Promise<void> {
   focusView();
-  S.sel = id; S.confirmDelete = false; S.form = null; S.view = 'job'; S.rewrites = {}; S.draft = false; S.moveMenu = null;
+  // Issue #410: the due filter belongs to the board; opening a job is leaving it.
+  S.sel = id; S.confirmDelete = false; S.form = null; S.view = 'job'; S.rewrites = {}; S.draft = false; S.moveMenu = null; S.dueOnly = false;
   const j = await guard(() => api.job(id));
   if (j) { setDetail(j); S.match = (await guard(() => api.match(id))) ?? null; }
   render();
@@ -792,7 +817,7 @@ function formData(f: HTMLFormElement): Record<string, unknown> {
 }
 
 document.addEventListener('click', async (ev) => {
-  const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-view],[data-open],[data-go],[data-add],[data-cancel-form],[data-toggle-closed],[data-stage],[data-advance],[data-close],[data-reopen],[data-edit],[data-delete],[data-delete-yes],[data-delete-no],[data-fu-clear],[data-follow-up-tomorrow],[data-export-csv],[data-backup],[data-copy-backup],[data-restore-yes],[data-restore-no],[data-erase],[data-erase-yes],[data-erase-no],[data-signout],[data-contacted],[data-del-contact],[data-del-prep],[data-prep-defaults],[data-draft],[data-draft-close],[data-copy-draft],[data-suggest],[data-copy-suggestion],[data-key-remove],[data-search-clear],[data-ics],[data-ics-all],[data-fill-link],[data-paste-posting],[data-del-interview],[data-use-phone],[data-gs-on],[data-gs-now],[data-gs-off],[data-gs-ch],[data-move],[data-move-to],[data-jump],[data-update-dismiss],[data-card-fu],[data-card-contacted],[data-contact-open]');
+  const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-view],[data-open],[data-go],[data-add],[data-cancel-form],[data-toggle-closed],[data-stage],[data-advance],[data-close],[data-reopen],[data-edit],[data-delete],[data-delete-yes],[data-delete-no],[data-fu-clear],[data-follow-up-tomorrow],[data-export-csv],[data-backup],[data-copy-backup],[data-restore-yes],[data-restore-no],[data-erase],[data-erase-yes],[data-erase-no],[data-signout],[data-contacted],[data-del-contact],[data-del-prep],[data-prep-defaults],[data-draft],[data-draft-close],[data-copy-draft],[data-suggest],[data-copy-suggestion],[data-key-remove],[data-search-clear],[data-due],[data-ics],[data-ics-all],[data-fill-link],[data-paste-posting],[data-del-interview],[data-use-phone],[data-gs-on],[data-gs-now],[data-gs-off],[data-gs-ch],[data-move],[data-move-to],[data-jump],[data-update-dismiss],[data-card-fu],[data-card-contacted],[data-contact-open]');
   if (!t) return;
   const d = t.dataset;
   if (d.contactOpen !== undefined) {
@@ -852,14 +877,24 @@ document.addEventListener('click', async (ev) => {
   if (d.gsNow !== undefined) { void gsync()?.now(true); return; }
   if (d.gsOff !== undefined) { gsync()?.off(); return; }
   if (d.gsCh) { void gsync()?.choose(d.gsCh); return; }
+  if (d.due !== undefined) { // Issue #410: the due filter toggles in place; focus stays on the chip
+    S.dueOnly = !S.dueOnly;
+    S.boardStage = null; // the phone board re-picks the first stage the new filter leaves populated
+    focusSelector('[data-due]');
+    render();
+    return;
+  }
   if (d.view) {
     if (S.form !== null) history.back();
     focusView();
     S.view = d.view as View; S.form = null; S.error = ''; S.whereError = false;
+    // Issue #410: the due filter belongs to the board, so switching tabs clears it.
+    if (d.view !== 'board') S.dueOnly = false;
     if (S.view === 'job' && !S.detail && S.jobs.length) { await open((active()[0] ?? S.jobs[0]).id); return; }
     if (S.view === 'pulse') await guard(refresh);
   } else if (d.open) { markHintSeen(); await open(Number(d.open)); return; }
-  else if (d.go) { if (S.form !== null) history.back(); focusView(); S.view = d.go as View; S.form = null; }
+  // Issue #410: leaving the board for the job view clears the due filter with it.
+  else if (d.go) { if (S.form !== null) history.back(); focusView(); S.view = d.go as View; S.form = null; if (d.go !== 'board') S.dueOnly = false; }
   else if (d.add !== undefined) {
     if (S.form === 'add') { closeForm(); history.back(); }
     else { focusView(); openForm('add'); S.error = ''; }
@@ -870,7 +905,8 @@ document.addEventListener('click', async (ev) => {
   }
   else if (d.cancelForm !== undefined) { closeForm(); history.back(); }
   else if (d.toggleClosed !== undefined) S.showClosed = !S.showClosed;
-  else if (d.searchClear !== undefined) { S.query = ''; S.hits = null; render(); document.querySelector<HTMLInputElement>('[data-search]')?.focus(); return; }
+  // Issue #410: Clear drops the due filter along with the search, so one action empties the board's filters.
+  else if (d.searchClear !== undefined) { S.query = ''; S.hits = null; S.dueOnly = false; render(); document.querySelector<HTMLInputElement>('[data-search]')?.focus(); return; }
   else if (d.stage !== undefined && S.sel !== null) { await moveTo(S.sel, Number(d.stage)); return; }
   else if (d.advance !== undefined && S.sel !== null && S.detail) { // Issue #71: one tap advances from the job view
     if (!S.detail.closed_reason && S.detail.stage < STAGES.length - 1) await moveTo(S.sel, S.detail.stage + 1);
