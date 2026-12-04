@@ -13,12 +13,14 @@ export interface PrepItem { id: number; text: string; done: boolean }
 export interface Rewrite { source: string; ok: boolean; reason: string; suggestion?: string; parts?: [string, boolean][]; unchanged?: boolean }
 export interface JobEvent { id: number; at: number; kind: string; text: string }
 export interface DueItem { id: number; company: string; title: string; stage_name: string; days_in_stage: number; idle_days: number; follow_up_on: string | null }
+export interface Next { company: string; kind: 'follow-up' | 'interview'; on: string }
 export interface Pulse {
   active: number; total: number; reached: number[]; closed: Record<string, number>; reached_screen_pct: number | null;
   avg_days_in_stage: number | null; in_flight: number; follow_ups_due: DueItem[]; stale_days: number;
   applied_total: number; heard_back: number; response_rate_pct: number | null; median_days_to_reply: number | null;
   weekly_applied: { week_of: string; applied: number }[]; by_source: { source: string; applied: number; heard_back: number }[];
   upcoming_interviews: Upcoming[];
+  next: Next | null;
 }
 export const SOURCES = ['LinkedIn', 'Indeed', 'Company site', 'Referral', 'Recruiter', 'Job board', 'Other'];
 export const STAGES = ['Saved', 'Applied', 'Screen', 'Interview', 'Offer'];

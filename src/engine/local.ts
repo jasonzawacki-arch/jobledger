@@ -125,6 +125,27 @@ export function dueSoonestFirst<T extends { follow_up_on: string | null; reminde
   return [...due].sort((a, b) => (day(a) < day(b) ? -1 : day(a) > day(b) ? 1 : 0));
 }
 
+/** The Pulse's "next": the earliest upcoming follow-up or interview, or null (Issue #447). The twin
+ *  of _next_up in jobledger/service.py; change the two together. A follow-up counts only once its
+ *  day is past today (a job due today is due, not "next"); an interview counts while it is still
+ *  ahead, because a coming interview is the most useful thing to name. Ties prefer the follow-up
+ *  over the interview, so both engines report the same thing. */
+export function nextUp(views: { company: string; reminder_on: string | null; next_interview: string | null }[], today: string): { company: string; kind: 'follow-up' | 'interview'; on: string } | null {
+  let best: { company: string; kind: 'follow-up' | 'interview'; on: string } | null = null;
+  const wins = (kind: 'follow-up' | 'interview', on: string): boolean =>
+    best === null || on < best.on || (on === best.on && kind < best.kind);
+  for (const v of views) {
+    if (v.reminder_on && v.reminder_on > today && wins('follow-up', v.reminder_on)) {
+      best = { company: v.company, kind: 'follow-up', on: v.reminder_on };
+    }
+    if (v.next_interview) {
+      const on = v.next_interview.slice(0, 10);
+      if (wins('interview', on)) best = { company: v.company, kind: 'interview', on };
+    }
+  }
+  return best;
+}
+
 // ---------- dates (local wall-clock, like the server with its own time zone)
 const pad = (n: number): string => (n < 10 ? '0' : '') + n;
 const isoDate = (d: Date): string => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -550,6 +571,7 @@ export class Engine {
       median_days_to_reply: median, weekly_applied: weeks,
       by_source: [...src.values()].sort((a, b) => b.applied - a.applied || Number(a.source === 'Not set') - Number(b.source === 'Not set') || (a.source < b.source ? -1 : a.source > b.source ? 1 : 0)),
       upcoming_interviews: this.upcoming(14),
+      next: nextUp(active, this.today()),
     };
   }
   matchJob(id: number) { return runMatch(this.row(id).description, this.d.resume); }

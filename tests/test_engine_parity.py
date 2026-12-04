@@ -10,6 +10,8 @@
   every ics and Google Calendar link made from an HTTPS:// job.
 * Closing a job writes the same words into its history in both engines, and those words are what the
   person reads ("No response.") — never the stored key the CSV status cell keeps (Issue #294).
+* The pulse's "next" — the earliest upcoming follow-up or interview, or none (Issue #447) — is the
+  same in both engines.
 
 The TypeScript half is skipped when Node is not installed."""
 import json, shutil, subprocess, sys, unittest
@@ -192,6 +194,59 @@ class FollowUpsDueOrderParity(unittest.TestCase):
             {"id": 3, "follow_up_on": "2026-01-01", "reminder_on": "2026-01-01"},
         ])
         self.assertEqual(ordered, [3, 2, 1])
+
+
+@unittest.skipUnless(NODE, "needs node")
+class PulseNextParity(unittest.TestCase):
+    """Issue #447: the Pulse's "next" — the earliest upcoming follow-up or interview, or none — is
+    the same in both engines. A follow-up counts only once its day is past today, an interview counts
+    while it is still ahead, and a tie prefers the follow-up."""
+
+    def setUp(self):
+        db = Database()
+        self.addCleanup(db.close)
+        self.t = Tracker(db, lambda: CLOCK)  # 2027-01-15
+
+    def _engine_next(self, views):
+        out = subprocess.run([NODE, str(ROOT / "tools/ts_eval.mjs"), str(ROOT / "src/engine/local.ts"), "nextUp"],
+                             input=json.dumps([[views, self.t._today().isoformat()]]), capture_output=True, text=True, timeout=120, cwd=ROOT)
+        if out.returncode:
+            raise AssertionError(out.stderr)
+        return json.loads(out.stdout)[0]
+
+    def _views(self):
+        return [{"company": j["company"], "reminder_on": j["reminder_on"], "next_interview": j["next_interview"]}
+                for j in self.t.list_jobs()]
+
+    def test_nothing_ahead_is_none_in_both_engines(self):
+        # Saved: no follow-up date and no idle nudge, so there is nothing to name
+        self.t.add_job({"company": "Quiet Co", "title": "Analyst"})
+        self.assertIsNone(self.t.pulse()["next"])
+        self.assertIsNone(self._engine_next(self._views()))
+
+    def test_the_soonest_of_a_follow_up_and_an_interview_wins(self):
+        self.t.add_job({"company": "Follow Co", "title": "Analyst", "stage": 1, "follow_up_on": "2027-01-20"})
+        b = self.t.add_job({"company": "Interview Co", "title": "Analyst", "stage": 1})["id"]
+        self.t.add_interview(b, {"starts_at": "2027-01-18T14:30"})
+        want = {"company": "Interview Co", "kind": "interview", "on": "2027-01-18"}
+        self.assertEqual(self.t.pulse()["next"], want)
+        self.assertEqual(self._engine_next(self._views()), want)
+
+    def test_a_follow_up_and_an_interview_on_the_same_day_prefer_the_follow_up(self):
+        # Due today is due, not "next": 2027-01-16 is the first future day from this clock.
+        self.t.add_job({"company": "Same Day Follow", "title": "Analyst", "stage": 1, "follow_up_on": "2027-01-16"})
+        b = self.t.add_job({"company": "Same Day Interview", "title": "Analyst", "stage": 1})["id"]
+        self.t.add_interview(b, {"starts_at": "2027-01-16T09:00"})
+        want = {"company": "Same Day Follow", "kind": "follow-up", "on": "2027-01-16"}
+        self.assertEqual(self.t.pulse()["next"], want)
+        self.assertEqual(self._engine_next(self._views()), want)
+
+    def test_a_follow_up_due_today_is_due_not_next(self):
+        today = self.t._today().isoformat()
+        j = self.t.add_job({"company": "Today Co", "title": "Analyst", "stage": 1, "follow_up_on": today})
+        self.assertEqual([d["id"] for d in self.t.pulse()["follow_ups_due"]], [j["id"]])
+        self.assertIsNone(self.t.pulse()["next"])
+        self.assertIsNone(self._engine_next(self._views()))
 
 
 @unittest.skipUnless(NODE, "needs node")

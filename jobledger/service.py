@@ -83,6 +83,32 @@ def _column_message(field: str, error: Exception) -> str:
     return f"{IMPORT_LABELS.get(field, field)} {rest}"
 
 
+def _next_up(views: list[dict], today: dt.date) -> Optional[dict]:
+    """The Pulse's "next": the earliest upcoming follow-up or interview, or None (Issue #447).
+
+    views is each open job's own view (what Tracker._view returns): reminder_on is a job's follow-up
+    date or the day its idle nudge fires, and next_interview is the start of its next interview that
+    has not ended. A follow-up counts only once its day is past today — a job due today is due, not
+    "next"; an interview counts while it is still ahead, even later today, because a coming interview
+    is the most useful thing to name. Ties prefer the follow-up over the interview, so both engines
+    agree (see nextUp in src/engine/local.ts; change the two together).
+    """
+    today_iso = today.isoformat()
+    best: Optional[dict] = None
+    for v in views:
+        on = v.get("reminder_on")
+        if on and on > today_iso:
+            cand = {"company": v["company"], "kind": "follow-up", "on": on}
+            if best is None or (cand["on"], cand["kind"]) < (best["on"], best["kind"]):
+                best = cand
+        iv = v.get("next_interview")
+        if iv:
+            cand = {"company": v["company"], "kind": "interview", "on": iv[:10]}
+            if best is None or (cand["on"], cand["kind"]) < (best["on"], best["kind"]):
+                best = cand
+    return best
+
+
 class Tracker:
     def __init__(self, db: Database, clock: Callable[[], float] = time.time, stale_days: int = STALE_DAYS,
                  tz: Optional[dt.tzinfo] = None):
@@ -461,6 +487,7 @@ class Tracker:
             "stale_days": self.stale_days,
             **self._response_stats(jobs),
             "upcoming_interviews": self.upcoming_interviews(),
+            "next": _next_up(active, self._today()),
         }
 
     def _response_stats(self, jobs: list[dict]) -> dict:
