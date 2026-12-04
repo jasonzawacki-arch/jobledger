@@ -1,4 +1,5 @@
-"""Phone-app tests for skipping CSV rows that are already in the list (Issue #170).
+"""Phone-app tests for skipping CSV rows that are already in the list (Issue #170), and for the
+semicolon and tab files Excel, Sheets and Numbers save (Issue #579).
 
 The phone engine refuses to add a row whose company, title and url match a job already there, so
 importing the same file twice adds nothing and the toast says how many rows it skipped. The
@@ -76,6 +77,15 @@ class ImportSkip(unittest.TestCase):
     def companies(self, pg):
         return [j["company"] for j in self.jobs(pg)]
 
+    def wait_for_jobs(self, pg, want):
+        """Waits until the stored phone record holds `want` jobs, so a save still in flight is never read half done."""
+        for _ in range(50):
+            jobs = self.jobs(pg)
+            if len(jobs) == want:
+                return
+            pg.wait_for_timeout(100)
+        self.fail(f"the phone record holds {len(jobs)} jobs, not {want}")
+
     def test_second_import_of_the_same_file_adds_nothing(self):
         pg = self.open()
         text = ("company,title,url\n"
@@ -145,6 +155,23 @@ class ImportSkip(unittest.TestCase):
         pg.wait_for_selector("[data-import-error]")
         self.assertIn("Row 2: Created (UTC) must be a date and time like 2026-01-31 14:05", pg.inner_text("[data-import-error]"))
         self.assertEqual(self.companies(pg), ["Acme", "Globex"])
+        self.assertEqual((self.errors, self.api_calls), ([], []))
+
+    def test_semicolon_and_tab_files_import_like_a_comma_file(self):
+        # Issue #579: Excel in most of Europe saves "CSV" with semicolons and Sheets and Numbers give
+        # tab-delimited text. The header row picks the delimiter, so each file brings in its two jobs
+        # with the same stage and status the comma file's get.
+        pg = self.open()
+        for n, delim in enumerate((",", ";", "\t")):
+            self.import_file(pg, f"company{delim}title{delim}stage{delim}status\n"
+                                 f"Company {n}{delim}Data Analyst{delim}Screen{delim}active\n"
+                                 f"Other {n}{delim}Product Manager{delim}Applied{delim}rejected\n")
+            self.wait_for_jobs(pg, 2 * (n + 1))
+        jobs = {j["company"]: j for j in self.jobs(pg)}
+        self.assertEqual(sorted(jobs), sorted(f"{name} {n}" for n in range(3) for name in ("Company", "Other")))
+        for n in range(3):
+            self.assertEqual((jobs[f"Company {n}"]["stage"], jobs[f"Company {n}"]["closed_reason"]), (2, None))
+            self.assertEqual((jobs[f"Other {n}"]["stage"], jobs[f"Other {n}"]["closed_reason"]), (1, "rejected"))
         self.assertEqual((self.errors, self.api_calls), ([], []))
 
 if __name__ == "__main__":

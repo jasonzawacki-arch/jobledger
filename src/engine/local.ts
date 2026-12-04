@@ -206,8 +206,42 @@ const csvSafe = (v: string): string => (CSV_FORMULA.test(v) ? "'" + v : v);
 const csvUnsafe = (v: string): string => (v.startsWith("'") && CSV_FORMULA.test(v.slice(1)) ? v.slice(1) : v);
 const csvCell = (v: string | number): string => { const s = String(v); return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
 
-/** RFC 4180 CSV, as Python's csv module reads it. */
-function parseCsv(text: string): string[][] {
+/** The delimiters a spreadsheet may save a "CSV" with (Issue #579): the comma this app exports, the
+ *  semicolon Excel writes in most of Europe, and the tab-delimited text Sheets and Numbers give. */
+const CSV_DELIMITERS = [',', ';', '\t'] as const;
+
+/** The delimiter of a CSV text: whichever of comma, semicolon or tab splits its header row into the
+ *  most cells, a tie going to the comma (Issue #579). Excel in most of Europe saves "CSV" with
+ *  semicolons and Sheets and Numbers give tab-delimited text; read as comma CSV, either made the
+ *  whole header one cell and the import refused it with 'The first row must include company and title
+ *  columns'. Only delimiters outside quoted cells count, so a quoted cell keeps its own. The twin of
+ *  _csv_delimiter in jobledger/service.py; change the two together. */
+function csvDelimiter(text: string): string {
+  const counts: Record<string, number> = {};
+  for (const d of CSV_DELIMITERS) counts[d] = 0;
+  const isDelimiter = (c: string): boolean => (CSV_DELIMITERS as readonly string[]).includes(c);
+  let quoted = false, started = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quoted) {
+      if (c === '"') { if (text[i + 1] === '"') i++; else quoted = false; }
+      continue;
+    }
+    if (c === '"' && !started) { quoted = true; started = true; continue; }
+    if (c === '\r' || c === '\n') break;  // the header row is the only row that picks the delimiter
+    if (isDelimiter(c)) { counts[c]++; started = false; continue; }
+    started = true;
+  }
+  // A row's cell count is its delimiters plus one, so the delimiter seen most often splits the header
+  // into the most cells; the count starts at the comma, so the comma wins every tie.
+  let best: string = CSV_DELIMITERS[0];
+  for (const d of CSV_DELIMITERS) if (counts[d] > counts[best]) best = d;
+  return best;
+}
+
+/** RFC 4180 CSV with the given delimiter — a comma, a semicolon or a tab (Issue #579) — as Python's csv
+ *  module reads it. A quoted cell keeps what it holds, the delimiter included. */
+function parseCsv(text: string, delimiter: string): string[][] {
   const rows: string[][] = [];
   let row: string[] = [], cell = '', i = 0, quoted = false, started = false;
   while (i < text.length) {
@@ -217,7 +251,7 @@ function parseCsv(text: string): string[][] {
       cell += c; i++; continue;
     }
     if (c === '"' && !started) { quoted = true; started = true; i++; continue; }
-    if (c === ',') { row.push(cell); cell = ''; started = false; i++; continue; }
+    if (c === delimiter) { row.push(cell); cell = ''; started = false; i++; continue; }
     if (c === '\r' || c === '\n') {
       row.push(cell); rows.push(row); row = []; cell = ''; started = false;
       i += c === '\r' && text[i + 1] === '\n' ? 2 : 1; continue;
@@ -649,7 +683,11 @@ export class Engine {
   importCsv(text: unknown): { imported: number; skipped: number } {
     if (typeof text !== 'string' || !text.trim()) throw new Bad('The file is empty');
     if (new TextEncoder().encode(text).length > IMPORT_MAX_BYTES) throw new Bad('The file is too large');
-    const table = parseCsv(text.replace(/^\ufeff/, ''));
+    // Issue #579: the header row picks the delimiter — the one of comma, semicolon or tab that splits it
+    // into the most cells — so the semicolon "CSV" Excel saves in most of Europe and the tab-delimited
+    // text Sheets and Numbers give both import. The export stays comma-only.
+    const body = text.replace(/^\ufeff/, '');
+    const table = parseCsv(body, csvDelimiter(body));
     const header = table.shift();
     if (!header || !header.some((h) => h)) throw new Bad('The file has no header row');
     const norm = header.map((h) => h.trim().toLowerCase().replace(/ /g, '_'));

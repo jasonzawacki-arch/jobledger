@@ -661,13 +661,14 @@ class Tracker:
 
     # ---- CSV import
     def import_csv(self, text) -> dict:
-        """Adds jobs from a spreadsheet. Understands this app's own export and simple company/title sheets. All or nothing."""
+        """Adds jobs from a spreadsheet. Understands this app's own export and simple company/title
+        sheets, with the cells separated by commas, semicolons or tabs (Issue #579). All or nothing."""
         if not isinstance(text, str) or not text.strip():
             raise ValidationError("The file is empty")
         if len(text.encode("utf-8", "ignore")) > IMPORT_MAX_BYTES:
             raise ValidationError("The file is too large")
         text = text.lstrip("\ufeff")
-        reader = csv.DictReader(io.StringIO(text))
+        reader = csv.DictReader(io.StringIO(text), delimiter=_csv_delimiter(text))
         if not reader.fieldnames:
             raise ValidationError("The file has no header row")
         norm = {h: h.strip().lower().replace(" ", "_") for h in reader.fieldnames if h}
@@ -875,6 +876,43 @@ def _csv_unsafe(v: str) -> str:
     src/engine/local.ts; change the two together. Issue #209: the guard covers a tab or carriage
     return too, so a cell that starts with one loses only the guard's own quote."""
     return v[1:] if len(v) > 1 and v[0] == "'" and v[1] in CSV_FORMULA else v
+
+
+# The delimiters a spreadsheet may save a "CSV" with (Issue #579): the comma this app exports, the
+# semicolon Excel writes in most of Europe, and the tab-delimited text Sheets and Numbers give.
+CSV_DELIMITERS = (",", ";", "\t")
+
+
+def _csv_delimiter(text: str) -> str:
+    """The delimiter of a CSV text: whichever of comma, semicolon or tab splits its header row into the
+    most cells, a tie going to the comma (Issue #579). Excel in most of Europe saves "CSV" with
+    semicolons and Sheets and Numbers offer tab-delimited text; read as comma CSV, either made the whole
+    header one cell and the import refused it with "The first row must include company and title
+    columns". Only the delimiters outside quoted cells count, so a quoted cell keeps its own. The twin
+    of csvDelimiter in src/engine/local.ts; change the two together."""
+    counts: dict[str, int] = dict.fromkeys(CSV_DELIMITERS, 0)
+    i, quoted, started = 0, False, False
+    while i < len(text):
+        ch = text[i]
+        if quoted:
+            if ch == '"':
+                if text[i + 1:i + 2] == '"':
+                    i += 2
+                    continue
+                quoted = False
+        elif ch == '"' and not started:
+            quoted = started = True
+        elif ch in ("\r", "\n"):
+            break
+        elif ch in counts:
+            counts[ch] += 1
+            started = False
+        else:
+            started = True
+        i += 1
+    # A row's cell count is its delimiters plus one, so the delimiter seen most often splits the header
+    # into the most cells; max() keeps the first of equal counts, which is the comma.
+    return max(CSV_DELIMITERS, key=lambda d: counts[d])
 
 
 def download_name(kind: str, day: dt.date, jobs: int) -> str:
