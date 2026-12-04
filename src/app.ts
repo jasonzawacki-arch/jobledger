@@ -3,7 +3,7 @@ import { dataKept } from './engine/store';
 import { FREE_JOB_CAP, isPro, restoreGateMessage } from './pro';
 import { CLOSED_LABEL, Job, Match, Pulse, Rewrite, SOURCES, STAGES } from './types';
 import { checkForUpdate, snoozeVersion, ReleaseInfo } from './update';
-import { calLink, esc, fullDate, haptic, userTimeZone, isoDay, plural, safeUrl, shortDate, tile, whenLocal } from './util';
+import { calLink, esc, fullDate, haptic, userTimeZone, isoDay, plural, safeUrl, shortDate, sourceForUrl, tile, whenLocal } from './util';
 
 /** Which build this is: served by the Python server, the installable phone app, the demo, or the Play build. */
 const BUILD: 'server' | 'phone' | 'demo' | 'play' = ((window as unknown as { __JL_MODE__?: string }).__JL_MODE__ as 'phone' | 'demo' | 'play') || 'server';
@@ -1113,6 +1113,21 @@ document.addEventListener('change', async (ev) => {
   }
 });
 
+/* Issue #545: the add form's "Where you found it" follows the posting link, because the link
+   already says where the job came from and most people leave the field blank (which is why
+   'Not set' dominates the Pulse breakdown). A recognised host fills the field once; text the
+   person typed is never overwritten, and the field stays editable — the flag remembers which
+   value we put there, and typing in the source field clears it. */
+function prefillSource(f: HTMLFormElement, url: string): void {
+  const source = f.elements.namedItem('source') as HTMLInputElement | null;
+  if (!source) return;
+  const name = sourceForUrl(url);
+  if (!name) return;
+  if (source.value.trim() && source.dataset.autofilled !== '1') return;
+  source.value = name;
+  source.dataset.autofilled = '1';
+}
+
 /* fill the add/edit form from a posting link; fields the user already typed are kept */
 const FILL_LABEL: Record<string, string> = { company: 'company', title: 'title', location: 'location', pay: 'pay', posted_on: 'posted date', description: 'posting text' };
 async function fillFromLink(btn: HTMLButtonElement): Promise<void> {
@@ -1165,6 +1180,11 @@ document.addEventListener('input', (ev) => {
     }
     return;
   }
+  // Issue #545: a posting link fills Where you found it while that field is still blank, and
+  // text typed into the source field marks it as the person's own so it is never overwritten.
+  const addForm = t.closest('form[data-form=add]') as HTMLFormElement | null;
+  if (addForm && t.matches('input[name=url]')) { prefillSource(addForm, t.value); return; }
+  if (addForm && t.matches('input[name=source]')) { delete t.dataset.autofilled; return; }
   if (!t.matches('[data-search]')) return;
   S.query = t.value;
   clearTimeout(searchTimer);

@@ -1667,6 +1667,38 @@ class UI(unittest.TestCase):
         self.assertEqual(self.listed("Storage Co")["stage"], 0)
         pg.context.close()
 
+    def test_source_prefills_from_posting_link(self):
+        # Issue #545: the add form's Where you found it follows the posting link, because the link
+        # already says where the job came from and most people leave the field blank (which is why
+        # 'Not set' dominates the Pulse breakdown). The helper's table runs through the form: a
+        # recognised host fills the field (www./jobs./boards. subdomains fold to one name), an
+        # unknown host leaves it empty, a value the person typed is never overwritten, and the
+        # field stays editable so what they type there is what gets saved.
+        pg = self.page()
+        pg.click("[data-add]")
+        source = pg.locator("input[name=source]")
+        for link, name in (("https://www.linkedin.com/jobs/view/1", "LinkedIn"),
+                           ("https://boards.greenhouse.io/x", "Greenhouse"),
+                           ("https://example.com/postings/3", "")):
+            source.fill("")  # the field is empty again, as on a fresh form
+            pg.fill("input[name=url]", link)
+            self.assertEqual(source.input_value(), name, link)
+        # a value the person typed is never overwritten by a later recognised link
+        source.fill("Referral")
+        pg.fill("input[name=url]", "https://jobs.linkedin.com/jobs/view/2")
+        self.assertEqual(source.input_value(), "Referral")
+        # stays editable after a prefill: what is typed there is what gets saved
+        source.fill("")
+        pg.fill("input[name=url]", "https://www.indeed.com/viewjob?jk=1")
+        self.assertEqual(source.input_value(), "Indeed")
+        source.fill("Recruiter")
+        pg.fill("input[name=company]", "Link Co")
+        pg.fill("input[name=title]", "Analyst")
+        pg.click("form[data-form=add] button[type=submit]")
+        pg.wait_for_selector(".hero h2")
+        self.assertEqual(self.listed("Link Co")["source"], "Recruiter")
+        self.assertEqual(self.errors, [])
+
     def toast_text(self, pg, want):
         """Wait for the toast region to carry exactly want (Issue #112 sets it a frame after the call)."""
         pg.wait_for_function("(w) => document.getElementById('toast').textContent === w", arg=want)

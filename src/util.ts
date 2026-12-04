@@ -15,6 +15,33 @@ export const isoDay = (iso: string): string => {
   return new Date(y, m - 1, d).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 };
 export const safeUrl = (u: string): string => (/^https?:\/\//i.test(u) ? u : '');
+/** Issue #545: the job board a posting link points at, so the add form can prefill Where you
+ *  found it — the Pulse breakdown by source is mostly 'Not set' because most people leave the
+ *  field blank, and the link they paste already says it. A short fixed list, matched on the
+ *  registrable domain: www., jobs. and boards. subdomains fold to the same name, while a
+ *  look-alike such as notlinkedin.com does not. '' for a host not on the list, a value that is
+ *  not a link at all, or no link yet. */
+const SOURCE_HOSTS: [string, string][] = [
+  ['linkedin.com', 'LinkedIn'],
+  ['indeed.com', 'Indeed'],
+  ['greenhouse.io', 'Greenhouse'],
+  ['lever.co', 'Lever'],
+  ['myworkdayjobs.com', 'Workday'],
+  ['glassdoor.com', 'Glassdoor'],
+  ['ziprecruiter.com', 'ZipRecruiter'],
+  ['wellfound.com', 'Wellfound'],
+];
+export const sourceForUrl = (url: string): string => {
+  const text = String(url ?? '').trim();
+  if (!text) return '';
+  let host = '';
+  try { host = new URL(text).hostname; } catch {
+    try { host = new URL('https://' + text).hostname; } catch { return ''; }
+  }
+  host = host.toLowerCase().replace(/\.$/, '');
+  const hit = SOURCE_HOSTS.find(([domain]) => host === domain || host.endsWith('.' + domain));
+  return hit ? hit[1] : '';
+};
 /** A tile's initial: the first letter or digit of the trimmed name as one whole code point, so a name
  *  starting with an emoji or a rare-script character is never split into half a glyph ('🚀 Rocketry' ->
  *  'R, 'élan' -> 'É', '(stealth) Labs' -> 'S'), or '?' when the name has no letter or digit at all. */
