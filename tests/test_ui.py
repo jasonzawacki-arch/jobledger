@@ -43,6 +43,37 @@ SIZE = """(sel) => {
   const r = el.getBoundingClientRect();
   return [r.width, r.height];
 }"""
+# Issue #543: the page's own clock, so a toast's six seconds are stepped to rather than slept
+# through. Only setTimeout/clearTimeout are replaced, in the page's main world; frame callbacks
+# stay real, so Playwright's own polling (which runs on requestAnimationFrame) keeps ticking.
+# advance() fires every timer due by the new time, in order, and nothing else.
+FAKE_CLOCK = """() => {
+  let now = 0, seq = 0;
+  const timers = new Map();
+  window.setTimeout = (fn, ms) => {
+    const id = ++seq;
+    timers.set(id, {due: now + Math.max(0, Number(ms) || 0), fn});
+    return id;
+  };
+  window.clearTimeout = (id) => { timers.delete(id); };
+  window.__clock = {
+    advance(ms) {
+      const target = now + ms;
+      for (;;) {
+        let pick = null;
+        for (const [id, t] of timers) {
+          if (t.due > target) continue;
+          if (!pick || t.due < pick[1].due || (t.due === pick[1].due && id < pick[0])) pick = [id, t];
+        }
+        if (!pick) break;
+        timers.delete(pick[0]);
+        now = pick[1].due;
+        pick[1].fn();
+      }
+      now = target;
+    },
+  };
+}"""
 
 
 def utc_stamp(pg, y, mo, d, h, mi):
@@ -1671,6 +1702,14 @@ class UI(unittest.TestCase):
         """Wait for the toast region to carry exactly want (Issue #112 sets it a frame after the call)."""
         pg.wait_for_function("(w) => document.getElementById('toast').textContent === w", arg=want)
 
+    def advance_clock(self, pg, ms):
+        """Issue #543: step the page's faked setTimeout clock forward by ms milliseconds (see FAKE_CLOCK)."""
+        pg.evaluate("(ms) => window.__clock.advance(ms)", ms)
+
+    def toast_on(self, pg):
+        """Whether the toast is on screen right now."""
+        return pg.evaluate("document.getElementById('toast').classList.contains('on')")
+
     def test_repeated_toast_is_announced_again(self):
         # Issue #112: a role=status live region is announced only when its content changes, so
         # two identical messages in a row ('Resume saved.' twice) were silent the second time.
@@ -1740,6 +1779,40 @@ class UI(unittest.TestCase):
         self.assertTrue(pg.evaluate("document.getElementById('toast').classList.contains('on')"),
                         "an earlier message's timer cut the newer one short")
         self.assertEqual(pg.inner_text("#toast"), "Resume saved.")
+        self.assertEqual(self.errors, [])
+
+    def test_error_toast_holds_six_seconds(self):
+        # Issue #543 (WCAG 2.2.1): a message guard() raises — a refused import naming its row and
+        # its column, a full-storage warning — can be long, and 45 ms a character was not time
+        # enough to read it before it vanished. The page's dismiss timers are faked so the test
+        # steps to 5.9 s and to 6 s instead of sleeping there: the error toast is still on screen
+        # at 5.9 s and gone at 6 s, and an ordinary confirmation keeps today's timing (gone by
+        # 2.3 s). The failing message is also left in the inline role=alert slot, as before.
+        pg = self.page()
+        pg.click("[data-view=data]")
+        pg.wait_for_selector("[data-export-csv]")
+        pg.route("**/api/export.csv", lambda route: route.fulfill(
+            status=500, content_type="application/json", body='{"error":"Export failed."}'))
+        pg.evaluate(FAKE_CLOCK)
+        pg.click("[data-export-csv]")
+        # guard() put the words in the inline error slot, and toast() shows them a frame later
+        pg.wait_for_selector(".err[role=alert]")
+        self.assertIn("Export failed.", pg.inner_text(".err[role=alert]"))
+        self.toast_text(pg, "Export failed.")  # the dismiss timer is armed as this text lands
+        self.assertTrue(self.toast_on(pg))
+        self.advance_clock(pg, 5900)
+        self.assertTrue(self.toast_on(pg), "the error toast vanished before it could be read")
+        self.assertEqual(pg.inner_text("#toast"), "Export failed.")
+        self.advance_clock(pg, 100)  # six seconds after it went on screen
+        self.assertFalse(self.toast_on(pg), "the error toast outlived its six seconds")
+        # an ordinary confirmation keeps today's timing: still there at 2.1 s, gone by 2.3 s
+        pg.fill("[data-resume-form] textarea", "- Built Python APIs")
+        pg.click("[data-resume-form] button")
+        self.toast_text(pg, "Resume saved.")
+        self.advance_clock(pg, 2100)
+        self.assertTrue(self.toast_on(pg), "the confirmation vanished early")
+        self.advance_clock(pg, 200)
+        self.assertFalse(self.toast_on(pg), "the confirmation outlived its own timing")
         self.assertEqual(self.errors, [])
 
     @unittest.skipUnless(SHOTS, "set JL_SHOTS=dir to save screenshots")
