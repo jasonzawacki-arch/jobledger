@@ -332,7 +332,7 @@ export class Engine {
     const closed = r.closed_reason !== null;
     const idle = Math.floor((n - last) / DAY);
     let due = false, remind: string | null = null;
-    const nxt = closed ? null : nextInterviews?.get(r.id) ?? this.nextInterview(r.id);
+    const nxt = closed ? null : nextInterviews ? nextInterviews.get(r.id) ?? null : this.nextInterview(r.id);
     if (nxt && !r.follow_up_on) { /* an interview is coming up, so there is nothing to chase */ }
     else if (!closed && r.stage !== 4) {
       if (r.follow_up_on) { remind = r.follow_up_on; due = r.follow_up_on <= this.today(); }

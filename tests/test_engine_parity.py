@@ -140,6 +140,22 @@ const listed=engine.listJobs(false);
 console.log(JSON.stringify({jobs:listed.length,reads}));''');
         self.assertEqual(out, {"jobs": 300, "reads": 6000})
 
+    def test_list_jobs_scans_interviews_once_even_when_no_job_has_an_upcoming_interview(self):
+        out = run_engine(r'''const jobs = Array.from({length:300}, (_, n) => ({
+id:n+1,company:`C${n}`,title:'Analyst',location:'',pay:'',url:'',posted_on:'',description:'',source:'',
+stage:1,max_stage:1,closed_reason:null,follow_up_on:null,stage_changed_at:1800000000,created_at:1800000000,updated_at:1800000000}));
+const interviews = Array.from({length:6000}, (_, n) => ({id:n+1,job_id:n%300+1,starts_at:'2020-01-01T09:00',minutes:30,label:'',place:''}));
+let reads=0;
+const countedInterviews = new Proxy(interviews, { get(target, key, receiver) {
+  if (key === Symbol.iterator) return function* () { for (const interview of target) { reads++; yield interview; } };
+  return Reflect.get(target,key,receiver);
+}});
+const { Engine }=__engine;
+const engine=new Engine({app:'jobledger',version:1,jobs,events:[],contacts:[],prep:[],interviews:countedInterviews,resume:''},{now:()=>1800000000});
+const listed=engine.listJobs(false);
+console.log(JSON.stringify({jobs:listed.length,reads,next:listed.filter(j=>j.next_interview).length}));''');
+        self.assertEqual(out, {"jobs": 300, "reads": 6000, "next": 0})
+
 
 @unittest.skipUnless(NODE, "needs node")
 class ContactEmailParity(unittest.TestCase):
