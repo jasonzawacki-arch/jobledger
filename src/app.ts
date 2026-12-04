@@ -1,6 +1,6 @@
 import { api, ApiError, getAiKey, getToken, setAiKey, setToken } from './api';
 import { dataKept } from './engine/store';
-import { FREE_JOB_CAP, isPro, restoreGateMessage } from './pro';
+import { FREE_JOB_CAP, isPro, PRO_PRICE, restoreGateMessage } from './pro';
 import { CLOSED_LABEL, Job, Match, Pulse, Rewrite, SOURCES, STAGES } from './types';
 import { checkForUpdate, snoozeVersion, ReleaseInfo } from './update';
 import { calLink, esc, fullDate, haptic, userTimeZone, isoDay, plural, safeUrl, shortDate, tile, whenLocal } from './util';
@@ -36,7 +36,7 @@ type View = 'board' | 'job' | 'pulse' | 'data';
 interface State {
   view: View; jobs: Job[]; sel: number | null; detail: Job | null; pulse: Pulse | null; match: Match | null; resume: string;
   resumeDraft: boolean;
-  showClosed: boolean; form: 'add' | 'edit' | null; confirmDelete: boolean; pendingRestore: any | null; confirmErase: boolean;
+  showClosed: boolean; form: 'add' | 'edit' | null; capPanel: boolean; confirmDelete: boolean; pendingRestore: any | null; confirmErase: boolean;
   needToken: boolean; error: string; importError: string; loaded: boolean; moveMenu: number | null; boardStage: number | null;
   rewrites: Record<string, Rewrite | 'busy'>; draft: boolean;
   query: string; hits: Set<number> | null; whereError: boolean;
@@ -44,7 +44,7 @@ interface State {
 }
 const S: State = {
   view: 'board', jobs: [], sel: null, detail: null, pulse: null, match: null, resume: '', resumeDraft: false, showClosed: false, form: null,
-  confirmDelete: false, pendingRestore: null, confirmErase: false, needToken: false, error: '', importError: '', loaded: false, moveMenu: null, boardStage: null, rewrites: {}, draft: false,
+  capPanel: false, confirmDelete: false, pendingRestore: null, confirmErase: false, needToken: false, error: '', importError: '', loaded: false, moveMenu: null, boardStage: null, rewrites: {}, draft: false,
   query: '', hits: null, whereError: false, duplicateContact: null,
 };
 /* ---------- Issue #76: the board's how-to hint collapses after the first card open or move ---------- */
@@ -318,12 +318,21 @@ function firstRun(): string {
 function board(): string {
   const search = S.jobs.length
     ? `<label class="search"><span class="sr">Search jobs</span><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="m20 20-4-4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><input type="search" data-search placeholder="Search company, title, notes, people" value="${esc(S.query)}" autocomplete="off" enterkeyhint="search"></label>` : '';
-  const proHint = BUILD === 'play' && !isPro() ? `<span class="hint mono pro-hint" role="status">Free tier: ${S.jobs.length}/${FREE_JOB_CAP} applications</span>` : '';
+  const remaining = Math.max(FREE_JOB_CAP - S.jobs.length, 0);
+  const proHint = BUILD === 'play' && !isPro() ? `<span class="hint pro-hint" role="status">${plural(remaining, 'left', 'left')} on the free tier</span>` : '';
   // Issue #76: hide the how-to paragraph once the user has opened or moved a card at least once.
   const howTo = hintSeen() ? '' : `<p class="hint board-hint">${TOUCH ? 'Tap a stage above to switch to it, tap a card to open it, or use its Move button to change stage.' : 'Drag a card to another column to move it, or tap it to open.'}</p>`;
-  return `<div class="row toolbar">${search}<button class="btn pri" data-add>Add job</button>${proHint}</div>${howTo}${S.form === 'add' ? jobForm(null) : ''}
+  return `<div class="row toolbar">${search}<button class="btn pri" data-add>Add job</button>${proHint}</div>${howTo}${S.capPanel ? capPanel() : S.form === 'add' ? jobForm(null) : ''}
     ${S.jobs.length === 0 && S.loaded ? firstRun() : ''}
     <div data-results>${boardResults()}</div>`;
+}
+function capPanel(): string {
+  const closedCount = S.jobs.filter((j) => !!j.closed_reason).length;
+  return `<section class="panel cap-panel" role="dialog" aria-modal="true" aria-labelledby="cap-title" data-cap-panel tabindex="-1">
+    <p class="mono hint">Free tier limit reached</p><h3 id="cap-title">Your board is full</h3>
+    <p>You have ${S.jobs.length} of ${FREE_JOB_CAP} applications, including ${closedCount} closed ${plural(closedCount, 'job')}. Go Pro for unlimited applications.</p>
+    <p class="cap-price">${PRO_PRICE} once</p><div class="btns"><button class="btn pri" type="button" data-cap-close>Close</button></div>
+  </section>`;
 }
 function jobForm(j: Job | null): string {
   const v = (k: keyof Job) => esc(j ? (j[k] as string) ?? '' : '');
@@ -721,7 +730,7 @@ function formData(f: HTMLFormElement): Record<string, unknown> {
 }
 
 document.addEventListener('click', async (ev) => {
-  const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-view],[data-open],[data-go],[data-add],[data-cancel-form],[data-toggle-closed],[data-stage],[data-advance],[data-close],[data-reopen],[data-edit],[data-delete],[data-delete-yes],[data-delete-no],[data-fu-clear],[data-follow-up-tomorrow],[data-export-csv],[data-backup],[data-restore-yes],[data-restore-no],[data-erase],[data-erase-yes],[data-erase-no],[data-signout],[data-contacted],[data-del-contact],[data-del-prep],[data-prep-defaults],[data-draft],[data-draft-close],[data-copy-draft],[data-suggest],[data-copy-suggestion],[data-key-remove],[data-search-clear],[data-ics],[data-ics-all],[data-fill-link],[data-paste-posting],[data-del-interview],[data-use-phone],[data-gs-on],[data-gs-now],[data-gs-off],[data-gs-ch],[data-move],[data-move-to],[data-jump],[data-update-dismiss],[data-card-fu],[data-card-contacted],[data-contact-open]');
+  const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-view],[data-open],[data-go],[data-add],[data-cap-close],[data-cancel-form],[data-toggle-closed],[data-stage],[data-advance],[data-close],[data-reopen],[data-edit],[data-delete],[data-delete-yes],[data-delete-no],[data-fu-clear],[data-follow-up-tomorrow],[data-export-csv],[data-backup],[data-restore-yes],[data-restore-no],[data-erase],[data-erase-yes],[data-erase-no],[data-signout],[data-contacted],[data-del-contact],[data-del-prep],[data-prep-defaults],[data-draft],[data-draft-close],[data-copy-draft],[data-suggest],[data-copy-suggestion],[data-key-remove],[data-search-clear],[data-ics],[data-ics-all],[data-fill-link],[data-paste-posting],[data-del-interview],[data-use-phone],[data-gs-on],[data-gs-now],[data-gs-off],[data-gs-ch],[data-move],[data-move-to],[data-jump],[data-update-dismiss],[data-card-fu],[data-card-contacted],[data-contact-open]');
   if (!t) return;
   const d = t.dataset;
   if (d.contactOpen !== undefined) {
@@ -790,9 +799,12 @@ document.addEventListener('click', async (ev) => {
   } else if (d.open) { markHintSeen(); await open(Number(d.open)); return; }
   else if (d.go) { if (S.form !== null) history.back(); focusView(); S.view = d.go as View; S.form = null; }
   else if (d.add !== undefined) {
-    if (S.form === 'add') { closeForm(); history.back(); }
+    if (S.capPanel) { S.capPanel = false; focusSelector('[data-add]'); }
+    else if (BUILD === 'play' && !isPro() && S.jobs.length >= FREE_JOB_CAP) { S.capPanel = true; focusSelector('[data-cap-close]'); }
+    else if (S.form === 'add') { closeForm(); history.back(); }
     else { focusView(); openForm('add'); S.error = ''; }
   }
+  else if (d.capClose !== undefined) { S.capPanel = false; focusSelector('[data-add]'); }
   else if (d.edit !== undefined && S.sel !== null) {
     if (S.form === 'edit') { closeForm(); history.back(); }
     else { focusView(); openForm('edit'); S.error = ''; }
@@ -1076,6 +1088,11 @@ window.addEventListener('popstate', () => {
 });
 document.addEventListener('keydown', (ev) => {
   const t = ev.target as HTMLInputElement;
+  if (S.capPanel && ev.key === 'Tab') {
+    const close = document.querySelector<HTMLElement>('[data-cap-close]');
+    if (close) { ev.preventDefault(); close.focus(); }
+  }
+  if (S.capPanel && ev.key === 'Escape') { ev.preventDefault(); S.capPanel = false; focusSelector('[data-add]'); render(); return; }
   if (ev.key === 'Escape' && t.matches('[data-search]') && t.value) { t.value = ''; S.query = ''; clearTimeout(searchTimer); void runSearch(); }
   else if (ev.key === 'Escape' && S.moveMenu !== null) { const id = S.moveMenu; S.moveMenu = null; render(); focusMoveButton(id); }
   else if (ev.key === 'Escape' && S.form !== null) {

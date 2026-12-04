@@ -2,6 +2,7 @@
 // Free tier: full pipeline, matching, backup/restore, calendar export — capped at 20 tracked
 // applications, closed jobs counted. Jason's decisions, 2026-10-20.
 export const FREE_JOB_CAP = 20;
+export const PRO_PRICE = '$12.99';
 const PRO_KEY = 'jobledger.pro';
 /** Entitlement: true once Req. 4 (Play Billing) validates a receipt or restores a purchase. Until then, locked. */
 export function isPro(): boolean {
@@ -11,7 +12,7 @@ export function isPro(): boolean {
  * the free tier in the Play build, otherwise null. Phone/PWA, server, and demo builds are never gated. */
 export function gateMessage(mode: string, pro: boolean, jobCount: number): string | null {
   if (mode !== 'play' || pro || jobCount < FREE_JOB_CAP) return null;
-  return `The free tier tracks ${FREE_JOB_CAP} applications (closed ones count too). Go Pro — $12.99 once, unlimited — to keep adding jobs.`;
+  return `The free tier tracks ${FREE_JOB_CAP} applications (closed ones count too). Go Pro — ${PRO_PRICE} once, unlimited — to keep adding jobs.`;
 }
 /** Pure gate check used by Engine.importCsv (Issue #24). An import is atomic: when the whole
  * import would exceed the free tier in the Play build, it is rejected before anything is added,
@@ -19,7 +20,7 @@ export function gateMessage(mode: string, pro: boolean, jobCount: number): strin
 export function importGateMessage(mode: string, pro: boolean, jobCount: number, importCount: number): string | null {
   if (mode !== 'play' || pro || jobCount + importCount <= FREE_JOB_CAP) return null;
   const room = Math.max(FREE_JOB_CAP - jobCount, 0);
-  return `This import has ${importCount} job${importCount === 1 ? '' : 's'}, but you only have room for ${room} more — the free tier tracks ${FREE_JOB_CAP} applications (closed ones count too). Nothing was imported. Go Pro — $12.99 once, unlimited — to import it all.`;
+  return `This import has ${importCount} job${importCount === 1 ? '' : 's'}, but you only have room for ${room} more — the free tier tracks ${FREE_JOB_CAP} applications (closed ones count too). Nothing was imported. Go Pro — ${PRO_PRICE} once, unlimited — to import it all.`;
 }
 /** Pure check used by the Data tab's restore confirm step (Issue #172). A restore is never blocked:
  * the user's own backup is kept even when it holds more than the free tier allows. But on the Play
@@ -28,5 +29,5 @@ export function importGateMessage(mode: string, pro: boolean, jobCount: number, 
  * nothing to say (never gated, Pro, at or under the cap). */
 export function restoreGateMessage(mode: string, pro: boolean, jobCount: number): string | null {
   if (mode !== 'play' || pro || jobCount <= FREE_JOB_CAP) return null;
-  return `This backup holds ${jobCount} jobs, above the free tier's ${FREE_JOB_CAP} applications (closed ones count too). Restoring keeps all ${jobCount} jobs and their history — adding new jobs needs Pro, $12.99 once, unlimited.`;
+  return `This backup holds ${jobCount} jobs, above the free tier's ${FREE_JOB_CAP} applications (closed ones count too). Restoring keeps all ${jobCount} jobs and their history — adding new jobs needs Pro, ${PRO_PRICE} once, unlimited.`;
 }
