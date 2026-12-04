@@ -13,13 +13,20 @@
 * A reopen lands the job on its own stage with the history line "Reopened at <Stage>.", keeps the
   furthest stage it ever reached, and restarts days_in_stage only when the stage actually changed
   (Issue #448): closing does not move the stage, so reopening a closed job continues the count.
+* A follow-up that is due today or already overdue is placed at the next 09:00 after the clock, so
+  its event lands in the future where the phone's alarm fires, and the event's description still
+  names the original due date (Issue #466). The phone and Python build byte-identical follow-up
+  .ics files for the same data and clock, checked here over an overdue, a due-today and a future
+  follow-up — before 09:00 (move to today's 09:00) and after it (move to tomorrow's).
 
 The TypeScript half is skipped when Node is not installed."""
-import json, shutil, subprocess, sys, unittest
+import datetime as dt, json, os, re, shutil, subprocess, sys, unittest
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))  # the repo root, so `python3 tests/test_engine_parity.py` runs like `unittest discover`
+from jobledger import reminders  # noqa: E402
 from jobledger.db import Database  # noqa: E402
 from jobledger.reminders import _posting_line  # noqa: E402
 from jobledger.service import CLOSED_EVENT_TEXT, DAY, STAGES, Tracker, ValidationError  # noqa: E402
@@ -31,18 +38,21 @@ BAD = [5, -1, 4.5, -0.5, 2.5, "2", "0", True, False, None, [], {}]
 GOOD = [0, 1, 2, 3, 4]
 
 # Clock pinned to a day past every follow-up date below, so each seeded job is overdue.
-CLOCK = 1_800_000_000.0  # 2027-01-15
+CLOCK = 1_800_000_000.0  # 2027-01-15 08:00 UTC (before 09:00)
+BEFORE_NINE = CLOCK                        # 2027-01-15 08:00 UTC — "today" is Jan 15, before 09:00
+AFTER_NINE = CLOCK + 2 * 3600              # 2027-01-15 10:00 UTC — "today" is Jan 15, past 09:00
 
 
-def run_engine(script: str) -> dict:
+def run_engine(script: str, env=None) -> dict:
     """Run a script in node with the phone engine loaded as `__engine`; return the JSON it printed.
 
     The loader mirrors tools/ts_eval.mjs: transpile each module with the TypeScript compiler and wire
     the relative imports up by hand, so a test can drive a whole session of Engine calls, not just
-    one exported function."""
+    one exported function. `env` lets a test pin TZ (the calendar code writes wall-clock times in
+    the process's local zone)."""
     loader = r'''const vm=require('node:vm'),fs=require('node:fs'),path=require('node:path');
 const ts=require('typescript'),cache=new Map(); function load(p){if(cache.has(p))return cache.get(p).exports;const m={exports:{}};cache.set(p,m);const o=ts.transpileModule(fs.readFileSync(p,'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2020,module:ts.ModuleKind.CommonJS}}).outputText;const req=s=>load(path.resolve(path.dirname(p),s.replace(/\.js$/,'')+'.ts'));vm.runInThisContext('(function(exports,require,module){'+o+String.fromCharCode(10)+'})')(m.exports,req,m);return m.exports;} const __engine=load(process.argv[1]); ''' + script
-    out = subprocess.run([NODE, "-e", loader, str(ROOT / "src/engine/local.ts")], capture_output=True, text=True, timeout=120, cwd=ROOT)
+    out = subprocess.run([NODE, "-e", loader, str(ROOT / "src/engine/local.ts")], capture_output=True, text=True, timeout=120, cwd=ROOT, env=env)
     if out.returncode:
         raise AssertionError(out.stderr)
     return json.loads(out.stdout)
@@ -470,6 +480,156 @@ class ReopenParity(unittest.TestCase):
             self.assertEqual(got["days_in_stage"], 5)  # the count went on; it did not restart
         self.assertEqual(python["moved"], {"stage": 3, "max_stage": 3, "days_in_stage": 0,
                                            "reopened": ["Reopened at Interview."]})
+
+
+class ReminderTimeRule(unittest.TestCase):
+    """Issue #466: the boundary in _times. A follow-up still ahead keeps its own 09:00; one due today
+    or already overdue moves to the next 09:00 after the clock — today when it is not yet 09:00,
+    otherwise tomorrow — and the details still name the original due date."""
+
+    def _utc_clock(self, y, m, d, hh, mm=0):
+        return dt.datetime(y, m, d, hh, mm, tzinfo=dt.timezone.utc).timestamp()
+
+    def test_before_nine_on_the_due_day_uses_today_at_nine(self):
+        start, end = reminders._times("2027-01-15", BEFORE_NINE, dt.timezone.utc)
+        self.assertEqual(start, dt.datetime(2027, 1, 15, 9, 0))  # naive wall-clock in the zone
+        self.assertEqual(end - start, reminders.LENGTH)
+
+    def test_at_exactly_nine_on_the_due_day_uses_tomorrow(self):
+        at = self._utc_clock(2027, 1, 15, 9, 0)
+        start, _ = reminders._times("2027-01-15", at, dt.timezone.utc)
+        self.assertEqual(start, dt.datetime(2027, 1, 16, 9, 0))
+
+    def test_after_nine_on_the_due_day_uses_tomorrow(self):
+        start, _ = reminders._times("2027-01-15", AFTER_NINE, dt.timezone.utc)
+        self.assertEqual(start, dt.datetime(2027, 1, 16, 9, 0))
+
+    def test_an_overdue_day_uses_the_next_morning_not_its_own(self):
+        start, _ = reminders._times("2026-12-02", AFTER_NINE, dt.timezone.utc)
+        self.assertEqual(start, dt.datetime(2027, 1, 16, 9, 0))
+
+    def test_a_future_day_keeps_its_own_nine(self):
+        start, _ = reminders._times("2027-02-01", AFTER_NINE, dt.timezone.utc)
+        self.assertEqual(start, dt.datetime(2027, 2, 1, 9, 0))
+
+    def test_due_line_names_the_original_date(self):
+        self.assertEqual(reminders._due_line("2026-12-02"), "Due 2 Dec.")
+        self.assertEqual(reminders._due_line("2027-02-01"), "Due 1 Feb.")
+
+
+class ReminderIsNotInThePast(unittest.TestCase):
+    """Issue #466, the reported failure: an overdue follow-up produced an event in the past, so the
+    phone's alert never fired. This test drives the whole Tracker flow (an overdue, a due-today and
+    a future follow-up) with the clock AFTER 09:00, so every due/overdue event must move to the
+    next morning; and the description still names the original date so nothing is hidden."""
+
+    def setUp(self):
+        db = Database()
+        self.addCleanup(db.close)
+        self.t = Tracker(db, lambda: AFTER_NINE, tz=dt.timezone.utc)
+
+    def _starts(self, text):
+        return [dt.datetime.strptime(m, "%Y%m%dT%H%M%SZ").replace(tzinfo=dt.timezone.utc)
+                for m in re.findall(r"DTSTART:(\d{8}T\d{6}Z)", text)]
+
+    def test_overdue_due_today_and_future_follow_ups_agree_across_the_three_paths(self):
+        now = dt.datetime.fromtimestamp(AFTER_NINE, dt.timezone.utc)
+        cases = {
+            "2026-12-01": dt.datetime(2027, 1, 16, 9, 0, tzinfo=dt.timezone.utc),  # overdue
+            "2027-01-15": dt.datetime(2027, 1, 16, 9, 0, tzinfo=dt.timezone.utc),  # due today, past 09:00
+            "2027-02-08": dt.datetime(2027, 2, 8, 9, 0, tzinfo=dt.timezone.utc),    # future
+        }
+        for follow, expected in cases.items():
+            with self.subTest(follow=follow):
+                job = self.t.add_job({"company": "Acme", "title": "Analyst", "stage": 1, "follow_up_on": follow})
+                # 1. the single-job .ics
+                single = self._starts(self.t.calendar(job["id"]))
+                self.assertEqual(len(single), 1)
+                self.assertEqual(single[0], expected)
+                self.assertGreaterEqual(single[0], now)  # never in the past
+                # 2. the all-jobs .ics carries the same instant
+                self.assertIn(expected, self._starts(self.t.calendar(None)))
+                # 3. the Google Calendar link in getJob names the same instant
+                link = self.t.get_job(job["id"])["calendar_link"]
+                self.assertIsNotNone(link)
+                dates = parse_qs(urlparse(link).query)["dates"][0]
+                start_link, end_link = (dt.datetime.strptime(x, "%Y%m%dT%H%M%S").replace(tzinfo=dt.timezone.utc)
+                                        for x in dates.split("/"))
+                self.assertEqual(start_link, expected)
+                self.assertEqual(end_link - start_link, reminders.LENGTH)
+                # 4. the description still shows the original due date
+                d = dt.date.fromisoformat(follow)
+                self.assertIn(f"Due {d.day} {reminders.MONTHS[d.month - 1]}.", self.t.calendar(job["id"]))
+
+
+@unittest.skipUnless(NODE, "needs node")
+class ReminderIcsParity(unittest.TestCase):
+    """Issue #466: the same data and clock give byte-identical follow-up .ics files from the phone
+    engine and Python — driven through both of them with an overdue, a due-today and a future
+    follow-up, before 09:00 (due-today moves to today's 09:00) and after it (moves to tomorrow's).
+    Both processes run in UTC so their wall-clock handling is identical."""
+
+    JOBS = [
+        ("Overdue Co", "Analyst", "2027-01-10"),
+        ("Due Today Co", "Engineer", "2027-01-15"),
+        ("Future Co", "Manager", "2027-02-01"),
+    ]
+
+    def _python_ics(self, clock):
+        db = Database()
+        self.addCleanup(db.close)
+        t = Tracker(db, lambda: clock, tz=dt.timezone.utc)
+        for company, title, follow in self.JOBS:
+            t.add_job({"company": company, "title": title, "stage": 1, "follow_up_on": follow})
+        return t.calendar(None)
+
+    def _engine_ics(self, clock):
+        jobs = [
+            {"id": i + 1, "company": c, "title": title, "location": "", "pay": "", "url": "", "posted_on": "",
+             "description": "", "source": "", "stage": 1, "max_stage": 1, "closed_reason": None,
+             "follow_up_on": follow, "stage_changed_at": clock, "created_at": clock, "updated_at": clock}
+            for i, (c, title, follow) in enumerate(self.JOBS)
+        ]
+        script = (
+            "(() => { const { Engine } = __engine;"
+            "const data = { app: 'jobledger', version: 1, jobs: " + json.dumps(jobs)
+            + ", events: [], contacts: [], prep: [], interviews: [], resume: '' };"
+            "const e = new Engine(data, { now: () => " + repr(clock) + " });"
+            "console.log(JSON.stringify(e.calendar(null))); })();"
+        )
+        return run_engine(script, env={**os.environ, "TZ": "UTC"})
+
+    def _assert_same_ics(self, clock, day_overdue_starts, day_today_starts):
+        python = self._python_ics(clock)
+        self.assertEqual(self._engine_ics(clock), python)
+        starts = sorted(self._starts(python))
+        self.assertEqual(starts, [day_overdue_starts, day_today_starts,
+                                  dt.datetime(2027, 2, 1, 9, 0, tzinfo=dt.timezone.utc)])
+
+    @staticmethod
+    def _starts(text):
+        return [dt.datetime.strptime(m, "%Y%m%dT%H%M%SZ").replace(tzinfo=dt.timezone.utc)
+                for m in re.findall(r"DTSTART:(\d{8}T\d{6}Z)", text)]
+
+    def test_before_nine_moves_due_today_and_overdue_to_today_nine(self):
+        self._assert_same_ics(BEFORE_NINE,
+                              dt.datetime(2027, 1, 15, 9, 0, tzinfo=dt.timezone.utc),
+                              dt.datetime(2027, 1, 15, 9, 0, tzinfo=dt.timezone.utc))
+
+    def test_after_nine_moves_due_today_and_overdue_to_tomorrow_nine(self):
+        self._assert_same_ics(AFTER_NINE,
+                              dt.datetime(2027, 1, 16, 9, 0, tzinfo=dt.timezone.utc),
+                              dt.datetime(2027, 1, 16, 9, 0, tzinfo=dt.timezone.utc))
+
+    def test_google_link_and_both_ics_files_name_the_same_instant(self):
+        # before 09:00 — the overdue and due-today jobs are at today's 09:00; the link must match.
+        python = self._python_ics(BEFORE_NINE)
+        starts = sorted(self._starts(python))
+        engine = self._engine_ics(BEFORE_NINE)
+        self.assertEqual(engine, python)
+        self.assertEqual(starts[0], dt.datetime(2027, 1, 15, 9, 0, tzinfo=dt.timezone.utc))
+        self.assertEqual(starts[1], dt.datetime(2027, 1, 15, 9, 0, tzinfo=dt.timezone.utc))
+        self.assertEqual(starts[2], dt.datetime(2027, 2, 1, 9, 0, tzinfo=dt.timezone.utc))
 
 
 if __name__ == "__main__":
