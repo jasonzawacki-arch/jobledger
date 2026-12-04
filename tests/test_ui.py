@@ -441,6 +441,85 @@ class UI(unittest.TestCase):
         pg.wait_for_function("!document.querySelector('.search-count')")
         self.assertEqual(self.errors, [])
 
+    def test_closed_list_reason_chips_count_and_filter(self):
+        # Issue #594: once a search runs for months the closed list is one long column and the
+        # person cannot tell how many ended each way without counting. With Show closed on and at
+        # least 5 closed jobs, a chip row counts them by reason; each chip is a toggle that leaves
+        # only its reason, and tapping the pressed chip again returns to All. A reason with 0 jobs
+        # is disabled with its count still shown, so nothing filters to an empty list. The choice
+        # is session-only (a reload comes back to All) and resets when the closed list is hidden.
+        # Selection reads by more than colour: aria-pressed plus the count in the chip's own text.
+        pg = self.page()
+        for company in ("Rej A", "Rej B", "Rej C", "Wit A", "Wit B"):
+            self.add(pg, company, "Analyst")
+        # Four closed jobs first — one short of the chip row
+        for company, reason in (("Rej A", "rejected"), ("Rej B", "rejected"), ("Rej C", "rejected"),
+                                ("Wit A", "withdrawn")):
+            pg.click(".card >> text=%s" % company)
+            pg.wait_for_selector("[data-close=%s]" % reason)
+            pg.click("[data-close=%s]" % reason)
+            pg.wait_for_selector(".banner")
+            pg.click("[data-go=board]")
+        pg.click("[data-toggle-closed]")
+        pg.wait_for_selector(".closed-list .card")
+        self.assertEqual(pg.locator(".closed-list .card").count(), 4)
+        self.assertEqual(pg.locator(".closed-filter").count(), 0)
+        pg.click("[data-toggle-closed]")
+        # the fifth closed job brings the chip row in
+        pg.click(".card >> text=Wit B")
+        pg.wait_for_selector("[data-close=withdrawn]")
+        pg.click("[data-close=withdrawn]")
+        pg.wait_for_selector(".banner")
+        pg.click("[data-go=board]")
+        pg.click("[data-toggle-closed]")
+        pg.wait_for_selector(".closed-filter")
+        chips = pg.eval_on_selector_all(".closed-filter button", """els => els.map((e) => ({
+          text: e.textContent.trim().replace(/\\s+/g, ' '),
+          pressed: e.getAttribute('aria-pressed'),
+          disabled: e.disabled,
+        }))""")
+        self.assertEqual([c["text"] for c in chips], ["All 5", "Rejected 3", "Withdrawn 2", "No response 0"])
+        self.assertEqual([c["pressed"] for c in chips], ["true", "false", "false", "false"])
+        self.assertEqual([c["disabled"] for c in chips], [False, False, False, True])
+        # every chip is a real toggle button, not a styled span
+        self.assertEqual(pg.eval_on_selector_all(".closed-filter button", "els => els.every((e) => e.tagName === 'BUTTON')"), True)
+        # a phone tap floor of 48px at 560px and below
+        for width in (560, 390):
+            pg.set_viewport_size({"width": width, "height": 800})
+            box = pg.evaluate("(() => { const r = document.querySelector('.closed-chip').getBoundingClientRect(); return [r.width, r.height]; })()")
+            self.assertGreaterEqual(box[1], 48, "chip height at %spx" % width)
+            self.assertGreaterEqual(box[0], 48, "chip width at %spx" % width)
+        # tapping Rejected leaves only that reason; the pressed chip and its count carry the state
+        pg.click(".closed-chip[data-closed-filter=rejected]")
+        pg.wait_for_function("document.querySelectorAll('.closed-list .card').length === 3")
+        self.assertEqual(pg.get_attribute(".closed-chip[data-closed-filter=rejected]", "aria-pressed"), "true")
+        self.assertEqual(pg.get_attribute(".closed-chip[data-closed-filter=all]", "aria-pressed"), "false")
+        self.assertEqual(pg.eval_on_selector_all(".closed-list .card .pill", "els => els.map((e) => e.textContent)"),
+                         ["Rejected", "Rejected", "Rejected"])
+        self.assertIn("Rejected 3", pg.inner_text(".closed-chip[data-closed-filter=rejected]"))
+        # tapping the same chip again returns to All
+        pg.click(".closed-chip[data-closed-filter=rejected]")
+        pg.wait_for_function("document.querySelectorAll('.closed-list .card').length === 5")
+        self.assertEqual(pg.get_attribute(".closed-chip[data-closed-filter=all]", "aria-pressed"), "true")
+        # the choice is session-only: a reload comes back to All
+        pg.click(".closed-chip[data-closed-filter=withdrawn]")
+        pg.wait_for_function("document.querySelectorAll('.closed-list .card').length === 2")
+        pg.reload(); pg.wait_for_selector(".board")
+        pg.click("[data-toggle-closed]")
+        pg.wait_for_selector(".closed-filter")
+        self.assertEqual(pg.get_attribute(".closed-chip[data-closed-filter=all]", "aria-pressed"), "true")
+        self.assertEqual(pg.locator(".closed-list .card").count(), 5)
+        # and hiding the closed list resets it
+        pg.click(".closed-chip[data-closed-filter=withdrawn]")
+        pg.wait_for_function("document.querySelectorAll('.closed-list .card').length === 2")
+        pg.click("[data-toggle-closed]")
+        pg.wait_for_selector(".closed-list", state="detached")
+        pg.click("[data-toggle-closed]")
+        pg.wait_for_selector(".closed-filter")
+        self.assertEqual(pg.get_attribute(".closed-chip[data-closed-filter=all]", "aria-pressed"), "true")
+        self.assertEqual(pg.locator(".closed-list .card").count(), 5)
+        self.assertEqual(self.errors, [])
+
     def test_reminder_links_and_calendar_download(self):
         pg = self.page()
         self.add(pg, "Initech", "Analyst")

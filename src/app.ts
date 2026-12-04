@@ -33,17 +33,19 @@ const REMOTE: string = (window as unknown as { __JL_REMOTE__?: string }).__JL_RE
 /** Where the data lives: 'server' (a JobLedger server), 'phone' (saved on this device), 'demo' (sample data, not saved) or 'play' (the Play build's device storage). */
 const MODE: 'server' | 'phone' | 'demo' | 'play' = BUILD === 'phone' && REMOTE ? 'server' : BUILD;
 type View = 'board' | 'job' | 'pulse' | 'data';
+/** Issue #594: which reason the closed list is filtered to. Session-only state — never stored, and reset when the closed list is hidden. */
+type ClosedFilter = 'all' | 'rejected' | 'withdrawn' | 'ghosted';
 interface State {
   view: View; jobs: Job[]; sel: number | null; detail: Job | null; pulse: Pulse | null; match: Match | null; resume: string;
   resumeDraft: boolean;
-  showClosed: boolean; form: 'add' | 'edit' | null; confirmDelete: boolean; pendingRestore: any | null; confirmErase: boolean;
+  showClosed: boolean; closedFilter: ClosedFilter; form: 'add' | 'edit' | null; confirmDelete: boolean; pendingRestore: any | null; confirmErase: boolean;
   needToken: boolean; error: string; importError: string; loaded: boolean; moveMenu: number | null; boardStage: number | null;
   rewrites: Record<string, Rewrite | 'busy'>; draft: boolean;
   query: string; hits: Set<number> | null; whereError: boolean;
   duplicateContact: { id: number; name: string } | null;
 }
 const S: State = {
-  view: 'board', jobs: [], sel: null, detail: null, pulse: null, match: null, resume: '', resumeDraft: false, showClosed: false, form: null,
+  view: 'board', jobs: [], sel: null, detail: null, pulse: null, match: null, resume: '', resumeDraft: false, showClosed: false, closedFilter: 'all', form: null,
   confirmDelete: false, pendingRestore: null, confirmErase: false, needToken: false, error: '', importError: '', loaded: false, moveMenu: null, boardStage: null, rewrites: {}, draft: false,
   query: '', hits: null, whereError: false, duplicateContact: null,
 };
@@ -360,8 +362,26 @@ function boardResults(): string {
   }).join('');
   const c = closed().filter(shown);
   const open = S.showClosed;
+  // Issue #594: once a search runs for months the closed list is one long column, and the person
+  // cannot tell how many ended each way without counting. With the list open and at least 5 closed
+  // jobs, a chip row counts how they ended and filters the list to one reason. The choice is
+  // session-only (S.closedFilter, never stored) and hiding the list resets it to All.
+  const counts: Record<ClosedFilter, number> = {
+    all: c.length,
+    rejected: c.filter((j) => j.closed_reason === 'rejected').length,
+    withdrawn: c.filter((j) => j.closed_reason === 'withdrawn').length,
+    ghosted: c.filter((j) => j.closed_reason === 'ghosted').length,
+  };
+  // A chosen reason that no longer has any jobs reads as All, so the list is never stuck empty.
+  const filter: ClosedFilter = S.closedFilter !== 'all' && counts[S.closedFilter] > 0 ? S.closedFilter : 'all';
+  const filtered = filter === 'all' ? c : c.filter((j) => j.closed_reason === filter);
+  const chipDefs: [ClosedFilter, string][] = [
+    ['all', 'All'], ['rejected', CLOSED_LABEL['rejected']], ['withdrawn', CLOSED_LABEL['withdrawn']], ['ghosted', CLOSED_LABEL['ghosted']],
+  ];
+  const chipRow = `<div class="closed-filter" role="group" aria-label="Filter closed jobs">${chipDefs.map(([key, label]) =>
+    `<button class="closed-chip" type="button" data-closed-filter="${key}" aria-pressed="${filter === key}"${counts[key] === 0 ? ' disabled' : ''}>${label} <span class="mono">${counts[key]}</span></button>`).join('')}</div>`;
   const closedSec = c.length
-    ? `<div class="sect"><button class="btn" data-toggle-closed aria-expanded="${open}">${open ? 'Hide' : 'Show'} closed (${c.length})</button>${open ? `<div class="closed-list">${c.map((j) => card(j, false)).join('')}</div>` : ''}</div>` : '';
+    ? `<div class="sect"><button class="btn" data-toggle-closed aria-expanded="${open}">${open ? 'Hide' : 'Show'} closed (${c.length})</button>${open ? `${c.length >= 5 ? chipRow : ''}<div class="closed-list">${filtered.map((j) => card(j, false)).join('')}</div>` : ''}</div>` : '';
   const count = searching
     ? `<p class="hint search-count" role="status">${S.hits!.size ? `${plural(S.hits!.size, 'job')} match \u201c${esc(S.query.trim())}\u201d${c.length ? ', including closed ones' : ''}.` : `Nothing matches \u201c${esc(S.query.trim())}\u201d.`} <button class="linkbtn" data-search-clear>Clear search</button></p>`
     : '';
@@ -792,7 +812,7 @@ function formData(f: HTMLFormElement): Record<string, unknown> {
 }
 
 document.addEventListener('click', async (ev) => {
-  const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-view],[data-open],[data-go],[data-add],[data-cancel-form],[data-toggle-closed],[data-stage],[data-advance],[data-close],[data-reopen],[data-edit],[data-delete],[data-delete-yes],[data-delete-no],[data-fu-clear],[data-follow-up-tomorrow],[data-export-csv],[data-backup],[data-copy-backup],[data-restore-yes],[data-restore-no],[data-erase],[data-erase-yes],[data-erase-no],[data-signout],[data-contacted],[data-del-contact],[data-del-prep],[data-prep-defaults],[data-draft],[data-draft-close],[data-copy-draft],[data-suggest],[data-copy-suggestion],[data-key-remove],[data-search-clear],[data-ics],[data-ics-all],[data-fill-link],[data-paste-posting],[data-del-interview],[data-use-phone],[data-gs-on],[data-gs-now],[data-gs-off],[data-gs-ch],[data-move],[data-move-to],[data-jump],[data-update-dismiss],[data-card-fu],[data-card-contacted],[data-contact-open]');
+  const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-view],[data-open],[data-go],[data-add],[data-cancel-form],[data-toggle-closed],[data-closed-filter],[data-stage],[data-advance],[data-close],[data-reopen],[data-edit],[data-delete],[data-delete-yes],[data-delete-no],[data-fu-clear],[data-follow-up-tomorrow],[data-export-csv],[data-backup],[data-copy-backup],[data-restore-yes],[data-restore-no],[data-erase],[data-erase-yes],[data-erase-no],[data-signout],[data-contacted],[data-del-contact],[data-del-prep],[data-prep-defaults],[data-draft],[data-draft-close],[data-copy-draft],[data-suggest],[data-copy-suggestion],[data-key-remove],[data-search-clear],[data-ics],[data-ics-all],[data-fill-link],[data-paste-posting],[data-del-interview],[data-use-phone],[data-gs-on],[data-gs-now],[data-gs-off],[data-gs-ch],[data-move],[data-move-to],[data-jump],[data-update-dismiss],[data-card-fu],[data-card-contacted],[data-contact-open]');
   if (!t) return;
   const d = t.dataset;
   if (d.contactOpen !== undefined) {
@@ -869,7 +889,8 @@ document.addEventListener('click', async (ev) => {
     else { focusView(); openForm('edit'); S.error = ''; }
   }
   else if (d.cancelForm !== undefined) { closeForm(); history.back(); }
-  else if (d.toggleClosed !== undefined) S.showClosed = !S.showClosed;
+  else if (d.toggleClosed !== undefined) { S.showClosed = !S.showClosed; if (!S.showClosed) S.closedFilter = 'all'; }
+  else if (d.closedFilter !== undefined) S.closedFilter = S.closedFilter === (d.closedFilter as ClosedFilter) ? 'all' : (d.closedFilter as ClosedFilter);
   else if (d.searchClear !== undefined) { S.query = ''; S.hits = null; render(); document.querySelector<HTMLInputElement>('[data-search]')?.focus(); return; }
   else if (d.stage !== undefined && S.sel !== null) { await moveTo(S.sel, Number(d.stage)); return; }
   else if (d.advance !== undefined && S.sel !== null && S.detail) { // Issue #71: one tap advances from the job view
