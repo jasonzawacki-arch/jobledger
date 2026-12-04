@@ -546,19 +546,32 @@ class Tracker:
             if 0 <= i < 8:
                 weeks[i]["applied"] += 1
 
+        # Issue #540: group by the trimmed, folded source, but show the spelling the most applied jobs
+        # use (ties: earliest job id), so 'LinkedIn', 'linkedin' and ' LINKEDIN ' are one row.
         sources: dict[str, dict] = {}
-        for j, t in applied.items():
-            src = by_id[j]["source"] or "Not set"
-            row = sources.setdefault(src, {"source": src, "applied": 0, "heard_back": 0})
+        for j in applied:
+            source = (by_id[j]["source"] or "").strip() or "Not set"
+            key = _search_fold(source)
+            row = sources.setdefault(key, {"applied": 0, "heard_back": 0, "spellings": {}})
             row["applied"] += 1
             row["heard_back"] += j in heard
+            spell = row["spellings"].get(source)
+            if spell is None:
+                row["spellings"][source] = {"count": 1, "first": j}
+            else:
+                spell["count"] += 1
+                spell["first"] = min(spell["first"], j)
+        by_source = []
+        for row in sources.values():
+            source = max(row["spellings"].items(), key=lambda item: (item[1]["count"], -item[1]["first"]))[0]
+            by_source.append({"source": source, "applied": row["applied"], "heard_back": row["heard_back"]})
         return {
             "applied_total": len(applied),
             "heard_back": sum(1 for j in applied if j in heard),
             "response_rate_pct": round(sum(1 for j in applied if j in heard) / len(applied) * 100) if applied else None,
             "median_days_to_reply": median,
             "weekly_applied": weeks,
-            "by_source": sorted(sources.values(), key=lambda r: (-r["applied"], r["source"] == "Not set", r["source"])),
+            "by_source": sorted(by_source, key=lambda r: (-r["applied"], r["source"] == "Not set", r["source"])),
         }
 
     # ---- contacts
