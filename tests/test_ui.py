@@ -1743,6 +1743,67 @@ class UI(unittest.TestCase):
         self.assertEqual(pg.inner_text("#toast"), "Resume saved.")
         self.assertEqual(self.errors, [])
 
+    def test_action_toasts_last_longer_and_hold_while_touched(self):
+        # Issue #446: a toast with a button stays 6 s and a delete toast 8 s, so the button can be
+        # reached. Its dismiss timer pauses while the pointer is on it or pressing it, or focus is
+        # inside it, and resumes with the time left. The page clock is faked before the app loads and
+        # paused, so the durations are exact (run_for) rather than slept.
+        ctx = self.browser.new_context(viewport={"width": 390, "height": 844})
+        ctx.clock.install()
+        pg = ctx.new_page()
+        pg.on("pageerror", lambda e: self.errors.append(str(e)))
+        pg.goto(self.s.base + "/")
+        pg.wait_for_selector(".board")
+        pg.clock.pause_at(pg.evaluate("Date.now()") + 1000)
+        on = lambda: pg.evaluate("document.getElementById('toast').classList.contains('on')")
+        def show(msg, kind=None):
+            pg.evaluate("([m, k]) => window.__jlToast(m, k)", [msg, kind])
+            pg.clock.run_for(16)  # the message lands on the next animation frame
+        def aim(x_frac=0.5, y_frac=0.5):
+            box = pg.locator("#toast").bounding_box()
+            return box["x"] + box["width"] * x_frac, box["y"] + box["height"] * y_frac
+        def leave():
+            pg.mouse.move(0, 0)
+
+        show("Saved.")  # a plain toast keeps its 2.2 s
+        pg.clock.run_for(2000); self.assertTrue(on(), "a plain toast left before 2.2 s")
+        pg.clock.run_for(500); self.assertFalse(on(), "a plain toast outlived 2.2 s")
+
+        show("Undo me", "button")
+        pg.clock.run_for(5000); self.assertTrue(on(), "a button toast left before 6 s")
+        pg.clock.run_for(1500); self.assertFalse(on(), "a button toast outlived 6 s")
+
+        show("Job deleted.", "delete")
+        pg.clock.run_for(7000); self.assertTrue(on(), "a delete toast left before 8 s")
+        pg.clock.run_for(1500); self.assertFalse(on(), "a delete toast outlived 8 s")
+
+        show("Undo me", "button")
+        pg.clock.run_for(2000)
+        pg.mouse.move(*aim())  # hover pauses the timer with about 4 s left
+        pg.clock.run_for(10000); self.assertTrue(on(), "hover did not pause the timer")
+        leave()
+        pg.clock.run_for(3000); self.assertTrue(on(), "the timer did not resume after the pointer left")
+        pg.clock.run_for(2000); self.assertFalse(on(), "the resumed timer ran past its time left")
+
+        show("Undo me", "button")
+        pg.clock.run_for(1000)
+        pg.mouse.move(*aim())
+        pg.mouse.down()  # pointerdown holds it while the pointer stays on the toast
+        pg.clock.run_for(10000); self.assertTrue(on(), "pointerdown did not pause the timer")
+        pg.mouse.up()
+        leave()
+        pg.clock.run_for(4000); self.assertTrue(on(), "the timer did not resume after the press ended")
+        pg.clock.run_for(2000); self.assertFalse(on(), "the press-resumed timer ran past its time left")
+
+        show("Undo me", "button")
+        pg.evaluate("() => { const el = document.getElementById('toast'); el.tabIndex = -1; el.focus(); }")
+        pg.clock.run_for(10000); self.assertTrue(on(), "focus did not pause the timer")
+        pg.evaluate("() => document.getElementById('toast').blur()")
+        pg.clock.run_for(5000); self.assertTrue(on(), "the timer did not resume after focus left")
+        pg.clock.run_for(1500); self.assertFalse(on(), "the focus-resumed timer ran past its time left")
+        self.assertEqual(self.errors, [])
+        ctx.close()
+
     @unittest.skipUnless(SHOTS, "set JL_SHOTS=dir to save screenshots")
     def test_screenshots(self):
         from jobledger.__main__ import load_demo
