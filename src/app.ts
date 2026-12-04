@@ -55,8 +55,10 @@ const HINT_KEY = 'jobledger.hint.seen';
 function hintSeen(): boolean { try { return localStorage.getItem(HINT_KEY) === '1'; } catch { return false; } }
 function markHintSeen(): void { try { localStorage.setItem(HINT_KEY, '1'); } catch { /* ignore */ } }
 /* ---------- Issue #26: in-app update prompt (GitHub Releases feed; see src/update.ts) ---------- */
-// Play-installed builds defer to Play's own updater once installer detection lands with
-// Capacitor (Req. 2); until then the check+banner ship in this shared app shell for all builds.
+// The Play build defers to Play's own updater, and that gate is now in place in
+// checkUpdateAtBoot below (Issue #405): the Play build returns before any request, so it never
+// reaches the GitHub feed and never shows a banner whose button sideloads an APK (Play policy
+// forbids a self-update, Req. 2). The server, phone and demo builds check as before.
 // The banner is a standalone slim element above the view, so render() cycles never disturb it
 // and it never blocks the UI (no modal).
 let pendingUpdate: ReleaseInfo | null = null;
@@ -79,6 +81,10 @@ function renderUpdateBanner(): void {
     + `<button class="update-dismiss" type="button" data-update-dismiss aria-label="Dismiss update ${esc(u.version)}">\u00d7</button></span>`;
 }
 async function checkUpdateAtBoot(): Promise<void> {
+  // Issue #405: installed Play builds update through Google Play itself. The GitHub Releases
+  // feed and its APK button are not allowed there, so the Play build returns before any
+  // request is made (checkForUpdate is never called, not even to write its daily-check stamp).
+  if (BUILD === 'play') return;
   try { pendingUpdate = await checkForUpdate(); } catch { pendingUpdate = null; } // fail silent, by design
   renderUpdateBanner();
 }
@@ -1228,7 +1234,7 @@ if (MODE !== 'demo' && MODE !== 'play' && 'serviceWorker' in navigator && (locat
   if (shortcutView) S.view = shortcutView;
   if (takeAddShortcut()) openForm('add');
   render();
-  void checkUpdateAtBoot(); // Issue #26: at most daily, fail-silent; never blocks first paint
+  void checkUpdateAtBoot(); // Issue #26: at most daily, fail-silent; never blocks first paint (no-op in the Play build, Issue #405)
   await guard(refresh);
   render();
 })();
