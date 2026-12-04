@@ -3,7 +3,7 @@ import { dataKept } from './engine/store';
 import { FREE_JOB_CAP, isPro, restoreGateMessage } from './pro';
 import { CLOSED_LABEL, Job, Match, Pulse, Rewrite, SOURCES, STAGES } from './types';
 import { checkForUpdate, snoozeVersion, ReleaseInfo } from './update';
-import { calLink, esc, fullDate, haptic, userTimeZone, isoDay, plural, safeUrl, shortDate, tile, whenLocal } from './util';
+import { calLink, dialString, esc, fullDate, haptic, userTimeZone, isoDay, plural, safeUrl, shortDate, tile, whenLocal } from './util';
 
 /** Which build this is: served by the Python server, the installable phone app, the demo, or the Play build. */
 const BUILD: 'server' | 'phone' | 'demo' | 'play' = ((window as unknown as { __JL_MODE__?: string }).__JL_MODE__ as 'phone' | 'demo' | 'play') || 'server';
@@ -422,7 +422,7 @@ function contactsPanel(j: Job): string {
 function interviewsPanel(j: Job): string {
   const today = todayIso();
   const list = (j.interviews ?? []).map((iv) => {
-    const place = iv.place ? (safeUrl(iv.place) ? `<a class="job-link" href="${esc(iv.place)}" target="_blank" rel="noopener noreferrer">Join link</a>` : esc(iv.place)) : '';
+    const place = iv.place ? (safeUrl(iv.place) ? `<a class="job-link" href="${esc(iv.place)}" target="_blank" rel="noopener noreferrer">Join link</a>` : dialString(iv.place) ? `<a class="job-link call-link" href="tel:${esc(dialString(iv.place))}">Call</a>` : esc(iv.place)) : '';
     const cal = !iv.past && calLink(iv.calendar_link) ? `<a class="btn" href="${esc(calLink(iv.calendar_link))}" target="_blank" rel="noopener noreferrer">Add to Google Calendar</a>` : '';
     const nudge = iv.past && !j.closed_reason && (!j.follow_up_on || j.follow_up_on <= today)
       ? '<button class="btn" data-follow-up-tomorrow>Set follow-up for tomorrow</button>' : '';

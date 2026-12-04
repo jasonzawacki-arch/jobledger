@@ -15,6 +15,14 @@ export const isoDay = (iso: string): string => {
   return new Date(y, m - 1, d).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 };
 export const safeUrl = (u: string): string => (/^https?:\/\//i.test(u) ? u : '');
+/** Returns a tel: target only when the entire value is a phone number. Extensions are omitted. */
+export const dialString = (value: string): string | null => {
+  const match = /^\s*\+?([\d\s().-]+?)(?:\s*(?:ext\.?|x)\s*\d+)?\s*$/i.exec(value);
+  if (!match) return null;
+  const digits = match[1].replace(/\D/g, '');
+  if (!value.trimStart().startsWith('+') && !/[ ().]/.test(match[1])) return null;
+  return digits.length >= 7 && digits.length <= 15 ? `+${digits}` : null;
+};
 /** A tile's initial: the first letter or digit of the trimmed name as one whole code point, so a name
  *  starting with an emoji or a rare-script character is never split into half a glyph ('🚀 Rocketry' ->
  *  'R, 'élan' -> 'É', '(stealth) Labs' -> 'S'), or '?' when the name has no letter or digit at all. */

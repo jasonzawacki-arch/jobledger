@@ -246,6 +246,7 @@ textarea { resize: vertical; min-height: 84px; }
 .tl .kind { font-size: 11.5px; }
 .confirm { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; background: var(--bad-soft); border-radius: 12px; padding: 10px 13px; }
 .job-link { color: var(--accent); font-weight: 500; overflow-wrap: anywhere; }
+.call-link { display: inline-flex; min-height: 48px; align-items: center; }
 .desc { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; max-height: 260px; overflow: auto; }
 .card.sel { border-color: var(--accent); }
 .gate { max-width: 420px; margin: 12vh auto 0; }

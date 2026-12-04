@@ -1,5 +1,5 @@
 """Browser tests: drive the real UI against a real server. Skipped when Playwright or the built UI is missing."""
-import json, os, re, sys, tempfile, unittest
+import json, os, re, subprocess, sys, tempfile, unittest
 from pathlib import Path
 
 # `python3 tests/test_ui.py` puts tests/ (not the repo root) on sys.path; add the root so
@@ -54,6 +54,11 @@ def utc_stamp(pg, y, mo, d, h, mi):
 
 @unittest.skipUnless(sync_playwright and DIST.exists(), "needs playwright and `npm run build`")
 class UI(unittest.TestCase):
+    def test_dial_string_table(self):
+        script = "const ts=require('typescript'),fs=require('fs'),vm=require('vm'); const out=ts.transpileModule(fs.readFileSync('src/util.ts','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText; const m={exports:{}}; vm.runInThisContext('(function(exports,module){'+out+'})')(m.exports,m); console.log(JSON.stringify(['+1 (555) 123-4567','Room 12','2026-12-04'].map(m.exports.dialString)));"
+        result = subprocess.run(["node", "-e", script], check=True, capture_output=True, text=True)
+        self.assertEqual(json.loads(result.stdout), ["+15551234567", None, None])
+
     @classmethod
     def setUpClass(cls):
         cls.pw = sync_playwright().start()
@@ -515,6 +520,21 @@ class UI(unittest.TestCase):
         pg.click("[data-del-interview]")
         pg.wait_for_selector("text=No interviews scheduled yet.")
         self.assertEqual(self.errors, [])
+
+    def test_interview_phone_where_renders_call_link_and_preserves_text(self):
+        pg = self.page()
+        self.add(pg, "Phone Co", "Analyst")
+        pg.click(".card >> text=Phone Co")
+        pg.fill("[data-interview-form] input[name=starts_at]", "2031-05-06T14:30")
+        pg.fill("[data-interview-form] input[name=place]", "+1 (555) 123-4567")
+        pg.click("[data-interview-form] button[type=submit]")
+        call = pg.locator("section:has(h3:text('Interviews')) a.call-link")
+        pg.wait_for_selector("section:has(h3:text('Interviews')) a.call-link")
+        self.assertEqual(call.inner_text(), "Call")
+        self.assertEqual(call.get_attribute("href"), "tel:+15551234567")
+        pg.click("[data-go=board]")
+        pg.click(".card >> text=Phone Co")
+        self.assertIn("+1 (555) 123-4567", pg.inner_text("section:has(h3:text('Interviews'))"))
 
     def test_pulse_weekly_comparison_line(self):
         import datetime as dt
