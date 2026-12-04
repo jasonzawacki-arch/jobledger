@@ -78,11 +78,13 @@ class Missing extends Error { status = 404; constructor(m = 'Not found') { super
 
 /** The one way the search normalises text (Issue #469): Unicode NFKD, strip combining marks, then case
  *  fold, so accents and case never decide a match: 'zoe' finds 'Zoë', 'cafe' finds 'Café Group' and
- *  'strasse' finds 'Straße'. The twin of _search_fold in jobledger/service.py; change the two together.
- *  Case folding is Python's casefold(): toLocaleLowerCase('en') plus the ß to ss case, which lowercasing
- *  alone leaves as ß — so 'STRASSE' and 'Straße' meet on both engines. */
+ *  'strasse' finds 'Straße'. Greek's word-final sigma folds to plain sigma too (Issue #553), as Python's
+ *  casefold() does: 'οδυσσευσ' finds 'Οδυσσεύς', whichever sigma the query or the text uses. The twin
+ *  of _search_fold in jobledger/service.py; change the two together. Case folding is Python's
+ *  casefold(): toLocaleLowerCase('en') plus the ß to ss and ς to σ cases, which lowercasing alone
+ *  leaves as ß and ς — so 'STRASSE' and 'Straße' meet on both engines, and so do both sigmas. */
 function searchFold(s: string): string {
-  return s.normalize('NFKD').replace(/\p{M}/gu, '').toLocaleLowerCase('en').replace(/ß/g, 'ss');
+  return s.normalize('NFKD').replace(/\p{M}/gu, '').toLocaleLowerCase('en').replace(/ß/g, 'ss').replace(/ς/g, 'σ');
 }
 
 /** Answers which jobs (open or closed) match every word of the query, in job-id order.

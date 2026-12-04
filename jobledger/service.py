@@ -88,7 +88,8 @@ def _search_fold(text: str) -> str:
     """The one way both search engines normalise text (Issue #469): Unicode NFKD, strip combining marks,
     then case fold — so 'zoe' finds 'Zoë', 'cafe' finds 'Café Group' and 'strasse' finds 'Straße'. The twin
     of searchFold in src/engine/local.ts; change the two together. Case folding is Python's str.casefold(),
-    which turns ß into ss, matching the phone engine's lower-then-ß expansion."""
+    which turns ß into ss and word-final sigma (ς) into σ, matching the phone engine's lower-then-expand
+    steps (Issue #553)."""
     decomposed = unicodedata.normalize("NFKD", text)
     unmarked = "".join(ch for ch in decomposed if not unicodedata.category(ch).startswith("M"))
     return unmarked.casefold()
@@ -415,8 +416,8 @@ class Tracker:
             if r["closed_reason"] is not None and r["follow_up_on"] and r["follow_up_on"] < self._today().isoformat():
                 cleared = r["follow_up_on"]
             drop = "follow_up_on = NULL, " if cleared else ""
-            # Issue #448: reopen() calls move with the job's own stage, so this branch also runs for a
-            # plain reopen. days_in_stage counts from the last real stage change, so it only restarts
+            # Issue #448: reopen() calls move with the job's own stage, so this branch also runs for
+            # a plain reopen. days_in_stage counts from the last real stage change, so it only restarts
             # when a move lands on a different stage; a reopen at the same stage just clears the
             # closed reason. max_stage is the furthest the job ever reached, never lowered by either
             # path. The twin of Engine.move in src/engine/local.ts; change the two together.

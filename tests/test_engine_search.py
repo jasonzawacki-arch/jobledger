@@ -139,6 +139,24 @@ class PhoneAndPythonAgree(unittest.TestCase):
         self.assertEqual(got, want)  # the phone half answers the same ids as the Python half
 
 
+    def test_final_sigma_matches_plain_sigma_on_both_engines(self):
+        """Issue #553: Python's casefold() folds a word-final sigma ('ς') to plain sigma ('σ'), but the
+        phone's toLocaleLowerCase('en') keeps 'ς' — so a query typed with 'σ' found 'Οδυσσεύς' on the
+        server and not on the phone. The three spellings a keyboard and autocorrect produce — plain
+        sigma, all capitals, and the correctly-accented name — must find the job on both engines."""
+        data = sample_data()
+        data["jobs"].append(job(8, "Οδυσσεύς", "Analyst", location="", stage=1))
+        queries = ["οδυσσευσ", "ΟΔΥΣΣΕΥΣ", "Οδυσσεύς"]
+        got = run_ts("searchJobs", [[data, q] for q in queries])
+        db = Database()
+        self.addCleanup(db.close)
+        t = Tracker(db, lambda: 1_700_000_000.0)
+        t.restore(copy.deepcopy(data))
+        want = [t.search(q) for q in queries]
+        self.assertEqual(want, [[8]] * len(queries))  # only job 8 holds the name, in any sigma spelling
+        self.assertEqual(got, want)  # the phone half answers the same ids as the Python half
+
+
 class SearchHint(unittest.TestCase):
     def test_closed_matches_are_counted_in_the_including_closed_hint(self):
         """The hint must name closed jobs whenever closed matches are in the count. It used to be hidden
