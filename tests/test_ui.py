@@ -516,6 +516,63 @@ class UI(unittest.TestCase):
         pg.wait_for_selector("text=No interviews scheduled yet.")
         self.assertEqual(self.errors, [])
 
+    def test_edit_interview_keeps_stored_length_and_moved_details(self):
+        # Issue #467: a moved interview is edited in place, not removed and retyped — its timeline
+        # entry survives and its calendar UID is never reset. The form is the same one Add uses,
+        # prefilled with that interview's own values, and a length that is not one of the offered
+        # steps (an import or the API leaves a 75-minute interview) stays selectable instead of
+        # silently becoming 45.
+        pg = self.page(w=390, h=844)
+        self.add(pg, "Moved Co", "Analyst")
+        job_id = self.listed("Moved Co")["id"]
+        status, raw = self.s.call("POST", "/api/jobs/%d/interviews" % job_id,
+                                  {"starts_at": "2031-05-06T14:30", "minutes": 75,
+                                   "label": "Panel", "place": "https://meet.example/old"})
+        self.assertEqual(status, 201)
+        iid = json.loads(raw)["interviews"][0]["id"]
+        pg.reload(); pg.wait_for_selector(".board")
+        pg.click(".card >> text=Moved Co")
+        pg.wait_for_selector("[data-edit-interview]")
+        # the Add form still offers exactly the five steps it always did
+        self.assertEqual(pg.locator("[data-interview-form] select[name=minutes] option").count(), 5)
+        self.assert_touch_targets(pg, ["[data-edit-interview]"], "interview row")
+        pg.click("[data-edit-interview]")
+        form = pg.locator("[data-interview-edit]")
+        form.wait_for()
+        # prefilled from the stored interview, 75 minutes included as a sixth option
+        self.assertEqual(form.locator("input[name=starts_at]").input_value(), "2031-05-06T14:30")
+        self.assertEqual(form.locator("input[name=label]").input_value(), "Panel")
+        self.assertEqual(form.locator("input[name=place]").input_value(), "https://meet.example/old")
+        self.assertEqual(form.locator("select[name=minutes]").input_value(), "75")
+        self.assertEqual(form.locator("select[name=minutes] option").count(), 6)
+        # the row's own form stands in for the Add form, so exactly one form can be submitted
+        self.assertEqual(pg.locator("[data-interview-form]").count(), 1)
+        form.locator("input[name=starts_at]").fill("2031-05-07T09:15")
+        form.locator("input[name=place]").fill("Room 4, 2nd floor")
+        form.locator("button[type=submit]").click()
+        pg.wait_for_selector("#toast >> text=Interview updated.")
+        pg.wait_for_selector("[data-interview-edit]", state="detached")
+        # focus hands back to that interview's Edit button, not to <body>
+        self.assertTrue(pg.evaluate("document.activeElement.matches('[data-edit-interview]')"))
+        _, raw = self.s.call("GET", "/api/jobs/%d" % job_id)
+        stored = json.loads(raw)["interviews"]
+        self.assertEqual(len(stored), 1)  # PATCH, not a delete and a re-add
+        self.assertEqual(stored[0]["id"], iid)  # the calendar UID's interview is the same record
+        self.assertEqual(stored[0]["starts_at"], "2031-05-07T09:15")
+        self.assertEqual(stored[0]["place"], "Room 4, 2nd floor")
+        self.assertEqual(stored[0]["minutes"], 75)
+        self.assertIn("Interview moved to", pg.inner_text(".tl"))
+        self.assertNotIn("removed", pg.inner_text(".tl").lower())
+        # Cancel leaves the interview exactly as it was and closes the form
+        pg.click("[data-edit-interview]")
+        pg.wait_for_selector("[data-interview-edit]")
+        pg.click("[data-cancel-interview]")
+        pg.wait_for_selector("[data-interview-edit]", state="detached")
+        self.assertTrue(pg.evaluate("document.activeElement.matches('[data-edit-interview]')"))
+        _, raw = self.s.call("GET", "/api/jobs/%d" % job_id)
+        self.assertEqual(json.loads(raw)["interviews"][0]["starts_at"], "2031-05-07T09:15")
+        self.assertEqual(self.errors, [])
+
     def test_pulse_weekly_comparison_line(self):
         import datetime as dt
         pg = self.page()
