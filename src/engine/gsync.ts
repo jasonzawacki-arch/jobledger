@@ -27,6 +27,9 @@ export function mergeItems(local: Items, remote: Items): { merged: Items; toLoca
 
 const SCOPE = 'https://www.googleapis.com/auth/drive.appdata openid email';
 const API = 'https://www.googleapis.com';
+/** Shown when the Drive file exists but is not sync JSON this app can read (truncated, hand-edited, or
+ *  missing its items). The file is left exactly as it is: uploading over it would destroy it. */
+const READ_ERROR = 'The copy in your Google Drive could not be read, so nothing was changed';
 
 declare const google: any;
 
@@ -83,13 +86,21 @@ class DriveFile {
     const r = await (await this.call(`${API}/drive/v3/files?spaces=appDataFolder&q=${q}&fields=files(id)&orderBy=modifiedTime desc`)).json();
     return (r.files && r.files[0] && r.files[0].id) || null;
   }
-  async read(id: string): Promise<SyncFile | null> {
+  /** Reads the file's body. Throws with `unreadable` set when the file exists but is not sync JSON
+   *  (unparseable, not an object, or missing its `items` object), so the caller never overwrites it. */
+  async read(id: string): Promise<SyncFile> {
     const r = await this.call(`${API}/drive/v3/files/${id}?alt=media`);
+    let body: any;
     try {
-      return (await r.json()) as SyncFile;
+      body = await r.json();
     } catch (e) {
-      return null;
+      throw Object.assign(new Error(READ_ERROR), { unreadable: true });
     }
+    // A sync file always holds an `items` object; anything else is not one of ours to overwrite.
+    if (!body || typeof body !== 'object' || Array.isArray(body) || !body.items || typeof body.items !== 'object' || Array.isArray(body.items)) {
+      throw Object.assign(new Error(READ_ERROR), { unreadable: true });
+    }
+    return body as SyncFile;
   }
   async write(id: string | null, body: SyncFile): Promise<string> {
     const json = JSON.stringify(body);
@@ -280,7 +291,14 @@ export class Sync {
       if (!this.fileId) this.fileId = await this.file.find();
       let remote: SyncFile | null = null;
       if (this.fileId) {
-        remote = await this.file.read(this.fileId);
+        try {
+          remote = await this.file.read(this.fileId);
+        } catch (e: any) {
+          // The file is there but is not sync JSON this app can read (truncated, hand-edited, or
+          // missing its items). Uploading over it would destroy it: stop and leave it alone.
+          if (e && e.unreadable) return this.set({ busy: false, msg: READ_ERROR });
+          throw e;
+        }
         if (remote && remote.app !== this.app) throw new Error('The file in Drive belongs to another app.');
       }
       if (remote && !this.state.last && this.adapter.hasData() && Object.keys(remote.items || {}).length) {

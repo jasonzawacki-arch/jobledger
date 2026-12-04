@@ -2,16 +2,23 @@
 not offered without a client ID or in the demo, turn on, jobs sync between devices both ways, deletes travel,
 records from two devices with the same id are renumbered on the first Combine, restored child records get
 distinct ids so an unrelated remote item at the same small id cannot replace them, conflicting edits resolve
-per-record last-writer-wins (ties go to the remote copy, as mergeItems() implements), and expired access shows
-a Sync button. Skipped when Playwright or the built files are missing.
+per-record last-writer-wins (ties go to the remote copy, as mergeItems() implements), a Drive copy that cannot
+be read as sync JSON stops the sync and is left untouched, and expired access shows a Sync button. Skipped when
+Playwright or the built files are missing.
 
 Standalone-run prerequisite: the demo check in test_not_offered_without_client_id_or_in_demo loads
 `demo/` served next to the phone app, and that folder only exists after `python preview/build_preview.py`
 (which itself needs `npm run build` first). Run `npm run build && python preview/build_preview.py` before
 running this module on its own. CI's browser job does exactly that, then runs this module with the others."""
-import json, os, re, unittest
+import json, os, re, sys, unittest
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
+
+# Running this file directly puts tests/ (not the repo root) on sys.path, so `from tests.test_phone` would
+# fail; add the repo root first, the way test_phone itself does. `python -m unittest` already has it.
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
 from tests.test_phone import APP, ROOT, Static, sync_playwright
 
@@ -115,6 +122,13 @@ class GoogleDriveSync(unittest.TestCase):
     def sync_now(self, pg):
         pg.click("[data-view=data]")
         pg.click("[data-gs-now]"); pg.wait_for_timeout(1200)
+
+    def drive_file(self):
+        """The one sync file in the fake Drive, as stored; its `body` is the raw text served back."""
+        for f in self.drive.files.values():
+            if f["name"] == "jobledger-sync.json":
+                return f
+        raise AssertionError("no sync file in the fake Drive")
 
     def set_remote(self, key, t, v):
         """Rewrite one record in the fake Drive file, as if another device had synced it."""
@@ -275,6 +289,37 @@ class GoogleDriveSync(unittest.TestCase):
         # Gamma's own history moved with it
         c.click(".card >> text=Gamma"); c.wait_for_selector(".tl")
         self.assertIn("Saved the posting", c.inner_text(".tl"))
+        self.assertEqual(self.errors, [])
+
+    def test_unreadable_drive_copy_is_not_overwritten(self):
+        # Issue #508: a truncated or hand-edited Drive file must not be replaced with this device's
+        # data. Sync stops with a calm message and leaves the file byte-for-byte as it was.
+        a = self.device()
+        self.add(a, "Acme")
+        self.turn_on(a)
+        a.wait_for_timeout(1500)
+        f = self.drive_file()
+        self.assertIn("jobs:1", json.loads(f["body"])["items"])
+        panel = "section:has(h3:text('Sync with Google Drive'))"
+
+        # 1. Not JSON at all, as if the upload was cut off mid-write.
+        truncated = '{"app":"jobledger","version":1,"at":1,"items":{"jobs:1":'
+        f["body"] = truncated
+        self.sync_now(a)
+        self.assertIn("The copy in your Google Drive could not be read, so nothing was changed", a.inner_text(panel))
+        self.assertEqual(f["body"], truncated)
+
+        # 2. Valid JSON but no `items` object, as if hand-edited.
+        no_items = '{"app":"jobledger","version":1,"at":1}'
+        f["body"] = no_items
+        self.sync_now(a)
+        self.assertIn("The copy in your Google Drive could not be read, so nothing was changed", a.inner_text(panel))
+        self.assertEqual(f["body"], no_items)
+
+        # 3. An empty-but-valid file still syncs: this device's data is uploaded over it.
+        f["body"] = json.dumps({"app": "jobledger", "version": 1, "at": 1, "items": {}})
+        self.sync_now(a)
+        self.assertIn("jobs:1", json.loads(f["body"])["items"])
         self.assertEqual(self.errors, [])
 
     def test_restore_does_not_clobber_newer_synced_changes(self):
