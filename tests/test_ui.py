@@ -375,6 +375,54 @@ class UI(unittest.TestCase):
         self.assertEqual(pg.locator("[data-col='2'] .card >> text=Csvco").count(), 1)
         self.assertEqual(pg.locator("[data-col='0'] .card >> text=Other Inc").count(), 1)
 
+    def test_import_hint_names_every_column_the_importer_reads(self):
+        # Issue #184: the hint by the file picker is the only place someone preparing a spreadsheet
+        # by hand can discover the columns, so it has to name every one the importer reads — in
+        # plain words, not the header spelling. The expected columns come from the importer itself
+        # (jobledger/service.py), never from a copy of the hint, so a column it gains fails here
+        # until the hint names it too.
+        from jobledger.service import EDITABLE, IMPORT_LABELS
+        read = set(EDITABLE) | {"stage", "status", "follow_up_on"}
+        self.assertEqual(set(IMPORT_LABELS), read, "the importer's error labels name every column it reads")
+        plain = {
+            "company": "company", "title": "title", "location": "location", "pay": "pay",
+            "url": "posting link", "posted_on": "posted date", "source": "where you found it",
+            "description": "posting text", "stage": "current stage", "status": "status",
+            "follow_up_on": "follow-up date",
+            # not read on import yet: the app's own export writes it (the round-trip item reads it)
+            "furthest_stage": "furthest stage",
+        }
+        self.assertEqual(set(plain), read | {"furthest_stage"}, "the hint's columns and the importer's have drifted")
+        pg = self.page(w=390, h=800)
+        pg.click("[data-view=data]")
+        hint = pg.locator("[data-import-hint]")
+        self.assertEqual(hint.count(), 1)
+        text = hint.inner_text()
+        for column, words in plain.items():
+            self.assertIn(words, text, "the hint never names " + column)
+        self.assertNotIn("_", text, "the hint names columns in plain words, not header spellings")
+        fs = float(pg.evaluate("getComputedStyle(document.querySelector('[data-import-hint]')).fontSize").replace("px", ""))
+        self.assertGreaterEqual(fs, 13, "import hint")
+        # the columns the hint points a hand-made sheet at really do import: source and description
+        # (read but never named) land on the job, along with everything else it lists
+        f = Path(tempfile.mkdtemp()) / "hinted.csv"
+        f.write_text("company,title,location,pay,url,posted_on,source,description,stage,status,follow_up_on\n"
+                     "Hinted Co,Analyst,Arlington VA,$90k,https://jobs.example/9,2026-11-01,Referral,"
+                     "Paste the posting text here.,Screen,active,2026-12-01\n")
+        pg.set_input_files("[data-import-file]", str(f))
+        self.toast_text(pg, "Imported 1 job.")
+        job = self.listed("Hinted Co")
+        self.assertEqual(job["source"], "Referral")
+        self.assertEqual(job["description"], "Paste the posting text here.")
+        self.assertEqual(job["stage_name"], "Screen")
+        self.assertEqual(job["follow_up_on"], "2026-12-01")
+        self.assertEqual(job["location"], "Arlington VA")
+        self.assertEqual(job["pay"], "$90k")
+        self.assertEqual(job["url"], "https://jobs.example/9")
+        self.assertEqual(job["posted_on"], "2026-11-01")
+        self.assertEqual(self.errors, [])
+        pg.context.close()
+
     def test_suggest_wording_with_user_key(self):
         self.s.stop()
         seen = []
