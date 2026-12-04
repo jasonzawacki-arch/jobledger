@@ -394,6 +394,15 @@ class Tracker:
             if r["stage"] == stage and r["closed_reason"] is None:
                 return self.get_job(job_id)
             now = self.clock()
+            # Issue #472: a reopen that lands on a follow-up date already gone by would bring the job
+            # back overdue for a moment the person no longer meant. The date is dropped as the job is
+            # reopened — only when it is before today; a date for today or later is kept as set. The
+            # idle nudge then takes over as for any open job in that stage. The twin of Engine.move in
+            # src/engine/local.ts; change the two together.
+            cleared = None
+            if r["closed_reason"] is not None and r["follow_up_on"] and r["follow_up_on"] < self._today().isoformat():
+                cleared = r["follow_up_on"]
+            drop = "follow_up_on = NULL, " if cleared else ""
             # Issue #448: reopen() calls move with the job's own stage, so this branch also runs for a
             # plain reopen. days_in_stage counts from the last real stage change, so it only restarts
             # when a move lands on a different stage; a reopen at the same stage just clears the
@@ -401,15 +410,19 @@ class Tracker:
             # path. The twin of Engine.move in src/engine/local.ts; change the two together.
             if r["stage"] != stage:
                 self.db.conn.execute(
-                    "UPDATE jobs SET stage = ?, max_stage = MAX(max_stage, ?), closed_reason = NULL, stage_changed_at = ?, updated_at = ? WHERE id = ?",
+                    f"UPDATE jobs SET {drop}stage = ?, max_stage = MAX(max_stage, ?), closed_reason = NULL, stage_changed_at = ?, updated_at = ? WHERE id = ?",
                     (stage, stage, now, now, job_id),
                 )
             else:
                 self.db.conn.execute(
-                    "UPDATE jobs SET closed_reason = NULL, updated_at = ? WHERE id = ?", (now, job_id),
+                    f"UPDATE jobs SET {drop}closed_reason = NULL, updated_at = ? WHERE id = ?", (now, job_id),
                 )
             if r["closed_reason"] is not None:
-                self._event(job_id, "reopened", f"Reopened at {STAGES[stage]}.")
+                line = f"Reopened at {STAGES[stage]}."
+                if cleared:
+                    day = dt.date.fromisoformat(cleared)
+                    line = f"Reopened at {STAGES[stage]}. Old follow-up date ({day.day} {day:%b}) cleared."
+                self._event(job_id, "reopened", line)
             else:
                 self._event(job_id, "stage", f"Moved from {STAGES[r['stage']]} to {STAGES[stage]}.")
             return self.get_job(job_id)
