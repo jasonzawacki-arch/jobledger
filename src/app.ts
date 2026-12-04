@@ -55,8 +55,10 @@ const HINT_KEY = 'jobledger.hint.seen';
 function hintSeen(): boolean { try { return localStorage.getItem(HINT_KEY) === '1'; } catch { return false; } }
 function markHintSeen(): void { try { localStorage.setItem(HINT_KEY, '1'); } catch { /* ignore */ } }
 /* ---------- Issue #26: in-app update prompt (GitHub Releases feed; see src/update.ts) ---------- */
-// Play-installed builds defer to Play's own updater once installer detection lands with
-// Capacitor (Req. 2); until then the check+banner ship in this shared app shell for all builds.
+// The Play build defers to Play's own updater, and that gate is now in place in
+// checkUpdateAtBoot below (Issue #405): the Play build returns before any request, so it never
+// reaches the GitHub feed and never shows a banner whose button sideloads an APK (Play policy
+// forbids a self-update, Req. 2). The server, phone and demo builds check as before.
 // The banner is a standalone slim element above the view, so render() cycles never disturb it
 // and it never blocks the UI (no modal).
 let pendingUpdate: ReleaseInfo | null = null;
@@ -79,6 +81,10 @@ function renderUpdateBanner(): void {
     + `<button class="update-dismiss" type="button" data-update-dismiss aria-label="Dismiss update ${esc(u.version)}">\u00d7</button></span>`;
 }
 async function checkUpdateAtBoot(): Promise<void> {
+  // Issue #405: installed Play builds update through Google Play itself. The GitHub Releases
+  // feed and its APK button are not allowed there, so the Play build returns before any
+  // request is made (checkForUpdate is never called, not even to write its daily-check stamp).
+  if (BUILD === 'play') return;
   try { pendingUpdate = await checkForUpdate(); } catch { pendingUpdate = null; } // fail silent, by design
   renderUpdateBanner();
 }
@@ -131,6 +137,25 @@ function downloadName(kind: 'backup' | 'export', day: string, jobs: number): str
   const ext = kind === 'backup' ? 'json' : 'csv';
   return `jobledger-${kind}-${day}-${jobs}job${jobs === 1 ? '' : 's'}.${ext}`;
 }
+/* Issue #488: which backup a chosen file is, before it replaces everything. Three similar files on a
+   phone are indistinguishable by name, and the person is deciding whether this is yesterday's backup
+   or an old one. The file's own exported_at (epoch seconds, written by both the phone engine's
+   backup() and the server's Tracker.backup) names the day it was saved, read in the viewer's own
+   calendar as "3 Dec 2026"; the jobs and contacts it holds say how much it brings, and the current
+   job count says what it replaces. A file saved before the field existed, or one whose exported_at
+   is not a real time, reads "Backup of unknown date" instead of being given a guessed one. */
+const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+function backupSavedOn(exportedAt: unknown): string | null {
+  if (typeof exportedAt !== 'number' || !Number.isFinite(exportedAt) || exportedAt <= 0) return null;
+  const d = new Date(exportedAt * 1000);
+  if (Number.isNaN(d.getTime())) return null;
+  return `${d.getDate()} ${MONTHS_SHORT[d.getMonth()]} ${d.getFullYear()}`;
+}
+function restoreSummary(backup: { jobs: unknown[]; contacts?: unknown[]; exported_at?: unknown }, currentJobs: number): string {
+  const on = backupSavedOn(backup.exported_at);
+  const jobs = backup.jobs.length, contacts = Array.isArray(backup.contacts) ? backup.contacts.length : 0;
+  return `${on ? `Backup saved ${on}` : 'Backup of unknown date'}: ${plural(jobs, 'job')}, ${plural(contacts, 'contact')}. This replaces your current ${plural(currentJobs, 'job')}.`;
+}
 /** Issue #311 (DESIGN W1, fewer taps): the add-interview date-time prefilled with the next weekday at
  *  10:00 in the viewer's own local time, as a datetime-local value. "Next weekday" is the day after
  *  today, so a Friday or a Saturday lands on Monday (the weekend is skipped); the person can still
@@ -148,6 +173,13 @@ function nextInterviewAt(): string {
 // theme key, so private mode or a full quota never blocks the UI. In the demo build nothing is
 // stored: its sample data is not real and its backup button cannot download.
 const BACKUP_KEY = 'jobledger.lastBackup';
+/* Issue #474: what the last backup held — job count, contact count and file name — kept in the same
+   key family as its date. A person facing a new phone, or a restore prompt listing three similar
+   files, can then tell which one is the right one. Local storage only; none of this touches the
+   network, and it holds no job, person or resume text. */
+const BACKUP_JOBS_KEY = 'jobledger.lastBackup.jobs';
+const BACKUP_CONTACTS_KEY = 'jobledger.lastBackup.contacts';
+const BACKUP_FILE_KEY = 'jobledger.lastBackup.file';
 const BACKUP_REMINDER_DAYS = 14;
 function lastBackupOn(): string | null {
   try { return localStorage.getItem(BACKUP_KEY); } catch { return null; }
@@ -161,11 +193,45 @@ function backupDaysAgo(iso: string | null): number | null {
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
   return Math.round((today - then) / 86400000);
 }
-function markBackup(): void {
-  try { localStorage.setItem(BACKUP_KEY, todayIso()); } catch { /* ignore */ }
+interface BackupFacts { jobs: number; contacts: number; file: string }
+/** The counts and file name recorded with the last backup, or null when none were kept (a backup
+ *  made by a build before Issue #474) or the stored values do not make sense. */
+function lastBackupFacts(): BackupFacts | null {
+  try {
+    const jobs = Number(localStorage.getItem(BACKUP_JOBS_KEY));
+    const contacts = Number(localStorage.getItem(BACKUP_CONTACTS_KEY));
+    const file = localStorage.getItem(BACKUP_FILE_KEY) || '';
+    if (!file || !Number.isInteger(jobs) || jobs < 0 || !Number.isInteger(contacts) || contacts < 0) return null;
+    return { jobs, contacts, file };
+  } catch { return null; }
+}
+/** Issue #474: the one plain line the Data tab shows and Copy summary copies. It names the date,
+ *  the job count, the people count and the file name — never a job, a person, the resume or a
+ *  token — so it is safe to paste anywhere. Before the first backup it simply says so; a date
+ *  stored before the counts were kept still shows, with no made-up numbers beside it. */
+function backupSummaryText(): string {
+  const day = lastBackupOn();
+  if (!day || backupDaysAgo(day) === null) return 'No backup yet';
+  const facts = lastBackupFacts();
+  return facts
+    ? `Last backup: ${isoDay(day)} \u00b7 ${plural(facts.jobs, 'job')} \u00b7 ${plural(facts.contacts, 'person', 'people')} \u00b7 ${facts.file}`
+    : `Last backup: ${isoDay(day)}`;
+}
+function markBackup(file: string, jobs: number, contacts: number): void {
+  try {
+    localStorage.setItem(BACKUP_KEY, todayIso());
+    localStorage.setItem(BACKUP_JOBS_KEY, String(jobs));
+    localStorage.setItem(BACKUP_CONTACTS_KEY, String(contacts));
+    localStorage.setItem(BACKUP_FILE_KEY, file);
+  } catch { /* ignore */ }
 }
 function forgetBackup(): void {
-  try { localStorage.removeItem(BACKUP_KEY); } catch { /* ignore */ }
+  try {
+    localStorage.removeItem(BACKUP_KEY);
+    localStorage.removeItem(BACKUP_JOBS_KEY);
+    localStorage.removeItem(BACKUP_CONTACTS_KEY);
+    localStorage.removeItem(BACKUP_FILE_KEY);
+  } catch { /* ignore */ }
 }
 
 async function guard<T>(fn: () => Promise<T>): Promise<T | undefined> {
@@ -379,14 +445,13 @@ function prepPanel(j: Job): string {
     <div class="btns"><button class="btn" data-prep-defaults>Add a standard checklist</button></div></section>`;
 }
 function draftText(j: Job): { subject: string; body: string; to: string } {
-  const c = (j.contacts ?? []).find((x) => x.email) ?? (j.contacts ?? [])[0];
-  const first = c?.name.split(/\s+/)[0];
+  const first = ((j.contacts ?? []).find((x) => x.email) ?? (j.contacts ?? [])[0])?.name.split(/\s+/)[0];
   const opener = j.stage === 1 ? `I applied for the ${j.title} role about ${plural(j.days_in_stage, 'day')} ago and wanted to check on the status.`
     : j.stage === 2 ? `Thank you for the conversation about the ${j.title} role. I wanted to check on next steps.`
     : j.stage === 3 ? `Thank you for the time you spent interviewing me for the ${j.title} role. I wanted to check on where things stand.`
     : `I wanted to check in about the ${j.title} role.`;
   return {
-    to: c?.email ?? '',
+    to: (j.contacts ?? []).find((x) => x.email)?.email ?? '',
     subject: j.stage === 3 ? `Thank you: ${j.title} interview` : `Following up on ${j.title} at ${j.company}`,
     body: `Hi ${first || 'there'},\n\n${opener} I remain very interested and I am happy to share anything else that would help.\n\nThank you,\n[Your name]`,
   };
@@ -600,7 +665,13 @@ function dataView(): string {
   const trackBackup = MODE !== 'demo';
   const lastBackup = trackBackup ? lastBackupOn() : null;
   const backupAge = backupDaysAgo(lastBackup);
-  const backupWhen = lastBackup && backupAge !== null ? `<p class="hint backup-when">Last backup: ${esc(isoDay(lastBackup))}</p>` : '';
+  // Issue #474: what that backup held, so Copy summary has facts to offer. The button only appears
+  // when a real backup was recorded — counts and file name included — so before the first one (or
+  // when the stored date is not one we wrote) it stays hidden and the line reads "No backup yet".
+  const backupFacts = trackBackup && backupAge !== null ? lastBackupFacts() : null;
+  const backupWhen = !trackBackup ? ''
+    : backupAge !== null ? `<p class="hint backup-when" data-backup-facts>${esc(backupSummaryText())}</p>`
+    : '<p class="hint backup-none" data-backup-facts>No backup yet</p>';
   const backupNudge = trackBackup && S.jobs.length > 0 && (backupAge === null || backupAge >= BACKUP_REMINDER_DAYS)
     ? '<p class="hint backup-remind">Download a backup to keep your job search safe if this phone is lost or its data is cleared.</p>' : '';
   return `<div class="two">${syncPanel()}${BUILD === 'phone' ? wherePanel() : ''}
@@ -611,7 +682,7 @@ function dataView(): string {
         : 'This is a preview with sample data. Changes stay on this page until you reload, and nothing is saved.'}</p>
       ${backupWhen}${backupNudge}
       ${MODE === 'phone' || MODE === 'play' ? `<p class="hint keep-hint">${dataKept() ? 'Your data is protected from automatic clean-up.' : 'Your browser may clear this data if the phone runs low on space. Export a backup now and then.'}</p>` : ''}
-      <div class="btns"><button class="btn" data-export-csv>Export CSV</button><button class="btn" data-backup>Download backup (JSON)</button></div>
+      <div class="btns"><button class="btn" data-export-csv>Export CSV</button><button class="btn" data-backup>Download backup (JSON)</button>${backupFacts ? '<button class="btn" data-copy-backup>Copy summary</button>' : ''}</div>
       <h3>Follow-up reminders</h3>
       <p class="hint" style="margin:0">One calendar file with a 9:00 AM event and alert for every open job's follow-up (your date, or the day its idle nudge fires). Import it into Google Calendar on the web, Outlook or Apple Calendar so reminders reach you while JobLedger is closed. Importing again updates events in calendars that support it.</p>
       <div class="btns"><button class="btn" data-ics-all>Download all follow-ups (.ics)</button></div>
@@ -622,7 +693,7 @@ function dataView(): string {
       <h3>Restore from a backup</h3>
       <p class="hint" style="margin:0">Restoring replaces all current jobs and history with the file's contents. Any file name works — JobLedger names its own backups by date and job count, but a renamed copy restores the same.</p>
       <label class="f"><span class="sr">Backup file</span><input type="file" accept="application/json,.json" data-restore-file></label>
-      ${pr ? `<div class="confirm" role="alert"><span>Replace everything with this backup (${pr.jobs.length} jobs)?${gsync()?.state.on ? ' <b>Sync is on:</b> the restored file replaces the data on this device only. The next sync reconciles with your Drive copy — newer changes from your other devices win over the restored file, and jobs deleted there stay deleted. Restoring never pushes the backup over newer synced changes.' : ''}${restoreGate ? ' ' + esc(restoreGate) : ''}</span><button class="btn danger" data-restore-yes>Replace my data</button><button class="btn" data-restore-no>Cancel</button></div>` : ''}
+      ${pr ? `<div class="confirm" role="alert"><span data-restore-summary>${esc(restoreSummary(pr, S.jobs.length))}${gsync()?.state.on ? ' <b>Sync is on:</b> the restored file replaces the data on this device only. The next sync reconciles with your Drive copy — newer changes from your other devices win over the restored file, and jobs deleted there stay deleted. Restoring never pushes the backup over newer synced changes.' : ''}${restoreGate ? ' ' + esc(restoreGate) : ''}</span><button class="btn danger" data-restore-yes>Replace my data</button><button class="btn" data-restore-no>Cancel</button></div>` : ''}
       ${S.error ? `<p class="err" role="alert">${esc(S.error)}</p>` : ''}
       ${MODE === 'phone' || MODE === 'play' ? `<h3>Erase everything on this phone</h3>
       <p class="hint" style="margin:0">Removes every job, its history, people, checklists, interviews, your resume and the last-backup date from this ${MODE === 'play' ? 'app' : 'browser'}. It cannot be undone.</p>
@@ -728,7 +799,7 @@ function formData(f: HTMLFormElement): Record<string, unknown> {
 }
 
 document.addEventListener('click', async (ev) => {
-  const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-view],[data-open],[data-go],[data-add],[data-cancel-form],[data-toggle-closed],[data-stage],[data-advance],[data-close],[data-reopen],[data-edit],[data-delete],[data-delete-yes],[data-delete-no],[data-fu-clear],[data-follow-up-tomorrow],[data-export-csv],[data-backup],[data-restore-yes],[data-restore-no],[data-erase],[data-erase-yes],[data-erase-no],[data-signout],[data-contacted],[data-del-contact],[data-del-prep],[data-prep-defaults],[data-draft],[data-draft-close],[data-copy-draft],[data-suggest],[data-copy-suggestion],[data-key-remove],[data-search-clear],[data-ics],[data-ics-all],[data-fill-link],[data-paste-posting],[data-del-interview],[data-use-phone],[data-gs-on],[data-gs-now],[data-gs-off],[data-gs-ch],[data-move],[data-move-to],[data-jump],[data-update-dismiss],[data-card-fu],[data-card-contacted],[data-contact-open]');
+  const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-view],[data-open],[data-go],[data-add],[data-cancel-form],[data-toggle-closed],[data-stage],[data-advance],[data-close],[data-reopen],[data-edit],[data-delete],[data-delete-yes],[data-delete-no],[data-fu-clear],[data-follow-up-tomorrow],[data-export-csv],[data-backup],[data-copy-backup],[data-restore-yes],[data-restore-no],[data-erase],[data-erase-yes],[data-erase-no],[data-signout],[data-contacted],[data-del-contact],[data-del-prep],[data-prep-defaults],[data-draft],[data-draft-close],[data-copy-draft],[data-suggest],[data-copy-suggestion],[data-key-remove],[data-search-clear],[data-ics],[data-ics-all],[data-fill-link],[data-paste-posting],[data-del-interview],[data-use-phone],[data-gs-on],[data-gs-now],[data-gs-off],[data-gs-ch],[data-move],[data-move-to],[data-jump],[data-update-dismiss],[data-card-fu],[data-card-contacted],[data-contact-open]');
   if (!t) return;
   const d = t.dataset;
   if (d.contactOpen !== undefined) {
@@ -870,9 +941,33 @@ document.addEventListener('click', async (ev) => {
   else if (d.backup !== undefined) {
     // Issue #212: a successful download records today as the last backup, so the Data tab can show
     // when it was made and stop nudging until it goes stale. The demo build stores nothing.
-    if (await guard(async () => { await api.download('/api/backup', downloadName('backup', todayIso(), S.jobs.length)); return true; })) {
-      if (MODE !== 'demo') { markBackup(); render(); }
+    // Issue #474: the same record keeps the job count, the people count and the file name, so the
+    // person can match a file to this phone later. Nothing here leaves the device.
+    const name = downloadName('backup', todayIso(), S.jobs.length);
+    if (await guard(async () => { await api.download('/api/backup', name); return true; })) {
+      if (MODE !== 'demo') {
+        markBackup(name, S.jobs.length, S.jobs.reduce((n, j) => n + (j.contacts ?? []).length, 0));
+        render();
+      }
       toast('Backup downloaded.');
+    }
+    return;
+  }
+  else if (d.copyBackup !== undefined) {
+    // Issue #474: one plain line with the last backup's facts. A blocked clipboard selects the line
+    // on screen instead, so it can still be copied by hand.
+    const line = backupSummaryText();
+    try { await navigator.clipboard.writeText(line); toast('Summary copied.'); }
+    catch {
+      const el = document.querySelector<HTMLElement>('[data-backup-facts]');
+      if (el) {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        const sel = window.getSelection();
+        sel?.removeAllRanges();
+        sel?.addRange(range);
+      }
+      toast('Press Ctrl+C to copy the selected text.');
     }
     return;
   }
@@ -1017,6 +1112,10 @@ document.addEventListener('change', async (ev) => {
       if (!data || data.app !== 'jobledger' || !Array.isArray(data.jobs)) throw new Error('That file is not a JobLedger backup.');
       S.pendingRestore = data; S.error = '';
     } catch (e) { S.pendingRestore = null; S.error = e instanceof Error && e.message.startsWith('That') ? e.message : 'That file could not be read as a backup.'; }
+    // Issue #488: the confirm reads which backup this is before anything is replaced, so Cancel —
+    // the safe answer — takes the focus. A file that could not be read leaves focus in the view
+    // with the error in place, as before.
+    if (S.pendingRestore) focusSelector('[data-restore-no]');
     render();
   }
 });
@@ -1165,7 +1264,7 @@ if (MODE !== 'demo' && MODE !== 'play' && 'serviceWorker' in navigator && (locat
   if (shortcutView) S.view = shortcutView;
   if (takeAddShortcut()) openForm('add');
   render();
-  void checkUpdateAtBoot(); // Issue #26: at most daily, fail-silent; never blocks first paint
+  void checkUpdateAtBoot(); // Issue #26: at most daily, fail-silent; never blocks first paint (no-op in the Play build, Issue #405)
   await guard(refresh);
   render();
 })();

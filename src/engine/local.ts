@@ -76,16 +76,27 @@ export function postingLine(url: string): string | null {
 class Bad extends Error { status = 400; }
 class Missing extends Error { status = 404; constructor(m = 'Not found') { super(m); } }
 
+/** The one way the search normalises text (Issue #469): Unicode NFKD, strip combining marks, then case
+ *  fold, so accents and case never decide a match: 'zoe' finds 'Zoë', 'cafe' finds 'Café Group' and
+ *  'strasse' finds 'Straße'. The twin of _search_fold in jobledger/service.py; change the two together.
+ *  Case folding is Python's casefold(): toLocaleLowerCase('en') plus the ß to ss case, which lowercasing
+ *  alone leaves as ß — so 'STRASSE' and 'Straße' meet on both engines. */
+function searchFold(s: string): string {
+  return s.normalize('NFKD').replace(/\p{M}/gu, '').toLocaleLowerCase('en').replace(/ß/g, 'ss');
+}
+
 /** Answers which jobs (open or closed) match every word of the query, in job-id order.
  *
  *  The job's notes, contacts and interviews are grouped by job id once per call, so a big history
  *  costs O(jobs + events + contacts + interviews) per keystroke rather than jobs x events. Each
  *  haystack is assembled from those groups in the same shape the Python service (Tracker.search)
  *  concatenates in SQL, right down to the space between a contact's name, role and email and the
- *  order of the sections inside each job, so the answer is unchanged. */
+ *  order of the sections inside each job, so the answer is unchanged. Both the query words and the
+ *  haystack go through searchFold (Issue #469), so the ids match the Python service's for an accented
+ *  or a differently-cased query too. */
 export function searchJobs(d: Pick<Data, 'jobs' | 'events' | 'contacts' | 'interviews'>, q: unknown): number[] {
   if (typeof q !== 'string' || q.length > 200) throw new Bad('Search for up to 200 characters');
-  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  const words = searchFold(q).split(/\s+/).filter(Boolean);
   if (!words.length) return [];
   const notes = new Map<number, string[]>(), people = new Map<number, string[]>(), meetings = new Map<number, string[]>();
   for (const e of d.events) if (e.kind === 'note') {
@@ -101,10 +112,10 @@ export function searchJobs(d: Pick<Data, 'jobs' | 'events' | 'contacts' | 'inter
     if (list) list.push(line); else meetings.set(i.job_id, [line]);
   }
   return [...d.jobs].sort((a, b) => a.id - b.id).filter((j) => {
-    const hay = [j.company, j.title, j.location, j.pay, j.description, j.source,
+    const hay = searchFold([j.company, j.title, j.location, j.pay, j.description, j.source,
       ...(notes.get(j.id) ?? []),
       ...(people.get(j.id) ?? []),
-      ...(meetings.get(j.id) ?? [])].join(' ').toLowerCase();
+      ...(meetings.get(j.id) ?? [])].join(' '));
     return words.every((w) => hay.includes(w));
   }).map((j) => j.id);
 }
@@ -143,8 +154,30 @@ const when = (s: string): string => {
   const d = parseLocal(s), h = d.getHours() % 12 || 12;
   return `${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getDay()]} ${MON[d.getMonth()]} ${d.getDate()}, ${h}:${pad(d.getMinutes())} ${d.getHours() < 12 ? 'AM' : 'PM'}`;
 };
+/** The day and month a follow-up was set for, as a timeline line reads it: "2 Nov" (Issue #472). */
+const shortDate = (s: string): string => { const d = parseLocal(s); return `${d.getDate()} ${MON[d.getMonth()]}`; };
 const compact = (d: Date): string => `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}T${pad(d.getHours())}${pad(d.getMinutes())}00`;
 const utcStamp = (d: Date): string => d.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+
+/** When a reminder's calendar event goes on the calendar, given the clock it is worked out from. A
+ *  date still ahead keeps its 09:00; a date that is today or already past would land its event in
+ *  the past, where the phone's alert never fires (Issue #466), so it moves to the next 09:00 after
+ *  now — today when it is not yet 09:00, otherwise tomorrow. The twin of _times in
+ *  jobledger/reminders.py; change the two together. */
+export function reminderStart(day: string, at: number): Date {
+  const now = new Date(at * 1000);
+  const nine = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 9, 0);
+  if (day > isoDate(now)) return parseLocal(day + 'T09:00');
+  return now < nine ? nine : new Date(nine.getTime() + DAY * 1000);
+}
+
+/** The original follow-up date, shown in every reminder's details so moving an overdue event to the
+ *  next morning never hides when it actually came due ("Due 2 Dec."). The twin of _due_line in
+ *  jobledger/reminders.py; change the two together. */
+export function dueLine(day: string): string {
+  const d = parseLocal(day);
+  return `Due ${d.getDate()} ${MON[d.getMonth()]}.`;
+}
 
 // ---------- calendar
 function gcal(text: string, start: Date, end: Date, details: string, location?: string): string {
@@ -311,8 +344,10 @@ export class Engine {
       created_at: r.created_at, updated_at: r.updated_at,
     };
   }
-  private followDetails(j: { stage_name: string; reminder_is_nudge: boolean; url: string }, contacts: ContactRow[]): string {
-    const lines = [`Stage: ${j.stage_name}.`];
+  private followDetails(j: { stage_name: string; reminder_on: string | null; reminder_is_nudge: boolean; url: string }, contacts: ContactRow[]): string {
+    const lines: string[] = [];
+    if (j.reminder_on) lines.push(dueLine(j.reminder_on));
+    lines.push(`Stage: ${j.stage_name}.`);
     if (j.reminder_is_nudge) lines.push("No follow-up date was set; this is when JobLedger's idle nudge fires if nothing happens first.");
     for (const c of contacts) lines.push('Contact: ' + [c.name, c.role, c.email].filter(Boolean).join(', ') + '.');
     const line = postingLine(j.url); if (line) lines.push(line);
@@ -345,7 +380,7 @@ export class Engine {
           past: new Date(parseLocal(i.starts_at).getTime() + i.minutes * 60000) < t, calendar_link: this.interviewLink(i, r) })),
     };
     if (v.reminder_on) {
-      const s = parseLocal(v.reminder_on + 'T09:00');
+      const s = reminderStart(v.reminder_on, this.now());
       out.calendar_link = gcal(`Follow up: ${v.title} at ${v.company}`, s, new Date(s.getTime() + 15 * 60000), this.followDetails(v, contacts));
     }
     return out;
@@ -378,15 +413,23 @@ export class Engine {
     const r = this.row(id);
     if (r.stage === s && r.closed_reason === null) return this.getJob(id);
     const reopened = r.closed_reason !== null, from = r.stage, n = this.now();
+    // Issue #472: a reopen that lands on a follow-up date already gone by would bring the job back
+    // overdue for a moment the person no longer meant. The date is dropped as the job is reopened —
+    // only when it is before today; one set for today or later is kept as set. The idle nudge then
+    // takes over as for any open job in that stage. The twin of Tracker.move in jobledger/service.py.
+    const cleared = reopened && r.follow_up_on !== null && r.follow_up_on < this.today() ? r.follow_up_on : null;
     r.closed_reason = null;
     r.updated_at = n;
+    if (cleared !== null) r.follow_up_on = null;
     // Issue #448: the /reopen route calls move with the job's own stage, so this branch also runs
     // for a plain reopen. days_in_stage counts from the last real stage change, so it only restarts
     // when a move lands on a different stage. max_stage is the furthest the job ever reached and
     // is never lowered by either path. The twin of Tracker.move in jobledger/service.py; change
     // the two together.
     if (from !== s) { r.stage = s; r.max_stage = Math.max(r.max_stage, s); r.stage_changed_at = n; }
-    this.event(id, reopened ? 'reopened' : 'stage', reopened ? `Reopened at ${STAGES[s]}.` : `Moved from ${STAGES[from]} to ${STAGES[s]}.`);
+    this.event(id, reopened ? 'reopened' : 'stage', reopened
+      ? `Reopened at ${STAGES[s]}.${cleared !== null ? ` Old follow-up date (${shortDate(cleared)}) cleared.` : ''}`
+      : `Moved from ${STAGES[from]} to ${STAGES[s]}.`);
     return this.getJob(id);
   }
   updateJob(id: number, p: unknown) {
@@ -576,7 +619,7 @@ export class Engine {
     const stamp = utcStamp(this.nowDate());
     const L = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//JobLedger//Follow-ups//EN', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH', 'X-WR-CALNAME:JobLedger follow-ups'];
     for (const j of jobs) {
-      const s = parseLocal(j.reminder_on + 'T09:00'), e = new Date(s.getTime() + 15 * 60000), title = `Follow up: ${j.title} at ${j.company}`;
+      const s = reminderStart(j.reminder_on!, this.now()), e = new Date(s.getTime() + 15 * 60000), title = `Follow up: ${j.title} at ${j.company}`;
       L.push('BEGIN:VEVENT', `UID:jobledger-job-${j.id}@jobledger.local`, `DTSTAMP:${stamp}`, `DTSTART:${utcStamp(s)}`, `DTEND:${utcStamp(e)}`,
         `SUMMARY:${icsEsc(title)}`, `DESCRIPTION:${icsEsc(this.followDetails(j, this.d.contacts.filter((c) => c.job_id === j.id)))}`,
         'BEGIN:VALARM', 'ACTION:DISPLAY', `DESCRIPTION:${icsEsc(title)}`, 'TRIGGER:-PT0M', 'END:VALARM', 'END:VEVENT');
@@ -593,7 +636,7 @@ export class Engine {
   }
   exportCsv(): string {
     // Issue #169: the posting text travels with the export. Without it a spreadsheet round trip (or a new
-    // phone) dropped every description, and the resume match that runs on it went blank. importCsv reads
+    // phone) dropped every description, and the resume match that ran on it went blank. importCsv reads
     // the column back, and a file exported before this column existed still imports (the cell is blank).
     const rows = [['company', 'title', 'location', 'pay', 'url', 'posted_on', 'source', 'description', 'stage', 'furthest_stage', 'status', 'follow_up_on', 'days_in_stage', 'created_utc']];
     for (const j of this.listJobs(true)) {
