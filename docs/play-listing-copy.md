@@ -36,6 +36,12 @@ applications live in the app on your device, and nothing leaves it except what y
 to 20 tracked applications (closed jobs count). One **$12.99** purchase unlocks unlimited
 applications, forever — no subscription.
 
+## What's new (v1)
+
+Track applications across a five-stage pipeline, set follow-up dates, compare a resume with a job
+posting, and keep interview prep, contacts, and notes together. Back up or restore your data from a
+file.
+
 ## Data safety (PROVISIONAL — regenerate from the final Play build)
 
 Answers as they apply to the current `play` build target:

@@ -34,6 +34,12 @@ PLAY_FETCH_CALLS = {
 class PlayBundleEgress(unittest.TestCase):
     """Keep the built Play bundle's URL literals and direct fetch call sites visible."""
 
+    def test_whats_new_v1_exists_and_is_within_play_limit(self):
+        listing = (ROOT / "docs" / "play-listing-copy.md").read_text(encoding="utf-8")
+        match = re.search(r"^## What's new \(v1\)\s*\n(.*?)(?=^## |\Z)", listing, re.MULTILINE | re.DOTALL)
+        self.assertIsNotNone(match, "listing must include a What's new (v1) section")
+        self.assertLessEqual(len(match.group(1).strip()), 500, "What's new (v1) must be at most 500 characters")
+
     def test_built_bundle_hosts_and_fetch_sites_match_policy(self):
         subprocess.run(["npm", "run", "build"], cwd=ROOT, check=True, capture_output=True, text=True)
         bundle = (PLAY / "index.html").read_text(encoding="utf-8")
