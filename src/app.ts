@@ -3,7 +3,7 @@ import { dataKept } from './engine/store';
 import { FREE_JOB_CAP, isPro, restoreGateMessage } from './pro';
 import { CLOSED_LABEL, Job, Match, Pulse, Rewrite, SOURCES, STAGES } from './types';
 import { checkForUpdate, snoozeVersion, ReleaseInfo } from './update';
-import { calLink, esc, fullDate, haptic, userTimeZone, isoDay, plural, safeUrl, shortDate, tile, whenLocal } from './util';
+import { calLink, contactedAgo, esc, fullDate, haptic, userTimeZone, isoDay, MONTHS_SHORT, plural, safeUrl, shortDate, tile, whenLocal } from './util';
 
 /** Which build this is: served by the Python server, the installable phone app, the demo, or the Play build. */
 const BUILD: 'server' | 'phone' | 'demo' | 'play' = ((window as unknown as { __JL_MODE__?: string }).__JL_MODE__ as 'phone' | 'demo' | 'play') || 'server';
@@ -144,7 +144,6 @@ function downloadName(kind: 'backup' | 'export', day: string, jobs: number): str
    calendar as "3 Dec 2026"; the jobs and contacts it holds say how much it brings, and the current
    job count says what it replaces. A file saved before the field existed, or one whose exported_at
    is not a real time, reads "Backup of unknown date" instead of being given a guessed one. */
-const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 function backupSavedOn(exportedAt: unknown): string | null {
   if (typeof exportedAt !== 'number' || !Number.isFinite(exportedAt) || exportedAt <= 0) return null;
   const d = new Date(exportedAt * 1000);
@@ -411,8 +410,18 @@ function jobForm(j: Job | null): string {
     <div class="btns"><button class="btn pri" type="submit">${j ? 'Save changes' : 'Add job'}</button><button class="btn" type="button" data-cancel-form>Cancel</button></div></form>`;
 }
 function contactsPanel(j: Job): string {
-  const list = (j.contacts ?? []).map((c) => `<div class="fu" data-contact-row="${c.id}" tabindex="-1"><span><b>${esc(c.name)}</b>${c.role ? ` <span class="mute">· ${esc(c.role)}</span>` : ''}<br><small class="mute">${c.email ? `<a class="job-link" href="mailto:${esc(c.email)}">${esc(c.email)}</a>` : 'no email'} · ${c.last_contacted_on ? 'last contact ' + esc(isoDay(c.last_contacted_on)) : 'not contacted yet'}</small></span>
-    <span class="btns"><button class="btn" data-contacted="${c.id}">Contacted today</button><button class="btn danger" data-del-contact="${c.id}" aria-label="Remove ${esc(c.name)}">Remove</button></span></div>`).join('');
+  const today = todayIso();
+  const list = (j.contacts ?? []).map((c) => {
+    // Issue #596: the row says how long ago in words — 'Contacted today', 'Contacted 2 days ago',
+    // then the day itself ('Last contacted 12 Oct', naming its year outside this one, as Issue #331
+    // does on the timeline). The exact day is on the title and folded into the row's accessible
+    // name, so a screen reader gets it too. A day still ahead (it should not exist after #542)
+    // reads as that day, never a negative count; a blank day shows nothing about contact.
+    const age = contactedAgo(c.last_contacted_on, today);
+    const when = age ? ` · <span class="contact-when" title="${esc(age.exact)}" data-contact-when style="font-size:13px">${esc(age.text)} <span class="sr">(${esc(age.exact)})</span></span>` : '';
+    return `<div class="fu" data-contact-row="${c.id}" tabindex="-1"><span><b>${esc(c.name)}</b>${c.role ? ` <span class="mute">· ${esc(c.role)}</span>` : ''}<br><small class="mute">${c.email ? `<a class="job-link" href="mailto:${esc(c.email)}">${esc(c.email)}</a>` : 'no email'}${when}</small></span>
+    <span class="btns"><button class="btn" data-contacted="${c.id}">Contacted today</button><button class="btn danger" data-del-contact="${c.id}" aria-label="Remove ${esc(c.name)}">Remove</button></span></div>`;
+  }).join('');
   return `<section class="panel"><h3>People</h3>${list || '<div class="empty">Add the recruiter or hiring manager so you can find them later.</div>'}
     ${S.duplicateContact ? `<p class="err contact-duplicate" role="alert">Already added: ${esc(S.duplicateContact.name)} <button class="btn" type="button" data-contact-open="${S.duplicateContact.id}">Open</button></p>` : ''}
     <form data-contact-form class="grid2"><label class="f">Name<input name="name" required maxlength="120"></label><label class="f">Role<input name="role" maxlength="120" placeholder="Recruiter"></label>

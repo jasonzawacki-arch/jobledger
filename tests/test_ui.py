@@ -1,13 +1,18 @@
 """Browser tests: drive the real UI against a real server. Skipped when Playwright or the built UI is missing."""
-import json, os, re, sys, tempfile, unittest
+import json, os, re, shutil, subprocess, sys, tempfile, unittest
 from pathlib import Path
 
 # `python3 tests/test_ui.py` puts tests/ (not the repo root) on sys.path; add the root so
 # `from tests.test_api import Server` resolves the same way it does under unittest discover.
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
 
-DIST = Path(__file__).resolve().parent.parent / "dist" / "index.html"
+DIST = ROOT / "dist" / "index.html"
 SHOTS = os.environ.get("JL_SHOTS")
+# Issue #596: the contact row's "how long ago" words are a pure function of the stored day and
+# the day the row is read on, so their boundaries can be proven without a browser — via the same
+# tools/ts_eval harness tests/test_engine_parity.py uses to drive a TypeScript helper from Python.
+NODE = shutil.which("node")
 try:
     from playwright.sync_api import sync_playwright
 except ImportError:  # pragma: no cover
@@ -50,6 +55,55 @@ def utc_stamp(pg, y, mo, d, h, mi):
     import datetime as dt, zoneinfo
     tz = pg.evaluate("Intl.DateTimeFormat().resolvedOptions().timeZone")
     return dt.datetime(y, mo, d, h, mi, tzinfo=zoneinfo.ZoneInfo(tz)).astimezone(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+
+
+@unittest.skipUnless(NODE, "needs node")
+class ContactedAgoHelper(unittest.TestCase):
+    """Issue #596: the words a contact row shows are a pure function of the stored day and the
+    day the row is read on, so a fixed clock pins every boundary of the rule without a browser —
+    today, yesterday, the 2-to-30-day window, the switch to the date beyond it, the year on a
+    previous-year day, a future day, and a blank one."""
+
+    CASES = [
+        ["2026-12-04", "2026-12-04"],  # 0 days
+        ["2026-12-03", "2026-12-04"],  # 1 day
+        ["2026-12-02", "2026-12-04"],  # 2 days
+        ["2026-11-04", "2026-12-04"],  # 30 days — still a count
+        ["2026-11-03", "2026-12-04"],  # 31 days — the date instead
+        ["2025-10-12", "2026-12-04"],  # a previous-year day names its year
+        ["2026-12-10", "2026-12-04"],  # a future day is the date, never a negative count
+        ["", "2026-12-04"],            # a blank day says nothing
+    ]
+
+    def _call(self, cases):
+        out = subprocess.run(
+            [NODE, str(ROOT / "tools" / "ts_eval.mjs"), str(ROOT / "src" / "util.ts"), "contactedAgo"],
+            input=json.dumps(cases), capture_output=True, text=True, timeout=120, cwd=ROOT,
+        )
+        if out.returncode:
+            raise AssertionError(out.stderr)
+        return json.loads(out.stdout)
+
+    def test_word_changes_at_every_boundary(self):
+        got = self._call(self.CASES)
+        self.assertEqual(got[0], {"text": "Contacted today", "exact": "4 Dec 2026"})
+        self.assertEqual(got[1], {"text": "Contacted yesterday", "exact": "3 Dec 2026"})
+        self.assertEqual(got[2], {"text": "Contacted 2 days ago", "exact": "2 Dec 2026"})
+        self.assertEqual(got[3], {"text": "Contacted 30 days ago", "exact": "4 Nov 2026"})
+        # past 30 days the row shows the day itself, naming a previous year (like Issue #331)
+        self.assertEqual(got[4], {"text": "Last contacted 3 Nov", "exact": "3 Nov 2026"})
+        self.assertEqual(got[5], {"text": "Last contacted 12 Oct 2025", "exact": "12 Oct 2025"})
+        # a day still ahead reads as that day, never as a negative count
+        self.assertEqual(got[6], {"text": "Last contacted 10 Dec", "exact": "10 Dec 2026"})
+        # a blank or unreadable day gives null, and the row then says nothing about contact
+        self.assertIsNone(got[7])
+
+    def test_an_unreadable_day_is_blank_too(self):
+        # 'asDay' refuses a day the calendar rolls over (2026-02-30) the same way it refuses a blank
+        # one, so a bad stored value never produces words or arithmetic.
+        got = self._call([["2026-02-30", "2026-12-04"], ["not a date", "2026-12-04"]])
+        self.assertIsNone(got[0])
+        self.assertIsNone(got[1])
 
 
 @unittest.skipUnless(sync_playwright and DIST.exists(), "needs playwright and `npm run build`")
@@ -332,7 +386,10 @@ class UI(unittest.TestCase):
         pg.click("[data-contact-form] button")
         pg.wait_for_selector("text=dana@example.com")
         self.assertEqual(pg.locator("a[href='mailto:dana@example.com']").count(), 1)
-        pg.click("[data-contacted]"); pg.wait_for_selector("text=last contact")
+        # Issue #596: stamping today puts "Contacted today" on the row.
+        pg.click("[data-contacted]")
+        pg.wait_for_selector("[data-contact-when]")
+        self.assertIn("Contacted today", pg.inner_text("[data-contact-when]"))
         pg.click("[data-prep-defaults]"); pg.wait_for_selector("[data-prep]")
         n = pg.locator("[data-prep]").count(); self.assertGreater(n, 3)
         pg.check("[data-prep] >> nth=0")
@@ -344,6 +401,59 @@ class UI(unittest.TestCase):
         self.assertIn("Hi Dana", body); self.assertIn("Peopleco", pg.input_value("[data-draft-subject]"))
         self.assertIn("mailto:dana@example.com", pg.get_attribute("a:has-text('Open in email app')", "href"))
         pg.click("[data-draft-close]")
+        self.assertEqual(self.errors, [])
+
+    def test_contact_row_reads_how_long_ago_in_words(self):
+        # Issue #596: a bare date makes the person do the arithmetic to know whether a recruiter is
+        # due a nudge. The row now says how long ago in words — 'Contacted today', 'Contacted 2 days
+        # ago', then the day itself ('Last contacted 12 Oct 2025') past 30 days — while the exact
+        # day stays on the row's title and is folded into its accessible name. A blank date shows
+        # nothing about contact, and the text holds the DESIGN floor of 13px.
+        import datetime as dt
+        pg = self.page()
+        today = dt.date.today()
+        two_days = (today - dt.timedelta(days=2)).isoformat()
+        prior = dt.date(today.year - 1, 10, 12)
+        self.add(pg, "Words Co", "Analyst")
+        pg.click(".card >> text=Words Co"); pg.wait_for_selector("[data-contact-form]")
+
+        def add_contact(name, when=None):
+            pg.fill("[data-contact-form] input[name=name]", name)
+            if when is not None:
+                pg.fill("[data-contact-form] input[name=last_contacted_on]", when)
+            pg.click("[data-contact-form] button[type=submit]")
+            pg.wait_for_selector("[data-contact-row]:has-text('%s')" % name)
+
+        add_contact("Blank Person")  # no last_contacted_on at all
+        add_contact("Today Person", today.isoformat())
+        add_contact("Two Days Person", two_days)
+        add_contact("Prior Year Person", prior.isoformat())
+
+        rows = pg.eval_on_selector_all("[data-contact-row]", """els => els.map((e) => {
+          const b = e.querySelector('b');
+          const w = e.querySelector('[data-contact-when]');
+          return {
+            name: b ? b.textContent.trim() : '',
+            text: w ? w.textContent.trim() : '',
+            title: w ? w.getAttribute('title') : null,
+            fontSize: w ? parseFloat(getComputedStyle(w).fontSize) || 0 : 0,
+          };
+        })""")
+        by = {r["name"]: r for r in rows}
+        # today
+        self.assertTrue(by["Today Person"]["text"].startswith("Contacted today"), by["Today Person"]["text"])
+        self.assertIsNotNone(by["Today Person"]["title"], "exact date must ride on the title")
+        self.assertIn("(%s)" % by["Today Person"]["title"], by["Today Person"]["text"], "exact date must reach the accessible name")
+        self.assertGreaterEqual(by["Today Person"]["fontSize"], 13, "contact row text floor")
+        # 2 days ago
+        self.assertIn("Contacted 2 days ago", by["Two Days Person"]["text"])
+        # past 30 days: the day itself, naming a previous year (as Issue #331 does)
+        self.assertIn("Last contacted 12 Oct %d" % prior.year, by["Prior Year Person"]["text"])
+        self.assertEqual(by["Prior Year Person"]["title"], "12 Oct %d" % prior.year)
+        self.assertIn("(12 Oct %d)" % prior.year, by["Prior Year Person"]["text"])
+        # a blank day shows nothing about contact
+        self.assertEqual(by["Blank Person"]["text"], "")
+        self.assertIsNone(by["Blank Person"]["title"])
         self.assertEqual(self.errors, [])
 
     def test_duplicate_contact_offers_open_without_saving(self):
