@@ -10,6 +10,9 @@
   every ics and Google Calendar link made from an HTTPS:// job.
 * Closing a job writes the same words into its history in both engines, and those words are what the
   person reads ("No response.") — never the stored key the CSV status cell keeps (Issue #294).
+* A reopen lands the job on its own stage with the history line "Reopened at <Stage>.", keeps the
+  furthest stage it ever reached, and restarts days_in_stage only when the stage actually changed
+  (Issue #448): closing does not move the stage, so reopening a closed job continues the count.
 
 The TypeScript half is skipped when Node is not installed."""
 import json, shutil, subprocess, sys, unittest
@@ -19,7 +22,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))  # the repo root, so `python3 tests/test_engine_parity.py` runs like `unittest discover`
 from jobledger.db import Database  # noqa: E402
 from jobledger.reminders import _posting_line  # noqa: E402
-from jobledger.service import CLOSED_EVENT_TEXT, Tracker, ValidationError  # noqa: E402
+from jobledger.service import CLOSED_EVENT_TEXT, DAY, STAGES, Tracker, ValidationError  # noqa: E402
 
 NODE = shutil.which("node")
 MESSAGE = "stage must be a number from 0 to 4"
@@ -29,6 +32,20 @@ GOOD = [0, 1, 2, 3, 4]
 
 # Clock pinned to a day past every follow-up date below, so each seeded job is overdue.
 CLOCK = 1_800_000_000.0  # 2027-01-15
+
+
+def run_engine(script: str) -> dict:
+    """Run a script in node with the phone engine loaded as `__engine`; return the JSON it printed.
+
+    The loader mirrors tools/ts_eval.mjs: transpile each module with the TypeScript compiler and wire
+    the relative imports up by hand, so a test can drive a whole session of Engine calls, not just
+    one exported function."""
+    loader = r'''const vm=require('node:vm'),fs=require('node:fs'),path=require('node:path');
+const ts=require('typescript'),cache=new Map(); function load(p){if(cache.has(p))return cache.get(p).exports;const m={exports:{}};cache.set(p,m);const o=ts.transpileModule(fs.readFileSync(p,'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2020,module:ts.ModuleKind.CommonJS}}).outputText;const req=s=>load(path.resolve(path.dirname(p),s.replace(/\.js$/,'')+'.ts'));vm.runInThisContext('(function(exports,require,module){'+o+String.fromCharCode(10)+'})')(m.exports,req,m);return m.exports;} const __engine=load(process.argv[1]); ''' + script
+    out = subprocess.run([NODE, "-e", loader, str(ROOT / "src/engine/local.ts")], capture_output=True, text=True, timeout=120, cwd=ROOT)
+    if out.returncode:
+        raise AssertionError(out.stderr)
+    return json.loads(out.stdout)
 
 
 class StageRule(unittest.TestCase):
@@ -305,6 +322,135 @@ class CloseEventTextParity(unittest.TestCase):
             self.assertNotIn("ghost", text.lower())
         # the button, pill and banner read 'No response'; the timeline entry says the same
         self.assertEqual(engine[self.REASONS.index("ghosted")], "No response.")
+
+
+class ReopenOutcome(unittest.TestCase):
+    """Issue #448: whatever stage a job was closed at, a reopen lands it on that same stage, keeps the
+    furthest stage it ever reached, writes "Reopened at <Stage>." into the history, and does not
+    restart days_in_stage — closing never moved the stage, so there is no new stage to count from.
+    Only a reopen that lands on a different stage restarts the count."""
+
+    def setUp(self):
+        db = Database()
+        self.addCleanup(db.close)
+        self.clock = [CLOCK]
+        self.t = Tracker(db, lambda: self.clock[0])
+
+    def _advance(self, days):
+        self.clock[0] += days * DAY
+
+    def _job_at(self, stage):
+        j = self.t.add_job({"company": "Acme", "title": "Analyst"})
+        for s in range(1, stage + 1):
+            self.t.move(j["id"], s)
+        return j["id"]
+
+    def test_a_reopen_lands_on_the_jobs_own_stage_and_keeps_the_furthest_stage(self):
+        for stage in range(5):
+            with self.subTest(stage=stage):
+                jid = self._job_at(stage)
+                self._advance(3)
+                self.t.close(jid, "rejected")
+                self.assertEqual(self.t.get_job(jid)["days_in_stage"], 3)  # closing moves no stage
+                self._advance(2)
+                got = self.t.reopen(jid)
+                self.assertIsNone(got["closed_reason"])
+                self.assertEqual((got["stage"], got["max_stage"]), (stage, stage))
+                self.assertEqual([e["text"] for e in got["events"] if e["kind"] == "reopened"],
+                                 [f"Reopened at {STAGES[stage]}."])
+                self.assertEqual(got["days_in_stage"], 5)  # the stage did not change, so the count goes on
+
+    def test_a_reopen_that_lands_on_a_new_stage_restarts_days_in_stage(self):
+        jid = self._job_at(2)
+        self._advance(4)
+        self.t.close(jid, "withdrawn")
+        self._advance(6)
+        got = self.t.move(jid, 3)
+        self.assertIsNone(got["closed_reason"])
+        self.assertEqual((got["stage"], got["max_stage"], got["days_in_stage"]), (3, 3, 0))
+        self.assertEqual([e["text"] for e in got["events"] if e["kind"] == "reopened"], ["Reopened at Interview."])
+        # a move on an open job to the stage it is already on changes nothing at all
+        self._advance(2)
+        same = self.t.move(jid, 3)
+        self.assertEqual((same["stage"], same["days_in_stage"]), (3, 2))
+        self.assertEqual([e["kind"] for e in same["events"]].count("reopened"), 1)
+
+
+@unittest.skipUnless(NODE, "needs node")
+class ReopenParity(unittest.TestCase):
+    """Issue #448: close a job at each stage 0 to 4 and reopen it — both engines must answer with the
+    same stage, max_stage, days_in_stage and history words — and the same goes for a reopen that
+    lands on a different stage."""
+
+    SCRIPT = r'''(async () => {
+  const { Engine, emptyData } = __engine;
+  const DAY = 86400, T0 = 1800000000;
+  const mkEngine = (stage) => {
+    const data = emptyData();
+    data.jobs.push({ id: 1, company: 'Acme', title: 'Analyst', location: '', pay: '', url: '', posted_on: '',
+      description: '', source: '', stage, max_stage: stage, closed_reason: null, follow_up_on: null,
+      stage_changed_at: T0, created_at: T0, updated_at: T0 });
+    let now = T0;
+    return { e: new Engine(data, { now: () => now }), advance: (d) => { now += d * DAY; } };
+  };
+  const snap = (g) => ({ stage: g.stage, max_stage: g.max_stage, days_in_stage: g.days_in_stage,
+    reopened: g.events.filter((x) => x.kind === 'reopened').map((x) => x.text) });
+  const same = [];
+  for (const stage of [0, 1, 2, 3, 4]) {
+    const { e, advance } = mkEngine(stage);
+    advance(3);
+    e.close(1, 'rejected');
+    advance(2);
+    await e.handle('POST', '/api/jobs/1/reopen', new URLSearchParams(), null, new Headers());
+    same.push(snap(e.getJob(1)));
+  }
+  const { e, advance } = mkEngine(2);
+  advance(4);
+  e.close(1, 'withdrawn');
+  advance(6);
+  await e.handle('POST', '/api/jobs/1/move', new URLSearchParams(), { stage: 3 }, new Headers());
+  console.log(JSON.stringify({ same, moved: snap(e.getJob(1)) }));
+})().catch((err) => { console.error(err); process.exit(1); });'''
+
+    def _snap(self, got):
+        return {"stage": got["stage"], "max_stage": got["max_stage"], "days_in_stage": got["days_in_stage"],
+                "reopened": [e["text"] for e in got["events"] if e["kind"] == "reopened"]}
+
+    def _python(self):
+        same = []
+        for stage in range(5):
+            db = Database()
+            self.addCleanup(db.close)
+            clock = [CLOCK]
+            t = Tracker(db, lambda: clock[0])
+            jid = t.add_job({"company": "Acme", "title": "Analyst"})["id"]
+            for s in range(1, stage + 1):
+                t.move(jid, s)
+            clock[0] += 3 * DAY
+            t.close(jid, "rejected")
+            clock[0] += 2 * DAY
+            same.append(self._snap(t.reopen(jid)))
+        db = Database()
+        self.addCleanup(db.close)
+        clock = [CLOCK]
+        t = Tracker(db, lambda: clock[0])
+        jid = t.add_job({"company": "Acme", "title": "Analyst"})["id"]
+        t.move(jid, 2)
+        clock[0] += 4 * DAY
+        t.close(jid, "withdrawn")
+        clock[0] += 6 * DAY
+        return {"same": same, "moved": self._snap(t.move(jid, 3))}
+
+    def test_both_engines_land_a_reopened_job_the_same_way(self):
+        python = self._python()
+        engine = run_engine(self.SCRIPT)
+        self.assertEqual(engine, python)
+        for stage, got in enumerate(python["same"]):
+            self.assertEqual((got["stage"], got["max_stage"]), (stage, stage))
+            self.assertEqual(got["reopened"], [f"Reopened at {STAGES[stage]}."])
+            self.assertEqual(got["days_in_stage"], 5)  # the count went on; it did not restart
+        self.assertEqual(python["moved"], {"stage": 3, "max_stage": 3, "days_in_stage": 0,
+                                           "reopened": ["Reopened at Interview."]})
 
 
 if __name__ == "__main__":
