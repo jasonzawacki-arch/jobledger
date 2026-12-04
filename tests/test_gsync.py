@@ -1,18 +1,20 @@
 """Google Drive sync in the phone app, against a stand-in for Google (sign-in and Drive are faked in the browser):
 not offered without a client ID or in the demo, turn on, jobs sync between devices both ways, deletes travel,
-records from two devices with the same id are renumbered on the first Combine, restored child records get
-distinct ids so an unrelated remote item at the same small id cannot replace them, conflicting edits resolve
-per-record last-writer-wins (ties go to the remote copy, as mergeItems() implements), and expired access shows
-a Sync button. Skipped when Playwright or the built files are missing.
+records from two devices with the same id are renumbered on the first Combine (each to an id no other record in
+that table or in Drive holds, even with 300 conflicting events, Issue #507), restored child records get distinct
+ids so an unrelated remote item at the same small id cannot replace them, conflicting edits resolve per-record
+last-writer-wins (ties go to the remote copy, as mergeItems() implements), and expired access shows a Sync
+button. Skipped when Playwright or the built files are missing.
 
 Standalone-run prerequisite: the demo check in test_not_offered_without_client_id_or_in_demo loads
 `demo/` served next to the phone app, and that folder only exists after `python preview/build_preview.py`
 (which itself needs `npm run build` first). Run `npm run build && python preview/build_preview.py` before
 running this module on its own. CI's browser job does exactly that, then runs this module with the others."""
-import json, os, re, unittest
+import json, os, re, sys, unittest
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # `tests` is importable when run as a script
 from tests.test_phone import APP, ROOT, Static, sync_playwright
 
 FAKE_GSI = """window.google = { accounts: { oauth2: {
@@ -29,6 +31,11 @@ class FakeDrive:
     def items(self):
         f = [x for x in self.files.values() if x["name"] == "jobledger-sync.json"]
         return json.loads(f[0]["body"])["items"] if f else {}
+
+    def seed(self, items):
+        """Put the sync file in the fake Drive as another device left it."""
+        self.files["f0"] = {"name": "jobledger-sync.json",
+                            "body": json.dumps({"app": "jobledger", "version": 1, "at": 0, "items": items})}
 
     def route(self, route):
         req = route.request
@@ -135,6 +142,43 @@ class GoogleDriveSync(unittest.TestCase):
                 f["body"] = json.dumps(doc)
                 return
         raise AssertionError("no sync file in the fake Drive")
+
+    @staticmethod
+    def job_record(id, company, at):
+        """A job in the shape the phone stores it."""
+        return {"id": id, "company": company, "title": "Analyst", "location": "", "pay": "", "url": "",
+                "posted_on": "", "description": "", "source": "", "stage": 1, "max_stage": 1,
+                "closed_reason": None, "follow_up_on": None, "stage_changed_at": at,
+                "created_at": at, "updated_at": at}
+
+    def seed_record(self, pg, record):
+        """Save a phone record as the app would have, then reload so the engine loads it."""
+        pg.evaluate("""(d) => new Promise((resolve, reject) => {
+            const req = indexedDB.open('jobledger', 1);
+            req.onupgradeneeded = () => req.result.createObjectStore('state');
+            req.onsuccess = () => {
+                const db = req.result, tx = db.transaction('state', 'readwrite');
+                tx.objectStore('state').put(d, 'data');
+                tx.oncomplete = () => { db.close(); resolve(true); };
+                tx.onerror = () => reject(tx.error);
+            };
+            req.onerror = () => reject(req.error);
+        })""", record)
+        pg.reload()
+        pg.wait_for_selector(".board")
+
+    def saved_record(self, pg):
+        """The phone database's data record, read the way the engine does."""
+        return pg.evaluate("""() => new Promise((resolve, reject) => {
+          const req = indexedDB.open('jobledger', 1);
+          req.onupgradeneeded = () => req.result.createObjectStore('state');
+          req.onsuccess = () => {
+            const get = req.result.transaction('state', 'readonly').objectStore('state').get('data');
+            get.onsuccess = () => resolve(get.result);
+            get.onerror = () => reject(get.error);
+          };
+          req.onerror = () => reject(req.error);
+        })""")
 
     def edit_description(self, pg, company, text):
         pg.click("[data-view=board]")
@@ -275,6 +319,46 @@ class GoogleDriveSync(unittest.TestCase):
         # Gamma's own history moved with it
         c.click(".card >> text=Gamma"); c.wait_for_selector(".tl")
         self.assertIn("Saved the posting", c.inner_text(".tl"))
+        self.assertEqual(self.errors, [])
+
+    def test_combine_renumbers_300_conflicting_events_to_distinct_ids(self):
+        # Issue #507: renumber() drew each new id at random from about 1,100 values, so 300 local
+        # events whose ids each clashed with a different remote event almost surely shared new ids.
+        # Sync items are keyed by table:id, so the second of a pair overwrote the first and the event
+        # was lost. The ids now come from a counter, so all 300 survive, each with an id of its own.
+        pin = 2000000000000
+        remote = {"jobs:1": {"t": pin, "v": self.job_record(1, "Remote Co", pin)}}
+        for i in range(1, 301):
+            remote["events:%d" % i] = {"t": pin, "v": {"id": i, "job_id": 1, "at": pin, "kind": "note",
+                                                          "text": "remote event %d" % i}}
+        self.drive.seed(remote)
+        b = self.device(pin=pin)
+        self.seed_record(b, {
+            "app": "jobledger", "version": 1, "resume": "", "contacts": [], "prep": [], "interviews": [],
+            "jobs": [self.job_record(1, "Local Co", pin + 1000)],
+            "events": [{"id": i, "job_id": 1, "at": pin + 1000, "kind": "note", "text": "local event %d" % i}
+                       for i in range(1, 301)],
+        })
+        self.turn_on(b)
+        self.assertEqual(b.locator("[data-gs-ch]").count(), 3)  # this device has data and so does Drive
+        b.click("[data-gs-ch=combine]")
+        for _ in range(75):  # the Combine uploads the merged set once both copies are applied
+            if len([k for k in self.drive.items() if k.startswith("events:")]) == 600:
+                break
+            b.wait_for_timeout(200)
+
+        events = self.saved_record(b)["events"]
+        self.assertEqual(len(events), 600)  # 300 from here and 300 from Drive: none lost
+        self.assertEqual(len({e["id"] for e in events}), 600)  # and no two records share an id
+        local = [e for e in events if e["text"].startswith("local event ")]
+        self.assertEqual(len(local), 300)
+        self.assertEqual(len({e["id"] for e in local}), 300)  # the 300 conflicting events kept distinct ids
+        self.assertEqual(len([e for e in local if e["id"] > 10**12]), 300)  # the large ids sync hands out
+        jobs = {j["company"]: j["id"] for j in self.saved_record(b)["jobs"]}
+        self.assertEqual(sorted(jobs), ["Local Co", "Remote Co"])
+        self.assertEqual({e["job_id"] for e in local}, {jobs["Local Co"]})  # they moved with their job
+        pushed = {v["v"]["text"] for k, v in self.drive.items().items() if k.startswith("events:")}
+        self.assertEqual(pushed, {e["text"] for e in events})  # every one of them reached Drive too
         self.assertEqual(self.errors, [])
 
     def test_restore_does_not_clobber_newer_synced_changes(self):
