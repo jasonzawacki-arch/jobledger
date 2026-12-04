@@ -564,6 +564,60 @@ class Phone(unittest.TestCase):
         pg.wait_for_selector(".search-count >> text=1 job match")
         self.assertEqual((self.errors, self.api_calls), ([], []))
 
+    def test_job_view_hint_text_floor_and_phone_width(self):
+        def anthropic(route):
+            route.fulfill(status=200, content_type="application/json", headers={"access-control-allow-origin": "*"},
+                          body=json.dumps({"content": [{"type": "text", "text": "Built SQL dashboards for the sales team."}]}))
+        self.ctx.route("https://api.anthropic.com/**", anthropic)
+        pg = self.open()
+        self.add(pg, "Initech", "Analyst")
+        pg.click("[data-view=data]")
+        pg.fill("textarea[name=text]", "- Built SQL dashboards")
+        pg.click("[data-resume-form] button[type=submit]")
+        pg.wait_for_selector("#toast >> text=Resume saved")
+        pg.click("[data-view=board]")
+        pg.click(".card >> text=Initech")
+        # Add persisted interview/reminder state so the rendered job view exercises every affected
+        # hint surface, as it does for a returning user with existing application data.
+        pg.evaluate("""() => {
+            const r = JSON.parse(localStorage.getItem('jobledger.data'));
+            const j = r.jobs[0];
+            j.follow_up_on = '2026-12-02';
+            j.reminder_on = '2026-12-02';
+            j.reminder_is_nudge = false;
+            r.interviews = [{id: 1, job_id: j.id, starts_at: '2031-05-06T14:30', minutes: 45,
+                label: 'Panel', place: ''}];
+            localStorage.setItem('jobledger.data', JSON.stringify(r));
+        }""")
+        pg.reload(); pg.wait_for_selector(".board .card")
+        pg.click(".card >> text=Initech")
+        pg.click("[data-edit]")
+        pg.fill("textarea[name=description]", "Requirements:\n- SQL dashboards")
+        pg.click("form[data-form=edit] button[type=submit]")
+        pg.wait_for_selector(".req >> text=SQL dashboards")
+        pg.click("[data-suggest]")
+        pg.wait_for_selector(".sug >> text=Built SQL dashboards for the sales team")
+        pg.click("[data-draft]")
+        pg.wait_for_selector(".hint-note")
+        pg.wait_for_selector(".remind .hint-note")
+        sizes = pg.evaluate("""() => {
+            const root = document.querySelector('#view');
+            const inlineBelow12 = [...root.querySelectorAll('[style]')].filter(el => {
+                const match = el.getAttribute('style').match(/font-size\\s*:\\s*([\\d.]+)px/i);
+                return match && Number(match[1]) < 12;
+            }).map(el => el.outerHTML);
+            const smallHints = [...root.querySelectorAll('.hint, .hint-note')].filter(el =>
+                parseFloat(getComputedStyle(el).fontSize) < 13
+            ).map(el => `${el.className}: ${getComputedStyle(el).fontSize}`);
+            return {inlineBelow12, smallHints, width: document.documentElement.scrollWidth,
+                hintNotes: root.querySelectorAll('.hint-note').length};
+        }""")
+        self.assertEqual(sizes["inlineBelow12"], [])
+        self.assertEqual(sizes["smallHints"], [])
+        self.assertGreaterEqual(sizes["hintNotes"], 4)
+        self.assertEqual(sizes["width"], 390)
+        self.assertEqual((self.errors, self.api_calls), ([], []))
+
     def test_backup_moves_between_phone_and_server(self):
         pg = self.open()
         self.add(pg, "Initech", "Analyst")
