@@ -1104,6 +1104,7 @@ class UI(unittest.TestCase):
         self.add_with_follow_up(pg, "Future Co", "Analyst", future.isoformat())
         pg.click(".card >> text=Future Co")
         pg.wait_for_selector("[data-next]")
+        self.assertTrue(pg.locator("[data-next]").evaluate("el => !!(el.compareDocumentPosition(document.querySelector('.hero')) & Node.DOCUMENT_POSITION_FOLLOWING)"))
         self.assertIn("Follow up %s" % self.week_name(pg, future), pg.inner_text("[data-next]"))
         self.assertEqual(pg.locator("[data-next] .pill").count(), 0)  # text, not a colour-only chip
         pg.click("[data-go=board]")
@@ -1746,7 +1747,7 @@ class UI(unittest.TestCase):
     def test_screenshots(self):
         from jobledger.__main__ import load_demo
         load_demo(self.s.app.state.tracker)
-        for name, w, h, sch in (("desktop-light", 1280, 900, "light"), ("desktop-dark", 1280, 900, "dark"), ("phone-dark", 390, 844, "dark")):
+        for name, w, h, sch in (("desktop-light", 1280, 900, "light"), ("desktop-dark", 1280, 900, "dark"), ("phone-dark", 390, 844, "dark"), ("phone-375-light", 375, 812, "light"), ("phone-375-dark", 375, 812, "dark")):
             pg = self.page(w, h, sch)
             pg.screenshot(path=f"{SHOTS}/{name}-board.png")
             pg.click("[data-open='1']"); pg.wait_for_selector(".hero")
