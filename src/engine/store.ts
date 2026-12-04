@@ -1,7 +1,7 @@
 // Saves the phone app's data in the browser's own database (IndexedDB), with localStorage as a fallback.
 // The whole data set is one record in backup format, written after every change. Each save also records
 // when it was written, so a load can tell the newer of the two copies apart instead of trusting IndexedDB.
-import { Data, emptyData } from './local';
+import { Data, emptyData, stageError } from './local';
 
 const DB = 'jobledger', STORE = 'state', KEY = 'data', LS = 'jobledger.data';
 /** When each copy was saved: the record's companion key in IndexedDB, and its own localStorage key. */
@@ -52,6 +52,29 @@ function localTime(): number {
   try { return timeOf(Number(localStorage.getItem(LS_AT))); } catch { return 0; }
 }
 
+/** True for a value that cannot be a record's id: view() and the id lookups in local.ts read it as a
+ * number, so a string or a missing one throws there on the first render. */
+function badId(v: unknown): boolean {
+  return typeof v !== 'number' || !Number.isFinite(v);
+}
+
+/** True for a job the engine cannot render: view() needs a numeric id, a stage stageError accepts (the
+ * one stage rule, so the store refuses exactly what /api/jobs/:id/move would) and the two strings the
+ * card prints. */
+function badJob(v: unknown): boolean {
+  if (!v || typeof v !== 'object') return true;
+  const j = v as Record<string, unknown>;
+  return badId(j.id) || stageError(j.stage) !== null || typeof j.company !== 'string' || typeof j.title !== 'string';
+}
+
+/** True for an event, contact, checklist item or interview the engine cannot read: each is looked up by
+ * its own id under its job, so both ids have to be numbers. */
+function badChild(v: unknown): boolean {
+  if (!v || typeof v !== 'object') return true;
+  const c = v as Record<string, unknown>;
+  return badId(c.id) || badId(c.job_id);
+}
+
 /** A saved record the engine can use, or undefined when it is partial, from another version, or not a
  * record at all. Checked at load because a bad one throws later in local.ts and blanks the app. */
 function read(raw: unknown): Data | undefined {
@@ -60,12 +83,19 @@ function read(raw: unknown): Data | undefined {
   if (o.app !== 'jobledger' || o.version !== 1 || !Array.isArray(o.jobs) || !Array.isArray(o.events)) return undefined;
   // The backup format treats these as optional (see Engine.restore), so fill them in rather than call
   // a record that simply predates them unreadable.
+  const jobs = o.jobs as unknown[], events = o.events as unknown[];
+  const contacts = Array.isArray(o.contacts) ? o.contacts as unknown[] : [];
+  const prep = Array.isArray(o.prep) ? o.prep as unknown[] : [];
+  const interviews = Array.isArray(o.interviews) ? o.interviews as unknown[] : [];
+  // Issue #544: the checks above only prove the lists are lists. A record can hold a null job or a job
+  // with a string stage and still get past them, then throw in local.ts's view() on the first render —
+  // a blank app with no way back. Every entry is checked here too, so such a record goes down the same
+  // keep()/announce() path as any other unreadable one and the notice offers the copy back.
+  if (jobs.some(badJob) || events.some(badChild) || contacts.some(badChild) || prep.some(badChild) || interviews.some(badChild)) return undefined;
   return {
     app: 'jobledger', version: 1, exported_at: typeof o.exported_at === 'number' ? o.exported_at : undefined,
-    jobs: o.jobs as Data['jobs'], events: o.events as Data['events'],
-    contacts: Array.isArray(o.contacts) ? (o.contacts as Data['contacts']) : [],
-    prep: Array.isArray(o.prep) ? (o.prep as Data['prep']) : [],
-    interviews: Array.isArray(o.interviews) ? (o.interviews as Data['interviews']) : [],
+    jobs: jobs as Data['jobs'], events: events as Data['events'],
+    contacts: contacts as Data['contacts'], prep: prep as Data['prep'], interviews: interviews as Data['interviews'],
     resume: typeof o.resume === 'string' ? o.resume : '',
   };
 }
