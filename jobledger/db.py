@@ -85,6 +85,12 @@ SCHEMA = [
     ALTER TABLE events_v4 RENAME TO events;
     CREATE INDEX events_job ON events (job_id, at);
     """,
+    # version 5: the dismiss state for the post-interview prompt (Issue #409). Nullable: NULL means
+    # nothing has been dismissed. The column holds the id of the interview whose "Interview done"
+    # row was dismissed on this job, so a later interview's own prompt comes back when it ends.
+    """
+    ALTER TABLE jobs ADD COLUMN interview_dismissed_interview_id INTEGER;
+    """,
 ]
 
 

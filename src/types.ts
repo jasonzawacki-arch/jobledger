@@ -3,6 +3,14 @@ export interface Job {
   stage: number; stage_name: string; max_stage: number; closed_reason: string | null; follow_up_on: string | null;
   days_in_stage: number; idle_days: number; follow_up_due: boolean; created_at: number; updated_at: number;
   reminder_on: string | null; reminder_is_nudge: boolean; calendar_link?: string | null; source: string; next_interview: string | null;
+  /** Issue #409: the id of the interview whose "Interview done" prompt the job view should show
+   *  right now, or null when there is none (the job is closed, another interview is scheduled,
+   *  the just-ended interview is more than 3 days old, or the prompt was dismissed). */
+  interview_done_id?: number | null;
+  /** Issue #409: the id of the interview whose prompt the user dismissed on this job, or null
+   *  when none has been. Stored with the job so the dismissal survives a reload; a later
+   *  interview has a different id, so its own prompt comes back when it ends. */
+  interview_dismissed_interview_id?: number | null;
   interviews?: Interview[];
   events?: JobEvent[]; contacts?: Contact[]; prep?: PrepItem[];
 }

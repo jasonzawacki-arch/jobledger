@@ -45,6 +45,10 @@ export const api = {
   move: (id: number, stage: number) => json<Job>('POST', `/api/jobs/${id}/move`, { stage }),
   close: (id: number, reason: string) => json<Job>('POST', `/api/jobs/${id}/close`, { reason }),
   reopen: (id: number) => json<Job>('POST', `/api/jobs/${id}/reopen`),
+  /** Issue #409: hide the "Interview done" prompt for the interview it currently talks about. The
+   *  id is stored on the job, so the dismissal survives a reload; a later interview's own prompt
+   *  comes back when it ends. */
+  dismissInterviewDone: (id: number) => json<Job>('POST', `/api/jobs/${id}/interview-done/dismiss`),
   match: (id: number) => json<Match>('GET', `/api/jobs/${id}/match`),
   resume: () => json<{ text: string }>('GET', '/api/resume'),
   saveResume: (text: string) => json<{ text: string }>('PUT', '/api/resume', { text }),
