@@ -70,6 +70,39 @@ class Rules(unittest.TestCase):
         self.assertEqual((got["company"], got["stage"]), ("B", 2))
         self.assertEqual([e["text"] for e in got["events"]][:2], ["Moved from Applied to Screen.", "Applied."])
 
+    def test_a_follow_up_patch_that_changes_nothing_writes_no_event(self):
+        # Issue #419: setting follow_up_on to the value the job already holds (clearing a date
+        # already clear included) is not a change. The board's '+1 week' shortcut and the date
+        # input both send the field on every tap, so a second tap used to fill the timeline with
+        # identical lines and bump updated_at. Other fields in the same patch still save and touch.
+        t, c = make()
+        a = t.add_job({"company": "A", "title": "x", "stage": 1, "follow_up_on": "2027-02-01"})
+        b = t.add_job({"company": "B", "title": "x", "stage": 1})
+        c.advance(1)
+        a_before, b_before = t.get_job(a["id"]), t.get_job(b["id"])
+        # same date: no event, updated_at not touched
+        same = t.update_job(a["id"], {"follow_up_on": "2027-02-01"})
+        self.assertEqual(same["updated_at"], a_before["updated_at"])
+        self.assertEqual([e for e in same["events"] if e["kind"] == "follow_up"], [])
+        # null to null (an empty date input): no event, updated_at not touched
+        null = t.update_job(b["id"], {"follow_up_on": None})
+        self.assertIsNone(null["follow_up_on"])
+        self.assertEqual(null["updated_at"], b_before["updated_at"])
+        self.assertEqual([e for e in null["events"] if e["kind"] == "follow_up"], [])
+        # a real change: exactly one event
+        c.advance(1)
+        real = t.update_job(a["id"], {"follow_up_on": "2027-03-01"})
+        self.assertEqual([e["text"] for e in real["events"] if e["kind"] == "follow_up"],
+                         ["Follow-up set for 2027-03-01."])
+        # other fields in the same patch still save and touch; the follow-up stays where the last
+        # real change left it (no second event)
+        c.advance(1)
+        other = t.update_job(a["id"], {"follow_up_on": "2027-03-01", "company": "Renamed"})
+        self.assertEqual(other["company"], "Renamed")
+        self.assertGreater(other["updated_at"], same["updated_at"])
+        self.assertEqual([e["text"] for e in other["events"] if e["kind"] == "follow_up"],
+                         ["Follow-up set for 2027-03-01."])
+
     def test_close_and_reopen(self):
         t, _ = make()
         j = t.add_job({"company": "A", "title": "B", "stage": 1})

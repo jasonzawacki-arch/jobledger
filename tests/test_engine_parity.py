@@ -19,6 +19,11 @@
   .ics files for the same data and clock, checked here over an overdue, a due-today and a future
   follow-up — before 09:00 (move to today's 09:00) and after it (move to tomorrow's).
 
+* Issue #419: a PATCH that sets follow_up_on to the value a job already holds (clearing a date
+  already clear included) writes no event and leaves updated_at alone; a real change writes
+  exactly one event; other fields in the same patch still save and still touch the job — the same
+  two cases on both engines.
+
 The TypeScript half is skipped when Node is not installed."""
 import datetime as dt, json, os, re, shutil, subprocess, sys, unittest
 from pathlib import Path
@@ -461,6 +466,105 @@ class ReopenParity(unittest.TestCase):
             self.assertEqual(got["days_in_stage"], 5)  # the count went on; it did not restart
         self.assertEqual(python["moved"], {"stage": 3, "max_stage": 3, "days_in_stage": 0,
                                            "reopened": ["Reopened at Interview."]})
+
+
+@unittest.skipUnless(NODE, "needs node")
+class FollowUpPatchParity(unittest.TestCase):
+    """Issue #419: a PATCH that sets follow_up_on to the value the job already holds (clearing a
+    date already clear included) writes no event and leaves updated_at alone; a real change writes
+    exactly one event; other fields in the same patch still save and still touch the job. Both
+    engines must answer the same four cases."""
+
+    SCRIPT = r'''(async () => {
+  const { Engine, emptyData } = __engine;
+  const T0 = 1800000000, DAY = 86400;
+  const mk = (follow) => {
+    const data = emptyData();
+    data.jobs.push({ id: 1, company: 'A', title: 'x', location: '', pay: '', url: '',
+      posted_on: '', description: '', source: '', stage: 1, max_stage: 1, closed_reason: null,
+      follow_up_on: follow, stage_changed_at: T0, created_at: T0, updated_at: T0 });
+    let now = T0;
+    return { e: new Engine(data, { now: () => now }), advance: (d) => { now += d * DAY; } };
+  };
+  const snap = (g) => ({ updated_at: g.updated_at, follow_up_on: g.follow_up_on, company: g.company,
+    follow_ups: g.events.filter((x) => x.kind === 'follow_up').map((x) => x.text) });
+  const patch = async (e, body) => {
+    const r = await e.handle('PATCH', '/api/jobs/1', new URLSearchParams(), body, new Headers());
+    return r.json;
+  };
+  const out = {};
+  { const { e, advance } = mk('2027-02-01'); advance(1);
+    const before = snap(e.getJob(1));
+    await patch(e, { follow_up_on: '2027-02-01' });
+    out.same = { before, after: snap(e.getJob(1)) }; }
+  { const { e, advance } = mk(null); advance(1);
+    const before = snap(e.getJob(1));
+    await patch(e, { follow_up_on: null });
+    out.null_same = { before, after: snap(e.getJob(1)) }; }
+  { const { e, advance } = mk(null); advance(1);
+    const before = snap(e.getJob(1));
+    await patch(e, { follow_up_on: '2027-02-01' });
+    out.real = { before, after: snap(e.getJob(1)) }; }
+  { const { e, advance } = mk('2027-02-01'); advance(1);
+    const before = snap(e.getJob(1));
+    await patch(e, { follow_up_on: '2027-02-01', company: 'B' });
+    out.with_other = { before, after: snap(e.getJob(1)) }; }
+  console.log(JSON.stringify(out));
+})().catch((err) => { console.error(err); process.exit(1); });'''
+
+    @staticmethod
+    def _snap(g):
+        return {"updated_at": g["updated_at"], "follow_up_on": g["follow_up_on"],
+                "company": g["company"],
+                "follow_ups": [e["text"] for e in g["events"] if e["kind"] == "follow_up"]}
+
+    def _python(self):
+        out = {}
+        def fresh():
+            db = Database()
+            self.addCleanup(db.close)
+            clock = [CLOCK]
+            return Tracker(db, lambda: clock[0]), clock
+
+        t, clock = fresh()
+        a = t.add_job({"company": "A", "title": "x", "stage": 1, "follow_up_on": "2027-02-01"})
+        clock[0] += DAY; before = self._snap(t.get_job(a["id"]))
+        t.update_job(a["id"], {"follow_up_on": "2027-02-01"})
+        out["same"] = {"before": before, "after": self._snap(t.get_job(a["id"]))}
+
+        t, clock = fresh()
+        b = t.add_job({"company": "A", "title": "x", "stage": 1})
+        clock[0] += DAY; before = self._snap(t.get_job(b["id"]))
+        t.update_job(b["id"], {"follow_up_on": None})
+        out["null_same"] = {"before": before, "after": self._snap(t.get_job(b["id"]))}
+
+        t, clock = fresh()
+        r = t.add_job({"company": "A", "title": "x", "stage": 1})
+        clock[0] += DAY; before = self._snap(t.get_job(r["id"]))
+        t.update_job(r["id"], {"follow_up_on": "2027-02-01"})
+        out["real"] = {"before": before, "after": self._snap(t.get_job(r["id"]))}
+
+        t, clock = fresh()
+        o = t.add_job({"company": "A", "title": "x", "stage": 1, "follow_up_on": "2027-02-01"})
+        clock[0] += DAY; before = self._snap(t.get_job(o["id"]))
+        t.update_job(o["id"], {"follow_up_on": "2027-02-01", "company": "B"})
+        out["with_other"] = {"before": before, "after": self._snap(t.get_job(o["id"]))}
+
+        return out
+
+    def test_both_engines_agree_on_every_case(self):
+        engine = run_engine(self.SCRIPT)
+        python = self._python()
+        self.assertEqual(engine, python)
+        for key in ("same", "null_same"):
+            with self.subTest(key):
+                self.assertEqual(engine[key]["after"]["follow_ups"], engine[key]["before"]["follow_ups"])
+                self.assertEqual(engine[key]["after"]["updated_at"], engine[key]["before"]["updated_at"])
+        self.assertEqual(len(engine["real"]["after"]["follow_ups"]) - len(engine["real"]["before"]["follow_ups"]), 1)
+        self.assertGreater(engine["real"]["after"]["updated_at"], engine["real"]["before"]["updated_at"])
+        self.assertEqual(engine["with_other"]["after"]["company"], "B")
+        self.assertEqual(engine["with_other"]["after"]["follow_ups"], [])
+        self.assertGreater(engine["with_other"]["after"]["updated_at"], engine["with_other"]["before"]["updated_at"])
 
 
 class ReminderTimeRule(unittest.TestCase):

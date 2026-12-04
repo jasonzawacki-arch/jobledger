@@ -441,12 +441,23 @@ export class Engine {
     const next: Partial<Record<Editable, string>> = {};
     let changed = false;
     for (const f of EDITABLE) if (f in o) { next[f] = this.clean(f, o[f]); changed = true; }
+    // Issue #419: setting follow_up_on to the day it already holds (clearing a date already clear
+    // included) is not a change. The board's '+1 week' shortcut and the date input both send the
+    // field on every tap, so a second tap used to fill the timeline with identical lines and bump
+    // updated_at. Only a real change writes the one event; other fields in the same patch still
+    // save and still touch the job. The twin of Tracker.update_job in jobledger/service.py; change
+    // the two together.
     let fu: string | null = null;
-    if ('follow_up_on' in o) { fu = this.follow(o.follow_up_on); changed = true; }
+    let followChanged = false;
+    if ('follow_up_on' in o) {
+      fu = this.follow(o.follow_up_on);
+      followChanged = fu !== r.follow_up_on;
+      changed = changed || followChanged;
+    }
     const stage = 'stage' in o ? Engine.stage(o.stage) : null;
     Object.assign(r, next);
     if ('follow_up_on' in o) r.follow_up_on = fu;
-    if (changed) { this.touch(r); if ('follow_up_on' in o) this.event(id, 'follow_up', fu ? `Follow-up set for ${fu}.` : 'Follow-up date cleared.'); }
+    if (changed) { this.touch(r); if (followChanged) this.event(id, 'follow_up', fu ? `Follow-up set for ${fu}.` : 'Follow-up date cleared.'); }
     if (stage !== null) this.move(id, stage);
     return this.getJob(id);
   }

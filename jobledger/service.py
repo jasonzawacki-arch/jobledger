@@ -370,25 +370,32 @@ class Tracker:
         if not isinstance(patch, dict):
             raise ValidationError("Expected an object")
         with self.db.lock:
-            self._row(job_id)
+            r = self._row(job_id)
             # Every value is checked before the first write, so a PATCH with a good company and a bad
             # stage is refused whole: the job is left exactly as it was, never half-updated.
             vals = {f: _clean(f, patch[f]) for f in EDITABLE if f in patch}
             follow = self._follow(patch["follow_up_on"]) if "follow_up_on" in patch else None
+            # Issue #419: setting follow_up_on to the day the job already holds (clearing a date
+            # already clear included) is not a change. The board's '+1 week' shortcut and the date
+            # input both send the field on every tap, so a second tap used to fill the timeline with
+            # identical lines and bump updated_at. Only a real change writes the one event; other
+            # fields in the same patch still save and still touch the job. The twin of
+            # Engine.updateJob in src/engine/local.ts; change the two together.
+            follow_changed = "follow_up_on" in patch and follow != r["follow_up_on"]
             if "stage" in patch:
                 self._check_stage(patch["stage"])
             c = self.db.conn
             c.execute("BEGIN")
             try:
                 sets, args = [f"{f} = ?" for f in vals], list(vals.values())
-                if "follow_up_on" in patch:
+                if follow_changed:
                     sets.append("follow_up_on = ?")
                     args.append(follow)
                 if sets:
                     sets.append("updated_at = ?")
                     args += [self.clock(), job_id]
                     c.execute(f"UPDATE jobs SET {', '.join(sets)} WHERE id = ?", args)
-                    if "follow_up_on" in patch:
+                    if follow_changed:
                         self._event(job_id, "follow_up", f"Follow-up set for {follow}." if follow else "Follow-up date cleared.")
                 if "stage" in patch:
                     self.move(job_id, patch["stage"])
