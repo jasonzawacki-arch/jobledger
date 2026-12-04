@@ -73,7 +73,7 @@ function renderUpdateBanner(): void {
   const u = pendingUpdate;
   el.className = 'banner update-banner';
   el.setAttribute('role', 'status');
-  el.innerHTML = `<span>Update available — JobLedger ${esc(u.version)} is ready.</span><span class="update-actions">`
+  el.innerHTML = `<span>Update available \u2014 JobLedger ${esc(u.version)} is ready.</span><span class="update-actions">`
     + `<a class="btn" href="${esc(safeUrl(u.htmlUrl))}" target="_blank" rel="noopener noreferrer" data-update-info>Release notes</a>`
     + `<a class="btn pri" href="${esc(safeUrl(u.downloadUrl))}" target="_blank" rel="noopener noreferrer" data-update-go>Update</a>`
     + `<button class="update-dismiss" type="button" data-update-dismiss aria-label="Dismiss update ${esc(u.version)}">\u00d7</button></span>`;
@@ -112,7 +112,7 @@ function toast(msg: string): void {
 }
 const active = () => S.jobs.filter((j) => !j.closed_reason);
 const closed = () => S.jobs.filter((j) => j.closed_reason);
-/** Today in the viewer's own calendar, as "YYYY-MM-DD" — the shape every date input holds. */
+/** Today in the viewer's own calendar, as "YYYY-MM-DD" \u2014 the shape every date input holds. */
 const todayIso = (): string => {
   const t = new Date();
   return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
@@ -122,8 +122,8 @@ const plusDaysIso = (days: number): string => {
   t.setDate(t.getDate() + days);
   return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
 };
-/** Issue #411: the name a download saves as. It carries the day the file was made — the viewer's
- *  own local day, not UTC's — and how many jobs it holds, closed ones included: a second backup
+/** Issue #411: the name a download saves as. It carries the day the file was made \u2014 the viewer's
+ *  own local day, not UTC's \u2014 and how many jobs it holds, closed ones included: a second backup
  *  never lands as "jobledger-backup (1).json" with nobody able to tell which is newest when
  *  restoring on a new phone, and one job reads "1job". Mirrors download_name() in
  *  jobledger/service.py; change the two together. */
@@ -211,7 +211,7 @@ function renderTabs(): void {
   }).join('');
   viewEl.setAttribute('aria-labelledby', `tab-${S.view}`);
 }
-/** Issue #140: which stage the phone board shows — the one the reader picked in the strip, else the
+/** Issue #140: which stage the phone board shows \u2014 the one the reader picked in the strip, else the
     first stage that holds a card (so the board never opens on an empty column), else Saved. */
 function boardStageNow(): number {
   if (S.boardStage !== null) return S.boardStage;
@@ -221,8 +221,14 @@ function boardStageNow(): number {
 function renderStrip(): void {
   // Req. 12 (U-2) + Issue #140: at phone widths the strip is the board's stage switch, and
   // aria-pressed marks the stage on screen (data-jump handled in the click/keydown listeners below).
+  // Issue #443 (DESIGN W3): an aria-label replaces the visible text for a screen reader, so it has
+  // to carry the count the strip exists to show: the stage, how many jobs sit in it (0 reads
+  // "0 jobs"), then what pressing it does. The visible name and count stay exactly as they were.
   const cur = boardStageNow();
-  stripEl.innerHTML = STAGES.map((n, i) => `<div style="--c:${stColor(i)}" data-jump="${i}" role="button" tabindex="0" aria-pressed="${cur === i}" aria-label="Show the ${n} column"><span>${n}</span><b>${active().filter((j) => j.stage === i).length}</b></div>`).join('');
+  stripEl.innerHTML = STAGES.map((n, i) => {
+    const count = active().filter((j) => j.stage === i).length;
+    return `<div style="--c:${stColor(i)}" data-jump="${i}" role="button" tabindex="0" aria-pressed="${cur === i}" aria-label="${n}, ${plural(count, 'job')}. Show the ${n} column"><span>${n}</span><b>${count}</b></div>`;
+  }).join('');
 }
 // Req. 12 (U-2): scroll the board's stage column into view; a no-op when the board
 // is not on screen or all columns already fit (wide layouts).
@@ -262,11 +268,11 @@ function card(j: Job, draggable: boolean): string {
     + `<button class="cardact" data-card-fu="${j.id}" title="Set a follow-up for 7 days from today" aria-label="Set a follow-up for ${esc(j.company)} to 7 days from today">Follow up</button>`
     + (first ? `<button class="cardact" data-card-contacted="${j.id}" data-contact-id="${first.id}" title="Mark ${esc(first.name)} contacted today" aria-label="Mark ${esc(first.name)} at ${esc(j.company)} contacted today">Contacted</button>` : '')
     + `</div>`;
-  return `<div class="card" draggable="true" data-open="${j.id}">${body}<button class="movebtn" data-move="${j.id}" aria-haspopup="menu" aria-expanded="${open}" title="Move to another stage" aria-label="Move ${esc(j.company)} to another stage">⇄</button>${menu}${acts}</div>`;
+  return `<div class="card" draggable="true" data-open="${j.id}">${body}<button class="movebtn" data-move="${j.id}" aria-haspopup="menu" aria-expanded="${open}" title="Move to another stage" aria-label="Move ${esc(j.company)} to another stage">\u21c4</button>${menu}${acts}</div>`;
 }
 const shown = (j: Job) => S.hits === null || S.hits.has(j.id);
-/** Issue #238: a column leads with the follow-ups due, most overdue first — the day each came due
-    (its follow-up date, or the day its idle nudge fired), earliest first — then the rest in the
+/** Issue #238: a column leads with the follow-ups due, most overdue first \u2014 the day each came due
+    (its follow-up date, or the day its idle nudge fired), earliest first \u2014 then the rest in the
     board's own order. The sort is stable, so cards due the same day keep that order. */
 function boardOrder(list: Job[]): Job[] {
   const key = (j: Job): string | null => (j.follow_up_due ? j.reminder_on ?? '' : null);
@@ -299,16 +305,16 @@ function boardResults(): string {
   const count = searching
     ? `<p class="hint search-count" role="status">${S.hits!.size ? `${plural(S.hits!.size, 'job')} match \u201c${esc(S.query.trim())}\u201d${c.length ? ', including closed ones' : ''}.` : `Nothing matches \u201c${esc(S.query.trim())}\u201d.`} <button class="linkbtn" data-search-clear>Clear search</button></p>`
     : '';
-  // Issue #140: a search stacks every stage at phone widths — a match can be in any column.
+  // Issue #140: a search stacks every stage at phone widths \u2014 a match can be in any column.
   return `${count}<div class="board${searching ? ' all' : ''}">${cols}</div>${closedSec}`;
 }
-/** Where a job's data is kept, in one line — true for the build the reader is in. */
+/** Where a job's data is kept, in one line \u2014 true for the build the reader is in. */
 function dataWhere(): string {
   return MODE === 'server' ? 'Saved in your own database. Nothing is sent anywhere.'
     : MODE === 'demo' ? 'Sample data, kept on this page only.'
     : 'Saved on this phone. Nothing is sent anywhere.';
 }
-/* Issue #73: first run explained in one place — what the board is for, the same Add job form as
+/* Issue #73: first run explained in one place \u2014 what the board is for, the same Add job form as
    the toolbar's button (data-add), and where the data goes. Shown only when the board is empty. */
 function firstRun(): string {
   return `<div class="empty firstrun" data-first-run><p>Nothing is on your board yet. Add the first job you are going after.</p>`
@@ -336,16 +342,16 @@ function jobForm(j: Job | null): string {
       <label class="f">Pay<input name="pay" maxlength="80" inputmode="text" enterkeyhint="next" value="${v('pay')}"></label>
       <label class="f">Posting link<span class="inline"><input name="url" type="url" maxlength="500" placeholder="https://" value="${v('url')}">${MODE === 'server' ? '<button class="btn" type="button" data-fill-link>Fill from link</button>' : ''}</span></label>
       <label class="f">Posted on<input name="posted_on" type="date" value="${v('posted_on')}"></label>
-      <label class="f">Where you found it<input name="source" maxlength="80" list="sources" enterkeyhint="done" placeholder="LinkedIn, referral…" value="${j ? v('source') : esc(defaults?.source ?? '')}"><datalist id="sources">${SOURCES.map((x) => `<option value="${esc(x)}">`).join('')}</datalist></label>
+      <label class="f">Where you found it<input name="source" maxlength="80" list="sources" enterkeyhint="done" placeholder="LinkedIn, referral\u2026" value="${j ? v('source') : esc(defaults?.source ?? '')}"><datalist id="sources">${SOURCES.map((x) => `<option value="${esc(x)}">`).join('')}</datalist></label>
       ${j ? '' : `<label class="f">Starting stage<select name="stage">${STAGES.slice(0, 2).map((n, i) => `<option value="${i}"${i === defaults?.stage ? ' selected' : ''}>${n}</option>`).join('')}</select></label>`}
     </div>
     <label class="f">Posting text or notes about the role<textarea name="description" maxlength="60000">${v('description')}</textarea></label>
-    ${MODE === 'server' ? '' : `<div class="btns" style="margin-top:-6px"><button class="btn" type="button" data-paste-posting>Paste from clipboard</button></div><p class="hint" style="margin:0 0 10px">On the phone app, paste the posting text — matching runs on it.</p>`}
+    ${MODE === 'server' ? '' : `<div class="btns" style="margin-top:-6px"><button class="btn" type="button" data-paste-posting>Paste from clipboard</button></div><p class="hint" style="margin:0 0 10px">On the phone app, paste the posting text \u2014 matching runs on it.</p>`}
     ${S.error ? `<p class="err" role="alert">${esc(S.error)}</p>` : ''}
     <div class="btns"><button class="btn pri" type="submit">${j ? 'Save changes' : 'Add job'}</button><button class="btn" type="button" data-cancel-form>Cancel</button></div></form>`;
 }
 function contactsPanel(j: Job): string {
-  const list = (j.contacts ?? []).map((c) => `<div class="fu" data-contact-row="${c.id}" tabindex="-1"><span><b>${esc(c.name)}</b>${c.role ? ` <span class="mute">· ${esc(c.role)}</span>` : ''}<br><small class="mute">${c.email ? `<a class="job-link" href="mailto:${esc(c.email)}">${esc(c.email)}</a>` : 'no email'} · ${c.last_contacted_on ? 'last contact ' + esc(isoDay(c.last_contacted_on)) : 'not contacted yet'}</small></span>
+  const list = (j.contacts ?? []).map((c) => `<div class="fu" data-contact-row="${c.id}" tabindex="-1"><span><b>${esc(c.name)}</b>${c.role ? ` <span class="mute">\u00b7 ${esc(c.role)}</span>` : ''}<br><small class="mute">${c.email ? `<a class="job-link" href="mailto:${esc(c.email)}">${esc(c.email)}</a>` : 'no email'} \u00b7 ${c.last_contacted_on ? 'last contact ' + esc(isoDay(c.last_contacted_on)) : 'not contacted yet'}</small></span>
     <span class="btns"><button class="btn" data-contacted="${c.id}">Contacted today</button><button class="btn danger" data-del-contact="${c.id}" aria-label="Remove ${esc(c.name)}">Remove</button></span></div>`).join('');
   return `<section class="panel"><h3>People</h3>${list || '<div class="empty">Add the recruiter or hiring manager so you can find them later.</div>'}
     ${S.duplicateContact ? `<p class="err contact-duplicate" role="alert">Already added: ${esc(S.duplicateContact.name)} <button class="btn" type="button" data-contact-open="${S.duplicateContact.id}">Open</button></p>` : ''}
@@ -360,7 +366,7 @@ function interviewsPanel(j: Job): string {
     const cal = !iv.past && calLink(iv.calendar_link) ? `<a class="btn" href="${esc(calLink(iv.calendar_link))}" target="_blank" rel="noopener noreferrer">Add to Google Calendar</a>` : '';
     const nudge = iv.past && !j.closed_reason && (!j.follow_up_on || j.follow_up_on <= today)
       ? '<button class="btn" data-follow-up-tomorrow>Set follow-up for tomorrow</button>' : '';
-    return `<div class="fu${iv.past ? ' past' : ''}"><span><b>${esc(iv.label || 'Interview')}</b><br><small class="mute">${esc(whenLocal(iv.starts_at))} · ${iv.minutes} min${place ? ' · ' + place : ''}${iv.past ? ' · done' : ''}</small></span>
+    return `<div class="fu${iv.past ? ' past' : ''}"><span><b>${esc(iv.label || 'Interview')}</b><br><small class="mute">${esc(whenLocal(iv.starts_at))} \u00b7 ${iv.minutes} min${place ? ' \u00b7 ' + place : ''}${iv.past ? ' \u00b7 done' : ''}</small></span>
       <span class="btns">${nudge}${cal}<button class="btn danger" data-del-interview="${iv.id}" aria-label="Remove ${esc(iv.label || 'interview')}">Remove</button></span></div>`;
   }).join('');
   return `<section class="panel"><h3>Interviews</h3>${list || '<div class="empty">No interviews scheduled yet.</div>'}
@@ -408,12 +414,12 @@ function reminderPanel(j: Job): string {
 }
 /* Issue #294: a close event stored before the copy changed still carries the raw key in its text
    ("No response. Marked as ghosted."). The timeline maps those words as it draws, so an old job
-   reads exactly like a new one — nothing is rewritten, and the key stays in the stored event. */
+   reads exactly like a new one \u2014 nothing is rewritten, and the key stays in the stored event. */
 const LEGACY_EVENT_TEXT: Record<string, string> = { 'No response. Marked as ghosted.': 'No response.' };
 const eventText = (text: string): string => LEGACY_EVENT_TEXT[text] ?? text;
 /* Issue #366 (SPEC W3): the job view opens on the one thing to do next, so what needs attention
-   reads in two seconds. In order: the next upcoming interview, then the follow-up date — worded
-   "Follow up now" once that day is here or past — and nothing at all for a job with neither, so
+   reads in two seconds. In order: the next upcoming interview, then the follow-up date \u2014 worded
+   "Follow up now" once that day is here or past \u2014 and nothing at all for a job with neither, so
    the line is hidden rather than shown empty. Closed jobs are off the board and get no line. The
    words carry the meaning (plain text and the shared date formatters), never colour alone. */
 function nextLine(j: Job): string {
@@ -479,7 +485,7 @@ function ring(score: number): string {
 function suggestUi(req: string): string {
   const rw = S.rewrites[req];
   const key = `data-suggest="${esc(req)}"`;
-  if (rw === 'busy') return '<span class="why mute">Asking for a suggestion…</span>';
+  if (rw === 'busy') return '<span class="why mute">Asking for a suggestion\u2026</span>';
   if (!rw) return `<span class="why"><button class="btn" ${key}>Suggest wording</button></span>`;
   if (!rw.ok) return `<span class="why"><span class="pill warn">Suggestion blocked</span> ${esc(rw.reason)} <button class="btn" ${key}>Try again</button></span>`;
   if (rw.unchanged) return `<span class="why"><span class="pill good">Already reads well</span> No change suggested for this line.</span>`;
@@ -515,15 +521,15 @@ function pulseView(): string {
   if (!p) return '';
   const max = Math.max(...p.reached, 1);
   const closedTotal = p.closed.rejected + p.closed.withdrawn + p.closed.ghosted;
-  const due = p.follow_ups_due.map((d) => `<div class="fu"><span><b>${esc(d.company)}</b><br><small class="mute">${esc(d.title)} · ${esc(d.stage_name)} · ${d.follow_up_on ? 'follow-up ' + esc(isoDay(d.follow_up_on)) : plural(d.idle_days, 'day') + ' quiet'}</small></span><button class="btn" data-open="${d.id}">Open</button></div>`).join('');
-  const soon = p.upcoming_interviews.map((u) => `<div class="fu"><span><b>${esc(whenLocal(u.starts_at))}</b><br><small class="mute">${esc(u.label || 'Interview')} · ${esc(u.company)} · ${esc(u.title)}${u.prep_total ? ` · Prep ${u.prep_done} of ${u.prep_total}` : ''}</small></span><span class="btns">${calLink(u.calendar_link) ? `<a class="btn" href="${esc(calLink(u.calendar_link))}" target="_blank" rel="noopener noreferrer">Add to calendar</a>` : ''}<button class="btn" data-open="${u.job_id}">Open</button></span></div>`).join('');
+  const due = p.follow_ups_due.map((d) => `<div class="fu"><span><b>${esc(d.company)}</b><br><small class="mute">${esc(d.title)} \u00b7 ${esc(d.stage_name)} \u00b7 ${d.follow_up_on ? 'follow-up ' + esc(isoDay(d.follow_up_on)) : plural(d.idle_days, 'day') + ' quiet'}</small></span><button class="btn" data-open="${d.id}">Open</button></div>`).join('');
+  const soon = p.upcoming_interviews.map((u) => `<div class="fu"><span><b>${esc(whenLocal(u.starts_at))}</b><br><small class="mute">${esc(u.label || 'Interview')} \u00b7 ${esc(u.company)} \u00b7 ${esc(u.title)}${u.prep_total ? ` \u00b7 Prep ${u.prep_done} of ${u.prep_total}` : ''}</small></span><span class="btns">${calLink(u.calendar_link) ? `<a class="btn" href="${esc(calLink(u.calendar_link))}" target="_blank" rel="noopener noreferrer">Add to calendar</a>` : ''}<button class="btn" data-open="${u.job_id}">Open</button></span></div>`).join('');
   const wmax = Math.max(...p.weekly_applied.map((w) => w.applied), 1);
   const weeklyHistory = p.weekly_applied.slice(-2);
   const weeklySummary = p.weekly_applied.some((w) => w.applied > 0)
     ? `<p class="hint" style="margin:0 0 8px">${plural(weeklyHistory[weeklyHistory.length - 1]?.applied ?? 0, 'application')} this week, ${weeklyHistory[weeklyHistory.length - 2]?.applied ?? 0} last week.</p>`
     : '';
   const weeks = p.weekly_applied.map((w, i) => `<div class="wk" title="Week of ${esc(isoDay(w.week_of))}: ${plural(w.applied, 'application')}"><b>${w.applied || ''}</b><span style="height:calc((100% - 40px) * ${(w.applied / wmax).toFixed(3)})"></span><small>${i === p.weekly_applied.length - 1 ? 'Now' : esc(shortDay(w.week_of))}</small></div>`).join('');
-  // Issue #346: the chart is one role=img, so its label has to name every week and its number —
+  // Issue #346: the chart is one role=img, so its label has to name every week and its number \u2014
   // the sighted tooltip (each bar's title) is never announced. The span runs from the first week
   // in the history to the current one, and each pair reads "week of Oct 12, 2026, 2". A week with
   // 0 applications is still named, so the whole history is spoken instead of eight bare numbers.
@@ -534,8 +540,8 @@ function pulseView(): string {
   const src = p.by_source.map((r) => `<tr><td>${esc(r.source)}</td><td class="num">${r.applied}</td><td class="num">${r.heard_back}</td><td class="num">${Math.round((r.heard_back / r.applied) * 100)}%</td></tr>`).join('');
   return `<div class="tiles">
     <div class="tile"><div class="mono mute">Active</div><div class="v">${p.active}</div><small>${plural(p.in_flight, 'application')} in flight</small></div>
-    <div class="tile"><div class="mono mute">Heard back</div><div class="v">${p.response_rate_pct === null ? '–' : p.response_rate_pct + '%'}</div><small>${p.heard_back} of ${plural(p.applied_total, 'application')}</small></div>
-    <div class="tile"><div class="mono mute">Days to a reply</div><div class="v">${p.median_days_to_reply ?? '–'}</div><small>median, applied to first answer</small></div>
+    <div class="tile"><div class="mono mute">Heard back</div><div class="v">${p.response_rate_pct === null ? '\u2013' : p.response_rate_pct + '%'}</div><small>${p.heard_back} of ${plural(p.applied_total, 'application')}</small></div>
+    <div class="tile"><div class="mono mute">Days to a reply</div><div class="v">${p.median_days_to_reply ?? '\u2013'}</div><small>median, applied to first answer</small></div>
     <div class="tile"><div class="mono mute">Follow-ups due</div><div class="v">${p.follow_ups_due.length}</div><small>waiting ${p.stale_days}+ days or past your date</small></div></div>
   <div class="two">
     <section class="panel"><h3>Coming up</h3>${soon || '<div class="empty">No interviews in the next two weeks.</div>'}</section>
@@ -577,7 +583,7 @@ function syncPanel(): string {
       <div class="btns"><button class="btn pri" data-gs-ch="combine">Combine both</button><button class="btn" data-gs-ch="drive">Use the Drive copy</button><button class="btn" data-gs-ch="device">Replace the Drive copy</button></div>
       <p class="hint" style="margin:0">Combine keeps every job; where both changed the same job, the newer change wins.</p>`
       : `<p class="hint" style="margin:0">Syncing${s.email ? ' as <b>' + esc(s.email) + '</b>' : ''}. Last synced ${esc(when)}.${s.tap ? ' Tap Sync now to sync again (Google access lasts about an hour).' : ' Changes sync on their own.'}</p>
-      <div class="btns"><button class="btn pri" data-gs-now ${s.busy ? 'disabled' : ''}>${s.busy ? 'Syncing…' : 'Sync now'}</button><button class="btn" data-gs-off>Turn off on this device</button></div>`;
+      <div class="btns"><button class="btn pri" data-gs-now ${s.busy ? 'disabled' : ''}>${s.busy ? 'Syncing\u2026' : 'Sync now'}</button><button class="btn" data-gs-off>Turn off on this device</button></div>`;
   return `<section class="panel" style="grid-column:1/-1"><h3>Sync with Google Drive</h3>${body}${s.msg ? `<p class="hint" role="status" style="margin:0">${esc(s.msg)}</p>` : ''}</section>`;
 }
 function dataView(): string {
@@ -613,9 +619,9 @@ function dataView(): string {
       <label class="f"><span class="sr">CSV file</span><input type="file" accept=".csv,text/csv" data-import-file></label>
       ${S.importError ? `<p class="err" role="alert" data-import-error>${esc(S.importError)}</p>` : ''}
       <h3>Restore from a backup</h3>
-      <p class="hint" style="margin:0">Restoring replaces all current jobs and history with the file's contents. Any file name works — JobLedger names its own backups by date and job count, but a renamed copy restores the same.</p>
+      <p class="hint" style="margin:0">Restoring replaces all current jobs and history with the file's contents. Any file name works \u2014 JobLedger names its own backups by date and job count, but a renamed copy restores the same.</p>
       <label class="f"><span class="sr">Backup file</span><input type="file" accept="application/json,.json" data-restore-file></label>
-      ${pr ? `<div class="confirm" role="alert"><span>Replace everything with this backup (${pr.jobs.length} jobs)?${gsync()?.state.on ? ' <b>Sync is on:</b> the restored file replaces the data on this device only. The next sync reconciles with your Drive copy — newer changes from your other devices win over the restored file, and jobs deleted there stay deleted. Restoring never pushes the backup over newer synced changes.' : ''}${restoreGate ? ' ' + esc(restoreGate) : ''}</span><button class="btn danger" data-restore-yes>Replace my data</button><button class="btn" data-restore-no>Cancel</button></div>` : ''}
+      ${pr ? `<div class="confirm" role="alert"><span>Replace everything with this backup (${pr.jobs.length} jobs)?${gsync()?.state.on ? ' <b>Sync is on:</b> the restored file replaces the data on this device only. The next sync reconciles with your Drive copy \u2014 newer changes from your other devices win over the restored file, and jobs deleted there stay deleted. Restoring never pushes the backup over newer synced changes.' : ''}${restoreGate ? ' ' + esc(restoreGate) : ''}</span><button class="btn danger" data-restore-yes>Replace my data</button><button class="btn" data-restore-no>Cancel</button></div>` : ''}
       ${S.error ? `<p class="err" role="alert">${esc(S.error)}</p>` : ''}
       ${MODE === 'phone' || MODE === 'play' ? `<h3>Erase everything on this phone</h3>
       <p class="hint" style="margin:0">Removes every job, its history, people, checklists, interviews, your resume and the last-backup date from this ${MODE === 'play' ? 'app' : 'browser'}. It cannot be undone.</p>
@@ -628,7 +634,7 @@ function dataView(): string {
       <div class="btns"><button class="btn pri" type="submit">Save resume</button>${S.resumeDraft ? '<span class="hint" data-resume-unsaved>Not saved yet</span>' : ''}</div></form>
     ${BUILD === 'play' ? '' : `<form class="panel" data-key-form><h3>Wording suggestions (optional)</h3>
       <p class="hint" style="margin:0">Off by default and free. If you add your own Anthropic API key, a button appears under each matched requirement that asks Claude to reword that one resume line. Each suggestion costs a fraction of a cent on your own account. The key is kept in this browser and sent only with those requests.</p>
-      <label class="f">API key<input name="key" type="password" autocomplete="off" placeholder="${getAiKey() ? 'A key is saved in this browser' : 'sk-ant-…'}"></label>
+      <label class="f">API key<input name="key" type="password" autocomplete="off" placeholder="${getAiKey() ? 'A key is saved in this browser' : 'sk-ant-\u2026'}"></label>
       <div class="btns"><button class="btn pri" type="submit">Save key</button>${getAiKey() ? '<button class="btn" type="button" data-key-remove>Remove key</button>' : ''}</div></form>`}
     <section class="panel"><h3>Appearance</h3>
       <label class="f">Theme<select data-theme>${['system', 'light', 'dark'].map((t) => `<option value="${t}" ${t === theme ? 'selected' : ''}>${t[0].toUpperCase() + t.slice(1)}</option>`).join('')}</select></label>
@@ -705,8 +711,8 @@ async function moveTo(id: number, stage: number): Promise<void> {
 }
 /* Issue #19: render() replaces the board DOM, so a focused Move button or menu
    item is detached and focus would fall to <body>. Restore it explicitly:
-   opening a menu (role="menu") moves focus to its first item — the ARIA menu
-   pattern — and closing it (toggle, selection, or Escape) returns focus to
+   opening a menu (role="menu") moves focus to its first item \u2014 the ARIA menu
+   pattern \u2014 and closing it (toggle, selection, or Escape) returns focus to
    that same card's Move button, which keeps aria-expanded coherent. */
 function focusMoveButton(id: number): void {
   document.querySelector<HTMLElement>(`[data-move="${id}"]`)?.focus();
@@ -760,14 +766,14 @@ document.addEventListener('click', async (ev) => {
     focusMoveButton(id);
     return;
   }
-  if (d.cardFu !== undefined) { // Issue #46 (A-6): board shortcut — follow_up_on = today + 7
+  if (d.cardFu !== undefined) { // Issue #46 (A-6): board shortcut \u2014 follow_up_on = today + 7
     const id = Number(d.cardFu);
     const when = plusDaysIso(7);
     const j = await guard(() => api.update(id, { follow_up_on: when }));
     if (j) { toast(`Follow-up set for ${isoDay(when)}.`); haptic('tick'); } // H-3: the "+1 week follow-up" is a stepper
     await reload(); return;
   }
-  if (d.cardContacted !== undefined) { // Issue #46 (A-6): board shortcut — stamp the first contact
+  if (d.cardContacted !== undefined) { // Issue #46 (A-6): board shortcut \u2014 stamp the first contact
     const id = Number(d.cardContacted), cid = Number(d.contactId);
     const j = await guard(() => api.updateContact(id, cid, { last_contacted_on: todayIso() }));
     if (j) {
@@ -851,7 +857,7 @@ document.addEventListener('click', async (ev) => {
     const ta = t.closest('form')?.querySelector('textarea[name=description]') as HTMLTextAreaElement | null;
     if (ta) {
       try { ta.value = (await navigator.clipboard.readText()).slice(0, 60000); toast('Pasted.'); }
-      catch { toast('Clipboard is blocked — tap the field and paste manually.'); }
+      catch { toast('Clipboard is blocked \u2014 tap the field and paste manually.'); }
     }
     return;
   }
@@ -929,7 +935,7 @@ document.addEventListener('submit', async (ev) => {
     const c = (window as unknown as { __JL_CONNECT__?: { connectServer: (u: string) => Promise<void> } }).__JL_CONNECT__;
     const btn = f.querySelector<HTMLButtonElement>('button[type=submit]');
     if (!c || !btn) return;
-    btn.disabled = true; btn.textContent = 'Checking…';
+    btn.disabled = true; btn.textContent = 'Checking\u2026';
     try {
       await c.connectServer(String(new FormData(f).get('server') || ''));
       location.reload();
@@ -987,7 +993,7 @@ document.addEventListener('change', async (ev) => {
     S.importError = '';
     const r = await guard(() => api.importCsv(text));
     // Issue #139: a rejected import says which row and which column to fix, and that line stays
-    // on screen next to the file picker — the toast alone is gone before a reader with a 40-row
+    // on screen next to the file picker \u2014 the toast alone is gone before a reader with a 40-row
     // sheet has found the cell it names.
     if (r) {
       // Issue #170: a row already in the list is skipped, and the toast says how many were, so a
@@ -1020,7 +1026,7 @@ async function fillFromLink(btn: HTMLButtonElement): Promise<void> {
   const f = btn.closest('form') as HTMLFormElement;
   const url = (f.elements.namedItem('url') as HTMLInputElement).value.trim();
   if (!url) { toast('Paste the posting link first.'); (f.elements.namedItem('url') as HTMLInputElement).focus(); return; }
-  btn.disabled = true; const label = btn.textContent; btn.textContent = 'Reading…';
+  btn.disabled = true; const label = btn.textContent; btn.textContent = 'Reading\u2026';
   try {
     const r = await api.posting(url);
     const filled: string[] = [], kept: string[] = [];

@@ -1280,6 +1280,49 @@ class UI(unittest.TestCase):
         self.assertEqual(snap2, "none")
         self.assertEqual(self.errors, [])
 
+    def test_stage_strip_label_names_stage_and_count(self):
+        # Issue #443 (DESIGN W3): the strip's aria-label used to be only "Show the X column", which
+        # replaced the visible stage name and count, so TalkBack never said how many jobs a stage
+        # holds — the one thing the strip exists to show. The label now leads with the stage and its
+        # count ('0 jobs', '1 job', '5 jobs') and keeps the press action last. aria-pressed and the
+        # visible name and count are unchanged.
+        pg = self.page(w=390, h=800)
+
+        def labels():
+            return pg.eval_on_selector_all("#strip div[data-jump]", "els => els.map((e) => e.getAttribute('aria-label'))")
+
+        # an empty board: every stage reads zero, spelled "0 jobs"
+        self.assertEqual(labels(), [
+            "Saved, 0 jobs. Show the Saved column",
+            "Applied, 0 jobs. Show the Applied column",
+            "Screen, 0 jobs. Show the Screen column",
+            "Interview, 0 jobs. Show the Interview column",
+            "Offer, 0 jobs. Show the Offer column",
+        ])
+        # one job reads singular, and the stages that hold none keep their zero
+        self.add(pg, "One Co", "Analyst", stage="Applied")
+        self.assertEqual(pg.get_attribute("#strip div[data-jump='1']", "aria-label"),
+                         "Applied, 1 job. Show the Applied column")
+        self.assertEqual(pg.get_attribute("#strip div[data-jump='0']", "aria-label"),
+                         "Saved, 0 jobs. Show the Saved column")
+        # five jobs read plural, ceiling and floor of the strip included
+        for i in range(4):
+            self.add(pg, "More Co %d" % i, "Analyst", stage="Applied")
+        self.assertEqual(pg.get_attribute("#strip div[data-jump='0']", "aria-label"),
+                         "Saved, 0 jobs. Show the Saved column")
+        self.assertEqual(pg.get_attribute("#strip div[data-jump='1']", "aria-label"),
+                         "Applied, 5 jobs. Show the Applied column")
+        self.assertEqual(pg.get_attribute("#strip div[data-jump='4']", "aria-label"),
+                         "Offer, 0 jobs. Show the Offer column")
+        # aria-pressed still marks the stage on screen, and the visible text is what it always was
+        self.assertEqual(pg.get_attribute("#strip div[data-jump='1']", "aria-pressed"), "true")
+        self.assertEqual(pg.get_attribute("#strip div[data-jump='3']", "aria-pressed"), "false")
+        self.assertEqual(pg.inner_text("#strip div[data-jump='1'] span"), "Applied")
+        self.assertEqual(pg.inner_text("#strip div[data-jump='1'] b"), "5")
+        self.assertEqual(pg.inner_text("#strip div[data-jump='0'] b"), "0")
+        self.assertEqual(self.errors, [])
+        pg.context.close()
+
     def test_issue67_phone_touch_targets_are_48px(self):
         # Issue #67: every control the item names paints at least 48x48 at a phone width, on a
         # populated board, a job view and the Data tab; the prep row is one 48px target with a
