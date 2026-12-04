@@ -3,16 +3,22 @@
 // the user can save it (or send it on) before using the app again. Nothing shows when nothing was set
 // aside. Imported by the phone and Play entries, where the data is kept on the device.
 const KEY = 'jobledger.data.corrupt';
-const FILE = 'jobledger-unreadable-data.txt';
 
 function keptCopy(): string {
   try { return localStorage.getItem(KEY) || ''; } catch { return ''; }
 }
 
+/** The download name carries the device's local date, so a second copy does not overwrite the first. */
+function fileName(): string {
+  const d = new Date();
+  const pad = (n: number): string => (n < 10 ? `0${n}` : String(n));
+  return `jobledger-unreadable-data-${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}.json`;
+}
+
 function download(text: string): void {
   const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
-  a.download = FILE;
+  a.href = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+  a.download = fileName();
   document.body.appendChild(a);
   a.click();
   a.remove();

@@ -405,10 +405,19 @@ class Phone(unittest.TestCase):
             req.onerror = () => reject(req.error);
         })"""), bad)
         self.assertEqual(json.loads(pg.evaluate("localStorage.getItem('jobledger.data.corrupt')")), bad)
-        # the page offers the copy back as a download, unchanged
+        # the page offers the copy back as a JSON download named by the device's local date
+        pg.evaluate("""() => {
+            window.__createdTypes = [];
+            const make = URL.createObjectURL;
+            URL.createObjectURL = function (blob) { window.__createdTypes.push(blob.type); return make.call(URL, blob); };
+        }""")
+        today = pg.evaluate("""() => { const d = new Date();
+            const pad = (n) => (n < 10 ? `0${n}` : String(n));
+            return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; }""")
         with pg.expect_download() as dl:
             pg.click("[data-corrupt-download]")
-        self.assertEqual(dl.value.suggested_filename, "jobledger-unreadable-data.txt")
+        self.assertEqual(dl.value.suggested_filename, f"jobledger-unreadable-data-{today}.json")
+        self.assertEqual(pg.evaluate("window.__createdTypes.slice()"), ["application/json"])
         self.assertEqual(json.loads(Path(dl.value.path()).read_text()), bad)
         # using the app again saves over the bad record; the kept copy survives that
         self.add(pg, "Hooli", "PM")
