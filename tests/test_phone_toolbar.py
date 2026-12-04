@@ -79,6 +79,38 @@ class PhoneToolbar(unittest.TestCase):
         self.assertEqual(d.get("min-height"), "48px",
                          "the Add job target must clear the 48dp phone floor")
 
+    def test_phone_form_fields_have_a_48px_floor_without_resizing_textareas(self):
+        required = (
+            'input[type="text"]', 'input[type="date"]', 'input[type="datetime-local"]',
+            'input[type="url"]', 'input[type="email"]', 'input[type="search"]', 'select',
+        )
+        rules = {}
+        for selector, body in re.findall(r"([^{}]+)\{([^{}]*)\}", self.phone):
+            for item in selector.split(","):
+                rules.setdefault(item.strip(), []).append(body)
+
+        missing = [selector for selector in required if selector not in rules]
+        self.assertFalse(missing, "phone form controls missing explicit selectors: %s" % missing)
+        for selector in required:
+            declarations = {}
+            for body in rules[selector]:
+                for part in body.split(";"):
+                    if ":" in part:
+                        key, value = part.split(":", 1)
+                        declarations[key.strip()] = value.strip()
+            self.assertEqual(declarations.get("min-height"), "48px",
+                             "%s must have a 48px phone floor" % selector)
+        textarea_rules = rules.get("textarea", [])
+        self.assertFalse(any(re.search(r"(?:^|;)\s*min-height\s*:", body)
+                             for body in textarea_rules),
+                             "phone rules must leave textarea row height unchanged")
+
+    def test_phone_text_controls_keep_sixteen_pixel_font_to_prevent_zoom(self):
+        base = decls(self.css, "input, select, textarea")
+        self.assertIsNotNone(base)
+        self.assertEqual(base.get("font"), "inherit",
+                         "form controls must inherit the 16px body font on phones")
+
     def test_free_tier_hint_sits_on_its_own_line(self):
         d = decls(self.phone, ".toolbar .hint")
         self.assertIsNotNone(d, "the Play build's Free tier counter has no phone rule")
