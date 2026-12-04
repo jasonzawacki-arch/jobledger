@@ -172,11 +172,13 @@ export function reminderStart(day: string, at: number): Date {
 }
 
 /** The original follow-up date, shown in every reminder's details so moving an overdue event to the
- *  next morning never hides when it actually came due ("Due 2 Dec."). The twin of _due_line in
- *  jobledger/reminders.py; change the two together. */
-export function dueLine(day: string): string {
-  const d = parseLocal(day);
-  return `Due ${d.getDate()} ${MON[d.getMonth()]}.`;
+ *  next morning never hides when it actually came due ("Due 2 Dec."). The year is named only when the
+ *  date falls outside the clock's year ("Due 2 Dec 2025."), so a follow-up that went overdue over New
+ *  Year never reads as this year's date (Issue #557). The twin of _due_line in jobledger/reminders.py;
+ *  change the two together. */
+export function dueLine(day: string, at: number): string {
+  const d = parseLocal(day), line = `Due ${d.getDate()} ${MON[d.getMonth()]}`;
+  return d.getFullYear() === new Date(at * 1000).getFullYear() ? `${line}.` : `${line} ${d.getFullYear()}.`;
 }
 
 // ---------- calendar
@@ -344,9 +346,9 @@ export class Engine {
       created_at: r.created_at, updated_at: r.updated_at,
     };
   }
-  private followDetails(j: { stage_name: string; reminder_on: string | null; reminder_is_nudge: boolean; url: string }, contacts: ContactRow[]): string {
+  private followDetails(j: { stage_name: string; reminder_on: string | null; reminder_is_nudge: boolean; url: string }, contacts: ContactRow[], at: number): string {
     const lines: string[] = [];
-    if (j.reminder_on) lines.push(dueLine(j.reminder_on));
+    if (j.reminder_on) lines.push(dueLine(j.reminder_on, at));
     lines.push(`Stage: ${j.stage_name}.`);
     if (j.reminder_is_nudge) lines.push("No follow-up date was set; this is when JobLedger's idle nudge fires if nothing happens first.");
     for (const c of contacts) lines.push('Contact: ' + [c.name, c.role, c.email].filter(Boolean).join(', ') + '.');
@@ -381,7 +383,7 @@ export class Engine {
     };
     if (v.reminder_on) {
       const s = reminderStart(v.reminder_on, this.now());
-      out.calendar_link = gcal(`Follow up: ${v.title} at ${v.company}`, s, new Date(s.getTime() + 15 * 60000), this.followDetails(v, contacts));
+      out.calendar_link = gcal(`Follow up: ${v.title} at ${v.company}`, s, new Date(s.getTime() + 15 * 60000), this.followDetails(v, contacts, this.now()));
     }
     return out;
   }
@@ -621,7 +623,7 @@ export class Engine {
     for (const j of jobs) {
       const s = reminderStart(j.reminder_on!, this.now()), e = new Date(s.getTime() + 15 * 60000), title = `Follow up: ${j.title} at ${j.company}`;
       L.push('BEGIN:VEVENT', `UID:jobledger-job-${j.id}@jobledger.local`, `DTSTAMP:${stamp}`, `DTSTART:${utcStamp(s)}`, `DTEND:${utcStamp(e)}`,
-        `SUMMARY:${icsEsc(title)}`, `DESCRIPTION:${icsEsc(this.followDetails(j, this.d.contacts.filter((c) => c.job_id === j.id)))}`,
+        `SUMMARY:${icsEsc(title)}`, `DESCRIPTION:${icsEsc(this.followDetails(j, this.d.contacts.filter((c) => c.job_id === j.id), this.now()))}`,
         'BEGIN:VALARM', 'ACTION:DISPLAY', `DESCRIPTION:${icsEsc(title)}`, 'TRIGGER:-PT0M', 'END:VALARM', 'END:VEVENT');
     }
     for (const iv of interviews) {

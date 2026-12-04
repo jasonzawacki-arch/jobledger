@@ -18,6 +18,10 @@
   names the original due date (Issue #466). The phone and Python build byte-identical follow-up
   .ics files for the same data and clock, checked here over an overdue, a due-today and a future
   follow-up — before 09:00 (move to today's 09:00) and after it (move to tomorrow's).
+* The due line names the year only when the date falls outside the clock's year (Issue #557): a
+  follow-up that went overdue over New Year reads "Due 2 Dec 2025.", one in this year stays
+  "Due 2 Dec.". Both engines write the same line for the same clock, for a same-year and a
+  prior-year date.
 
 The TypeScript half is skipped when Node is not installed."""
 import datetime as dt, json, os, re, shutil, subprocess, sys, unittest
@@ -494,8 +498,35 @@ class ReminderTimeRule(unittest.TestCase):
         self.assertEqual(start, dt.datetime(2027, 2, 1, 9, 0))
 
     def test_due_line_names_the_original_date(self):
-        self.assertEqual(reminders._due_line("2026-12-02"), "Due 2 Dec.")
-        self.assertEqual(reminders._due_line("2027-02-01"), "Due 1 Feb.")
+        # Issue #557: the year shows only when the date falls outside the clock's year.
+        self.assertEqual(reminders._due_line("2027-12-02", BEFORE_NINE, dt.timezone.utc), "Due 2 Dec.")
+        self.assertEqual(reminders._due_line("2026-12-02", BEFORE_NINE, dt.timezone.utc), "Due 2 Dec 2026.")
+        self.assertEqual(reminders._due_line("2027-02-01", BEFORE_NINE, dt.timezone.utc), "Due 1 Feb.")
+        self.assertEqual(reminders._due_line("2028-02-01", BEFORE_NINE, dt.timezone.utc), "Due 1 Feb 2028.")
+
+
+@unittest.skipUnless(NODE, "needs node")
+class DueLineParity(unittest.TestCase):
+    """Issue #557: the phone's dueLine and Python's _due_line write the same line for the same clock
+    — short inside the clock's year, with the year outside it — so a follow-up that went overdue
+    over New Year never reads as this year's date on either engine. The clock is pinned
+    (2027-01-15), so a same-year, a prior-year and a next-year date are all checked."""
+
+    CASES = ["2027-12-02", "2026-12-02", "2027-02-01", "2028-02-01"]
+
+    def _engine(self):
+        out = subprocess.run([NODE, str(ROOT / "tools/ts_eval.mjs"), str(ROOT / "src/engine/local.ts"), "dueLine"],
+                             input=json.dumps([[day, BEFORE_NINE] for day in self.CASES]),
+                             capture_output=True, text=True, timeout=120, cwd=ROOT)
+        if out.returncode:
+            raise AssertionError(out.stderr)
+        return json.loads(out.stdout)
+
+    def test_both_engines_name_the_year_only_outside_the_clock_year(self):
+        engine = self._engine()
+        python = [reminders._due_line(day, BEFORE_NINE, dt.timezone.utc) for day in self.CASES]
+        self.assertEqual(engine, python)
+        self.assertEqual(engine, ["Due 2 Dec.", "Due 2 Dec 2026.", "Due 1 Feb.", "Due 1 Feb 2028."])
 
 
 class ReminderIsNotInThePast(unittest.TestCase):
@@ -538,9 +569,12 @@ class ReminderIsNotInThePast(unittest.TestCase):
                                         for x in dates.split("/"))
                 self.assertEqual(start_link, expected)
                 self.assertEqual(end_link - start_link, reminders.LENGTH)
-                # 4. the description still shows the original due date
+                # 4. the description still shows the original due date, naming the year when it fell
+                #    outside the clock's year (Issue #557)
                 d = dt.date.fromisoformat(follow)
-                self.assertIn(f"Due {d.day} {reminders.MONTHS[d.month - 1]}.", self.t.calendar(job["id"]))
+                want = f"Due {d.day} {reminders.MONTHS[d.month - 1]}"
+                want += "." if d.year == now.year else f" {d.year}."
+                self.assertIn(want, self.t.calendar(job["id"]))
 
 
 @unittest.skipUnless(NODE, "needs node")
