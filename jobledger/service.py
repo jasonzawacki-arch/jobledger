@@ -277,12 +277,18 @@ class Tracker:
     def update_interview(self, job_id: int, interview_id: int, d) -> dict:
         f = self._interview_fields(d, partial=True)
         with self.db.lock:
-            if not self.db.conn.execute("SELECT 1 FROM interviews WHERE id = ? AND job_id = ?", (interview_id, job_id)).fetchone():
+            current = self.db.conn.execute("SELECT starts_at, minutes, label, place FROM interviews WHERE id = ? AND job_id = ?",
+                                           (interview_id, job_id)).fetchone()
+            if not current:
                 raise NotFound("No such interview")
             for k, v in f.items():
                 self.db.conn.execute(f"UPDATE interviews SET {k} = ? WHERE id = ?", (v, interview_id))
-            if "starts_at" in f:
+            start_changed = "starts_at" in f and f["starts_at"] != current["starts_at"]
+            details_changed = any(k in f and f[k] != current[k] for k in ("label", "place", "minutes"))
+            if start_changed:
                 self._event(job_id, "interview", f"Interview moved to {self._when(f['starts_at'])}.")
+            elif details_changed:
+                self._event(job_id, "interview", "Interview details updated.")
             self._touch(job_id)
             return self.get_job(job_id)
 

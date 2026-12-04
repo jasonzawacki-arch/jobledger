@@ -893,8 +893,12 @@ export class Engine {
         this.d.interviews = this.d.interviews.filter((x) => x !== iv);
         this.event(id, 'interview', `${iv.label || 'Interview'} on ${when(iv.starts_at)} removed.`);
       } else {
-        const f = this.interviewFields(body, true); Object.assign(iv, f);
-        if (f.starts_at) this.event(id, 'interview', `Interview moved to ${when(f.starts_at)}.`);
+        const f = this.interviewFields(body, true);
+        const startChanged = f.starts_at !== undefined && f.starts_at !== iv.starts_at;
+        const detailsChanged = (['label', 'place', 'minutes'] as const).some((key) => f[key] !== undefined && f[key] !== iv[key]);
+        Object.assign(iv, f);
+        if (startChanged) this.event(id, 'interview', `Interview moved to ${when(f.starts_at!)}.`);
+        else if (detailsChanged) this.event(id, 'interview', 'Interview details updated.');
       }
       this.touch(this.row(id));
       return this.changed(this.getJob(id));
