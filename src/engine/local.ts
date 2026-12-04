@@ -481,6 +481,7 @@ export class Engine {
       let v = o[k] ?? '';
       if (typeof v !== 'string') throw new Bad(`${k} must be text`);
       v = v.trim();
+      if (k === 'email') v = (v as string).toLowerCase();
       if ((v as string).length > limit) throw new Bad(`${k} is too long (limit ${limit} characters)`);
       if (k === 'name' && !v) throw new Bad('A contact needs a name');
       if (k === 'email' && v && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v as string)) throw new Bad('That email address does not look right');

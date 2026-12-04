@@ -505,6 +505,7 @@ class Extras(unittest.TestCase):
         j = t.add_job({"company": "A", "title": "x"})
         other = t.add_job({"company": "B", "title": "y"})
         added = t.add_contact(j["id"], {"name": "Dana Ruiz", "email": "  Dana@Example.com  "})
+        self.assertEqual(added["contacts"][0]["email"], "dana@example.com")
         before = added["updated_at"]
         duplicate = t.add_contact(j["id"], {"name": "Dana", "email": "dana@example.COM"})
         self.assertEqual(duplicate["duplicate_contact"]["name"], "Dana Ruiz")
@@ -513,6 +514,14 @@ class Extras(unittest.TestCase):
         self.assertFalse(t.add_contact(j["id"], {"name": "No email"}).get("duplicate_contact"))
         self.assertEqual(len(t.add_contact(j["id"], {"name": "Also no email"})["contacts"]), 3)
         self.assertEqual(len(t.add_contact(other["id"], {"name": "Different job", "email": "dana@example.com"})["contacts"]), 1)
+
+    def test_restore_preserves_mixed_case_contact_email(self):
+        t, _ = make()
+        job = t.add_job({"company": "A", "title": "x"})
+        backup = t.backup()
+        backup["contacts"] = [{"id": 1, "job_id": job["id"], "name": "Sam", "role": "", "email": "Sam@x.com", "last_contacted_on": ""}]
+        t.restore(backup)
+        self.assertEqual(t.backup()["contacts"][0]["email"], "Sam@x.com")
 
     def test_prep_checklist(self):
         t, _ = make()

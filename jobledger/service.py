@@ -576,6 +576,8 @@ class Tracker:
             if not isinstance(v, str):
                 raise ValidationError(f"{k} must be text")
             v = v.strip()
+            if k == "email":
+                v = v.lower()
             if len(v) > limit:
                 raise ValidationError(f"{k} is too long (limit {limit} characters)")
             if k == "name" and not v:
