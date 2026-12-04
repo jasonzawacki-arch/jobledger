@@ -667,7 +667,11 @@ class Tracker:
         if len(text.encode("utf-8", "ignore")) > IMPORT_MAX_BYTES:
             raise ValidationError("The file is too large")
         text = text.lstrip("\ufeff")
-        reader = csv.DictReader(io.StringIO(text))
+        # Issue #583: newline="" is how the csv module's own docs say to hand it a file, and the only
+        # setting under which a lone CR is a line end here instead of a "new-line character seen in
+        # unquoted field" error — so a file that ends its lines with CR brings the server the same jobs
+        # the phone engine's parseCsv (src/engine/local.ts) reads from it. Change the two together.
+        reader = csv.DictReader(io.StringIO(text, newline=""))
         if not reader.fieldnames:
             raise ValidationError("The file has no header row")
         norm = {h: h.strip().lower().replace(" ", "_") for h in reader.fieldnames if h}

@@ -1,4 +1,5 @@
-"""The phone engine's CSV export and import (src/engine/local.ts) keep a job's posting text (Issue #169).
+"""The phone engine's CSV export and import (src/engine/local.ts) keep a job's posting text (Issue #169),
+and read every awkward file the same way Python's csv module does (Issue #583).
 Runs the TypeScript in Node, like tests/test_matcher_parity.py. Skipped when Node is not installed."""
 import csv, io, json, shutil, subprocess, unittest
 from pathlib import Path
@@ -22,8 +23,9 @@ def data(*jobs):
     return {"app": "jobledger", "version": 1, "jobs": list(jobs), "events": [], "contacts": [], "prep": [], "interviews": [], "resume": ""}
 
 
-@unittest.skipUnless(NODE, "needs node")
-class CsvRoundTrip(unittest.TestCase):
+class EngineCase(unittest.TestCase):
+    """Runs calls through tools/engine_eval.mjs / tools/ts_eval.mjs, which run the TypeScript in Node."""
+
     def run_engine(self, *calls):
         """Runs [{"method", "data", "args"}] through a fresh phone engine each: what it returned, and the data after."""
         out = subprocess.run([NODE, str(ROOT / "tools" / "engine_eval.mjs")], input=json.dumps(list(calls)),
@@ -32,9 +34,20 @@ class CsvRoundTrip(unittest.TestCase):
             raise AssertionError(out.stderr)
         return json.loads(out.stdout)
 
+    def parse_csv(self, texts):
+        """parseCsv (src/engine/local.ts) on each text: the rows it returns, one list of rows per text."""
+        out = subprocess.run([NODE, str(ROOT / "tools" / "ts_eval.mjs"), str(ROOT / "src" / "engine" / "local.ts"), "parseCsv"],
+                             input=json.dumps([[t] for t in texts]), capture_output=True, text=True, timeout=120, cwd=ROOT)
+        if out.returncode:
+            raise AssertionError(out.stderr)
+        return json.loads(out.stdout)
+
     def import_csv(self, text):
         return self.run_engine({"method": "importCsv", "data": data(), "args": [text]})[0]
 
+
+@unittest.skipUnless(NODE, "needs node")
+class CsvRoundTrip(EngineCase):
     def test_description_round_trips_commas_quotes_and_line_breaks(self):
         desc = 'Requirements:\n- "Strong" SQL, Python\r\n- Ship, then measure\n\nAsk about the "on-call" week'
         got = self.run_engine({"method": "exportCsv", "data": data(job(description=desc, source="Referral"))})[0]
@@ -125,6 +138,56 @@ class CsvRoundTrip(unittest.TestCase):
     def test_a_created_utc_after_now_is_held_to_now(self):
         back = self.import_csv("company,title,created_utc\r\nAcme,Analyst,2027-02-01 08:00\r\n")
         self.assertEqual(back["data"]["jobs"][0]["created_at"], T0)
+
+
+# Issue #583: the awkward CSV a file from another tracker can hold. parseCsv (src/engine/local.ts) says
+# it reads CSV "as Python's csv module reads it", but only the app's own export was tested — and a
+# disagreement here means the phone and the server import different jobs from one file. Every row list
+# below must come back from parseCsv exactly as Python's csv.reader returns it.
+READER_CASES = [
+    ("a quote mid-cell is a plain character", 'company,title\r\nAc"me Inc,Analyst\r\n'),
+    ("text after a closing quote joins the cell", 'company,title\r\n"Ac"me,Analyst\r\n'),
+    ("a space before a quote keeps it literal", 'company,title\r\n "Acme",Analyst\r\n'),
+    ("a lone CR ends the line", "company,title\rAcme,Analyst\r"),
+    ("a blank line between rows is a row of no cells", "company,title\r\n\r\nAcme,Analyst\r\n"),
+    ("a trailing comma adds an empty last cell", "company,title,\r\nAcme,Analyst,\r\n"),
+    ("a header with a BOM carries it in the first cell", "\ufeffcompany,title\r\nAcme,Analyst\r\n"),
+    ("a newline inside quotes stays in the cell", 'company,note\r\nAcme,"line one\nline two"\r\n'),
+    ("a doubled quote inside quotes is one quote", 'company,note\r\nAcme,"said ""hi"""\r\n'),
+    ("an unterminated quote ends at the end of the file", 'company,note\r\nAcme,"never closed'),
+    ("a quote with nothing after it closes the cell", 'company,note\r\nAcme,"a""'),
+    ("a last row without a newline still counts", "company,title\r\nAcme,Analyst"),
+    ("a file of one blank line is one empty row", "\r\n"),
+    ("an empty file has no rows", ""),
+]
+
+
+def python_rows(text):
+    """The rows Python's csv.reader returns for the same text. newline="" is how the csv module's own
+    docs say to hand it a file, and how jobledger/service.py feeds its import since Issue #583: it is
+    the setting under which a lone CR is a line end instead of a "new-line character seen in unquoted
+    field" error, so the server reads a CR file as the phone does."""
+    return [list(r) for r in csv.reader(io.StringIO(text, newline=""))]
+
+
+@unittest.skipUnless(NODE, "needs node")
+class CsvReaderParity(EngineCase):
+    def test_parse_csv_returns_the_rows_pythons_csv_reader_returns(self):
+        texts = [text for _, text in READER_CASES]
+        got = self.parse_csv(texts)
+        self.assertEqual(len(got), len(texts))
+        for (name, text), rows in zip(READER_CASES, got):
+            with self.subTest(name):
+                self.assertEqual(rows, python_rows(text), name)
+
+    def test_a_blank_line_between_rows_is_not_a_job(self):
+        # the one case the table above made parseCsv change: an empty line is no row of cells, so it
+        # reads as nothing to import — Python's DictReader skips an empty row the same way.
+        back = self.import_csv("company,title\r\n\r\nAcme,Analyst\r\n\r\nGlobex,PM\r\n")
+        self.assertNotIn("error", back)
+        self.assertEqual(back["result"], {"imported": 2, "skipped": 0})
+        self.assertEqual([j["company"] for j in back["data"]["jobs"]], ["Acme", "Globex"])
+
 
 if __name__ == "__main__":
     unittest.main()

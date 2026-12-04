@@ -206,8 +206,10 @@ const csvSafe = (v: string): string => (CSV_FORMULA.test(v) ? "'" + v : v);
 const csvUnsafe = (v: string): string => (v.startsWith("'") && CSV_FORMULA.test(v.slice(1)) ? v.slice(1) : v);
 const csvCell = (v: string | number): string => { const s = String(v); return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
 
-/** RFC 4180 CSV, as Python's csv module reads it. */
-function parseCsv(text: string): string[][] {
+/** RFC 4180 CSV, as Python's csv module reads it. Exported only so tests/test_engine_csv.py can compare it
+ *  row for row with Python's csv.reader (Issue #583): a file from another tracker must bring the phone and
+ *  the server the same jobs. importCsv is the app's one caller. */
+export function parseCsv(text: string): string[][] {
   const rows: string[][] = [];
   let row: string[] = [], cell = '', i = 0, quoted = false, started = false;
   while (i < text.length) {
@@ -219,7 +221,11 @@ function parseCsv(text: string): string[][] {
     if (c === '"' && !started) { quoted = true; started = true; i++; continue; }
     if (c === ',') { row.push(cell); cell = ''; started = false; i++; continue; }
     if (c === '\r' || c === '\n') {
-      row.push(cell); rows.push(row); row = []; cell = ''; started = false;
+      // Issue #583: a blank line is no row of cells at all — Python's csv.reader returns [] for one, not
+      // ['']. (importCsv skips either alike: every cell it would read is blank.) The case is named in
+      // tests/test_engine_csv.py, which holds this function to Python's reader row for row.
+      if (started || cell || row.length) { row.push(cell); rows.push(row); } else rows.push([]);
+      row = []; cell = ''; started = false;
       i += c === '\r' && text[i + 1] === '\n' ? 2 : 1; continue;
     }
     cell += c; started = true; i++;
