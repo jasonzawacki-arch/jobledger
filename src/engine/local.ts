@@ -144,9 +144,16 @@ export const parseLocal = (s: string): Date => {
   const [y, m, day] = d.split('-').map(Number), [hh, mm] = t.split(':').map(Number);
   return new Date(y, m - 1, day, hh, mm);
 };
+/** The one rule for a stored day (posted_on, follow_up_on, a contact's last_contacted_on): a real
+ *  calendar day whose year is 2000-2100, so a typo like 0026-12-04 is refused instead of saved as
+ *  overdue forever and written into a nonsense calendar event (Issue #541). Interviews refuse years
+ *  outside the same range in interviewFields, ahead of this call. The twin of _date in
+ *  jobledger/service.py; change the two together. */
 const isDate = (s: string): boolean => {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
-  const [y, m, d] = s.split('-').map(Number), x = new Date(y, m - 1, d);
+  const [y, m, d] = s.split('-').map(Number);
+  if (y < 2000 || y > 2100) return false;
+  const x = new Date(y, m - 1, d);
   return x.getFullYear() === y && x.getMonth() === m - 1 && x.getDate() === d;
 };
 const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -503,9 +510,11 @@ export class Engine {
       const v = o.starts_at;
       if (typeof v !== 'string' || !v.trim()) throw new Bad('Give the interview a date and time');
       const s = v.trim();
-      if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(s) || !isDate(s.slice(0, 10))) throw new Bad('starts_at must be a date and time like 2026-10-24T14:30');
+      if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(s)) throw new Bad('starts_at must be a date and time like 2026-10-24T14:30');
       const y = Number(s.slice(0, 4));
-      if (y < 2000 || y > 2100) throw new Bad('starts_at must be a local date and time like 2026-10-24T14:30');
+      // The year is named before isDate, so a year past 2000-2100 keeps its own wording here (isDate
+      // refuses the same years for every other date field, Issue #541).
+      if (y < 2000 || y > 2100 || !isDate(s.slice(0, 10))) throw new Bad('starts_at must be a local date and time like 2026-10-24T14:30');
       out.starts_at = s.slice(0, 16);
     }
     if ('minutes' in o) {
