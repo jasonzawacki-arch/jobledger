@@ -111,7 +111,15 @@ function toast(msg: string): void {
   });
 }
 const active = () => S.jobs.filter((j) => !j.closed_reason);
-const closed = () => S.jobs.filter((j) => j.closed_reason);
+const closed = (): Job[] => S.jobs.filter((j) => j.closed_reason)
+  .sort((a, b) => (b.closed_at ?? 0) - (a.closed_at ?? 0) || b.id - a.id);
+/** A closed job's line on its card: how long ago it was closed, in whole days — the newest closes
+ *  read first, and every card says how fresh it is ("closed today", "closed 2 days ago"). */
+function closedAgo(at: number | null | undefined): string {
+  if (at == null) return 'closed';
+  const days = Math.floor((Date.now() / 1000 - at) / 86400);
+  return days <= 0 ? 'closed today' : `closed ${plural(days, 'day')} ago`;
+}
 /** Today in the viewer's own calendar, as "YYYY-MM-DD" — the shape every date input holds. */
 const todayIso = (): string => {
   const t = new Date();
@@ -247,7 +255,7 @@ function card(j: Job, draggable: boolean): string {
     : j.next_interview ? `<span class="pill good" title="Next interview">${esc(whenLocal(j.next_interview))}</span>`
     : j.follow_up_due ? '<span class="pill warn">Follow-up due</span>' : '';
   const body = `<button class="cardbody" data-open="${j.id}" aria-label="Open ${esc(j.company)}, ${esc(j.title)}"><span class="ch">${tile(j.company, j.id)}<span><b>${esc(j.company)}</b><small>${esc(j.title)}</small></span></span>
-    <span class="row"><span class="mono mute">${j.closed_reason ? 'closed' : j.days_in_stage + 'd here'}</span>${tag}</span></button>`;
+    <span class="row"><span class="mono mute">${j.closed_reason ? closedAgo(j.closed_at) : j.days_in_stage + 'd here'}</span>${tag}</span></button>`;
   // Req. 9: a per-card Move menu, so a stage change from the board costs two taps on touch devices
   // (open menu, pick stage) and is keyboard-reachable on desktop. Closed cards keep open-only.
   if (!draggable) return `<div class="card" data-open="${j.id}">${body}</div>`;

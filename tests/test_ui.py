@@ -695,6 +695,66 @@ class UI(unittest.TestCase):
         self.assertEqual(order, ["Oldest Due Co", "Middle Due Co", "Newest Due Co", "Fresh Co"])
         self.assertEqual(self.errors, [])
 
+    def test_closed_list_sorts_by_close_time_not_board_order(self):
+        # Issue #487: the closed list leads with what just happened — every closed job sorted by
+        # the time of its own 'closed' event, newest first, ties by id. The open columns keep
+        # their board order (stage, then last stage change), and each closed card carries its
+        # reason plus a short "closed N days ago" line so the reader knows how fresh the close is.
+        import datetime as dt
+        pg = self.page()
+        now = int(dt.datetime.now(dt.timezone.utc).timestamp())
+        day = 86400
+        # id order is the reverse of close-time order, so an order that used the board's own sort
+        # would read Freshest, Middle, Older — the opposite of what the test asserts.
+        def closed_job(id, company, closed_at):
+            return {"id": id, "company": company, "title": "Analyst", "location": "", "pay": "", "url": "",
+                    "posted_on": "", "description": "", "stage": 1, "max_stage": 1, "closed_reason": "rejected",
+                    "follow_up_on": None, "stage_changed_at": now - 30 * day, "created_at": now - 30 * day,
+                    "updated_at": closed_at, "source": ""}
+        def open_job(id, company):
+            return {"id": id, "company": company, "title": "Analyst", "location": "", "pay": "", "url": "",
+                    "posted_on": "", "description": "", "stage": 0, "max_stage": 0, "closed_reason": None,
+                    "follow_up_on": None, "stage_changed_at": now - 30 * day, "created_at": now - 30 * day,
+                    "updated_at": now - 30 * day, "source": ""}
+        jobs = [
+            closed_job(1, "Freshest close", now - 2 * day),
+            closed_job(2, "Middle close", now - 5 * day),
+            closed_job(3, "Older close", now - 10 * day),
+            open_job(4, "Open Saved A"),
+            open_job(5, "Open Saved B"),
+        ]
+        events = [
+            {"id": 1, "job_id": 1, "at": now - 2 * day, "kind": "closed", "text": "Rejected."},
+            {"id": 2, "job_id": 2, "at": now - 5 * day, "kind": "closed", "text": "Rejected."},
+            {"id": 3, "job_id": 3, "at": now - 10 * day, "kind": "closed", "text": "Rejected."},
+            {"id": 4, "job_id": 4, "at": now - 30 * day, "kind": "created", "text": "Saved the posting."},
+            {"id": 5, "job_id": 5, "at": now - 30 * day, "kind": "created", "text": "Saved the posting."},
+        ]
+        self.assertEqual(self.s.call("POST", "/api/restore",
+                                     {"app": "jobledger", "version": 1, "jobs": jobs, "events": events})[0], 200)
+        pg.reload(); pg.wait_for_selector(".board")
+        # open columns keep their board order (stage, then last stage change, then id descending)
+        self.assertEqual(
+            pg.eval_on_selector_all("[data-col='0'] .card b", "els => els.map((e) => e.textContent)"),
+            ["Open Saved B", "Open Saved A"],
+        )
+        # the closed list leads with the freshest close, not the highest id
+        pg.click("[data-toggle-closed]")
+        order = pg.eval_on_selector_all(".closed-list .card b", "els => els.map((e) => e.textContent)")
+        self.assertEqual(order, ["Freshest close", "Middle close", "Older close"])
+        # each card carries its reason (spelled out, not just a colour) and a "closed N days ago" line
+        rows = pg.eval_on_selector_all(".closed-list .card", """els => els.map((e) => ({
+          company: e.querySelector('b').textContent,
+          pill: (e.querySelector('.pill') || {}).textContent || '',
+          line: (e.querySelector('.row .mono') || {}).textContent || '',
+        }))""")
+        by_company = {r["company"]: r for r in rows}
+        self.assertEqual(by_company["Freshest close"]["pill"], "Rejected")
+        self.assertEqual(by_company["Freshest close"]["line"], "closed 2 days ago")
+        self.assertEqual(by_company["Middle close"]["line"], "closed 5 days ago")
+        self.assertEqual(by_company["Older close"]["line"], "closed 10 days ago")
+        self.assertEqual(self.errors, [])
+
     def test_drag_and_drop(self):
         pg = self.page()
         self.add(pg, "Dragco", "Analyst")

@@ -109,12 +109,18 @@ class Tracker:
             raise ValidationError("stage must be a number from 0 to 4")
         return stage
 
-    def _view(self, r, last_at: Optional[float] = None) -> dict:
+    def _view(self, r, last_at: Optional[float] = None, closed_at: Optional[float] = None) -> dict:
         now = self.clock()
         if last_at is None:
             row = self.db.conn.execute("SELECT MAX(at) FROM events WHERE job_id = ?", (r["id"],)).fetchone()
             last_at = row[0] or r["created_at"]
         closed = r["closed_reason"] is not None
+        # Issue #487: the time of the job's own 'closed' event, so the closed list can lead with the
+        # most recently closed job. list_jobs already has the MAX(at) from a subquery; the fallback
+        # query keeps a single job view (get_job) honest. Open jobs never need it.
+        if closed_at is None and closed:
+            row = self.db.conn.execute("SELECT MAX(at) FROM events WHERE job_id = ? AND kind = 'closed'", (r["id"],)).fetchone()
+            closed_at = row[0] if row else None
         idle_days = int((now - last_at) // DAY)
         due, remind = False, None
         nxt = self._next_interview(r["id"]) if not closed else None
@@ -132,7 +138,7 @@ class Tracker:
             "id": r["id"], "company": r["company"], "title": r["title"], "location": r["location"], "pay": r["pay"],
             "url": r["url"], "posted_on": r["posted_on"], "description": r["description"], "source": r["source"],
             "stage": r["stage"], "stage_name": STAGES[r["stage"]], "max_stage": r["max_stage"],
-            "closed_reason": r["closed_reason"], "follow_up_on": r["follow_up_on"],
+            "closed_reason": r["closed_reason"], "closed_at": closed_at, "follow_up_on": r["follow_up_on"],
             "reminder_on": remind, "reminder_is_nudge": bool(remind) and not r["follow_up_on"], "next_interview": nxt,
             "days_in_stage": int((now - r["stage_changed_at"]) // DAY), "idle_days": idle_days, "follow_up_due": due,
             "created_at": r["created_at"], "updated_at": r["updated_at"],
@@ -320,12 +326,16 @@ class Tracker:
 
     def list_jobs(self, include_closed: bool = False) -> list[dict]:
         with self.db.lock:
+            # Issue #487: closed_at is the timestamp of the job's own 'closed' event, so a closed list
+            # can lead with the most recently closed job rather than reusing the open board's order.
             rows = self.db.conn.execute(
-                "SELECT j.*, (SELECT MAX(at) FROM events e WHERE e.job_id = j.id) AS last_at FROM jobs j"
+                "SELECT j.*, (SELECT MAX(at) FROM events e WHERE e.job_id = j.id) AS last_at,"
+                " (SELECT MAX(at) FROM events e WHERE e.job_id = j.id AND e.kind = 'closed') AS closed_at"
+                " FROM jobs j"
                 + ("" if include_closed else " WHERE closed_reason IS NULL")
                 + " ORDER BY stage, stage_changed_at DESC, id DESC"
             ).fetchall()
-            jobs = [self._view(r, r["last_at"] or r["created_at"]) for r in rows]
+            jobs = [self._view(r, r["last_at"] or r["created_at"], r["closed_at"]) for r in rows]
             # The board card offers the two most frequent maintenance taps (Issue #46), and the contact one
             # is only there for a job that has someone on it — so listed jobs carry their people, oldest
             # first, in the same shape get_job returns. One query for the whole board, not one per job.
