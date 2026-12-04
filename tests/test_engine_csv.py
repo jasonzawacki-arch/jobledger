@@ -1,4 +1,5 @@
-"""The phone engine's CSV export and import (src/engine/local.ts) keep a job's posting text (Issue #169).
+"""The phone engine's CSV export and import (src/engine/local.ts) keep a job's posting text (Issue #169),
+its furthest stage and its days in stage (Issue #418).
 Runs the TypeScript in Node, like tests/test_matcher_parity.py. Skipped when Node is not installed."""
 import csv, io, json, shutil, subprocess, unittest
 from pathlib import Path
@@ -125,6 +126,77 @@ class CsvRoundTrip(unittest.TestCase):
     def test_a_created_utc_after_now_is_held_to_now(self):
         back = self.import_csv("company,title,created_utc\r\nAcme,Analyst,2027-02-01 08:00\r\n")
         self.assertEqual(back["data"]["jobs"][0]["created_at"], T0)
+
+    def test_furthest_stage_keeps_the_funnel(self):
+        # Issue #418: a job that reached Interview and came back to Applied is counted at Interview in
+        # Pulse's 'reached' funnel; without the column it came back counting only as far as Applied.
+        back = self.import_csv("company,title,stage,furthest_stage\r\nAcme,Analyst,Applied,Interview\r\n")
+        self.assertNotIn("error", back)
+        row = back["data"]["jobs"][0]
+        self.assertEqual((row["stage"], row["max_stage"]), (1, 3))
+        pulse = self.run_engine({"method": "pulse", "data": back["data"]})[0]["result"]
+        self.assertEqual(pulse["reached"], [1, 1, 1, 1, 0])
+
+    def test_a_blank_furthest_stage_is_the_stage_itself(self):
+        # an export writes furthest_stage for every job, so a blank cell (or no column at all, as in an
+        # export from before the column existed) means the job never went past where it is now
+        back = self.import_csv("company,title,stage,furthest_stage\r\nAcme,Analyst,Screen,\r\nGlobex,PM,Saved,\r\nNew,One,Interview\r\n")
+        self.assertNotIn("error", back)
+        rows = {r["company"]: r for r in back["data"]["jobs"]}
+        self.assertEqual({c: (rows[c]["stage"], rows[c]["max_stage"]) for c in rows},
+                         {"Acme": (2, 2), "Globex": (0, 0), "New": (3, 3)})
+
+    def test_a_furthest_stage_below_the_stage_or_not_a_stage_is_refused(self):
+        for text, want in (
+            ("company,title,stage,furthest_stage\r\nAcme,Analyst,Interview,Applied\r\n", "Row 2: Furthest stage cannot be before the stage"),
+            ("company,title,stage,furthest_stage\r\nAcme,Analyst,Applied,Manager\r\n", "Row 2: Furthest stage is not one of Saved, Applied, Screen, Interview, Offer"),
+            ("company,title,stage,furthest_stage\r\nGood,Row,Saved,Saved\r\nAcme,Analyst,Offer,Screen\r\n", "Row 3: Furthest stage cannot be before the stage"),
+        ):
+            back = self.import_csv(text)
+            self.assertEqual(back.get("error"), want)
+            self.assertEqual(back["data"]["jobs"], [])
+
+    def test_days_in_stage_sets_when_the_stage_changed(self):
+        back = self.import_csv("company,title,stage,days_in_stage\r\nAcme,Analyst,Screen,12\r\nGlobex,PM,Applied,0\r\n")
+        self.assertNotIn("error", back)
+        rows = {r["company"]: r for r in back["data"]["jobs"]}
+        self.assertEqual(rows["Acme"]["stage_changed_at"], T0 - 12 * 86400)
+        self.assertEqual(rows["Globex"]["stage_changed_at"], T0)
+        view = {r["company"]: r for r in self.run_engine({"method": "listJobs", "data": back["data"], "args": [True]})[0]["result"]}
+        self.assertEqual((view["Acme"]["days_in_stage"], view["Globex"]["days_in_stage"]), (12, 0))
+
+    def test_days_in_stage_never_lands_after_now(self):
+        # a negative cell (a file from a phone whose clock ran ahead) would put the stage change after
+        # now; it is held to now, so the job shows no days here rather than a stage in the future
+        back = self.import_csv("company,title,days_in_stage\r\nAcme,Analyst,-5\r\n")
+        self.assertNotIn("error", back)
+        self.assertEqual(back["data"]["jobs"][0]["stage_changed_at"], T0)
+
+    def test_a_non_numeric_days_in_stage_is_refused_naming_the_column(self):
+        for cell in ("soon", "3 days", "1e3", "1.2.3"):
+            back = self.import_csv(f"company,title,days_in_stage\r\nAcme,Analyst,{cell}\r\n")
+            self.assertEqual(back.get("error"), "Row 2: Days in stage must be a number of days like 30", cell)
+            self.assertEqual(back["data"]["jobs"], [])
+
+    def test_export_then_import_keeps_the_reached_funnel_and_days_here(self):
+        old = T0 - 40 * 86400
+        started = data(
+            job(company="Back", stage=1, max_stage=3, created_at=old, stage_changed_at=T0 - 25 * 86400),
+            job(id=2, company="Closed", title="Dev", stage=3, max_stage=4, closed_reason="withdrawn",
+                created_at=old, stage_changed_at=T0 - 7 * 86400),
+            job(id=3, company="Fresh", stage=0, max_stage=0, created_at=T0, stage_changed_at=T0),
+        )
+        pulse = lambda d: self.run_engine({"method": "pulse", "data": d})[0]["result"]
+        days = lambda d: {r["company"]: r["days_in_stage"]
+                          for r in self.run_engine({"method": "listJobs", "data": d, "args": [True]})[0]["result"]}
+        back = self.import_csv(self.run_engine({"method": "exportCsv", "data": started})[0]["result"])
+        self.assertNotIn("error", back)
+        self.assertEqual(back["result"], {"imported": 3, "skipped": 0})
+        self.assertEqual(pulse(started)["reached"], [3, 2, 2, 2, 1])
+        self.assertEqual(pulse(back["data"])["reached"], pulse(started)["reached"])
+        self.assertEqual(days(back["data"]), days(started))
+        self.assertEqual(days(started), {"Back": 25, "Closed": 7, "Fresh": 0})
+
 
 if __name__ == "__main__":
     unittest.main()
