@@ -79,11 +79,8 @@ class PhoneToolbar(unittest.TestCase):
         self.assertEqual(d.get("min-height"), "48px",
                          "the Add job target must clear the 48dp phone floor")
 
-    def test_phone_form_fields_have_a_48px_floor_without_resizing_textareas(self):
-        required = (
-            'input[type="text"]', 'input[type="date"]', 'input[type="datetime-local"]',
-            'input[type="url"]', 'input[type="email"]', 'input[type="search"]', 'select',
-        )
+    def test_phone_form_fields_have_a_48px_floor(self):
+        required = ('input:not([type="checkbox"])', "select", "textarea")
         rules = {}
         for selector, body in re.findall(r"([^{}]+)\{([^{}]*)\}", self.phone):
             for item in selector.split(","):
@@ -100,11 +97,6 @@ class PhoneToolbar(unittest.TestCase):
                         declarations[key.strip()] = value.strip()
             self.assertEqual(declarations.get("min-height"), "48px",
                              "%s must have a 48px phone floor" % selector)
-        textarea_rules = rules.get("textarea", [])
-        self.assertFalse(any(re.search(r"(?:^|;)\s*min-height\s*:", body)
-                             for body in textarea_rules),
-                             "phone rules must leave textarea row height unchanged")
-
     def test_phone_text_controls_keep_sixteen_pixel_font_to_prevent_zoom(self):
         base = decls(self.css, "input, select, textarea")
         self.assertIsNotNone(base)
