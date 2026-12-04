@@ -1,7 +1,7 @@
 import { api, ApiError, getAiKey, getToken, setAiKey, setToken } from './api';
 import { dataKept } from './engine/store';
 import { FREE_JOB_CAP, isPro, restoreGateMessage } from './pro';
-import { CLOSED_LABEL, Job, Match, Pulse, Rewrite, SOURCES, STAGES } from './types';
+import { CLOSED_LABEL, Contact, Interview, Job, Match, Pulse, Rewrite, SOURCES, STAGES } from './types';
 import { checkForUpdate, snoozeVersion, ReleaseInfo } from './update';
 import { calLink, esc, fullDate, haptic, userTimeZone, isoDay, plural, safeUrl, shortDate, tile, whenLocal } from './util';
 
@@ -96,6 +96,9 @@ const toastEl = document.getElementById('toast') as HTMLElement;
 const stColor = (i: number) => `var(--st${i})`;
 let toastTimer: number | undefined;
 let toastFrame: number | undefined;
+/** Issue #408: how long an Undo stays offered. Long enough to notice the removal and tap Undo, short
+ *  enough that a stale action never lingers over the page. */
+const TOAST_UNDO_MS = 10_000;
 /* Issue #112: a role=status live region is announced only when its content changes, so the
    second of two identical messages ('Saved.', 'Saved.') went unspoken, and a message that
    replaced one still on screen could be swallowed with it. Clear the region now and set the
@@ -103,8 +106,11 @@ let toastFrame: number | undefined;
    The pending frame is cancelled per call (a burst shows its last message) and the dismiss
    timer is cleared before the new one is armed, so no earlier call can cut a message short.
    The region is hidden while it is empty and shown in the same frame that sets its text, so
-   a box with no words in it is never painted. */
-function toast(msg: string): void {
+   a box with no words in it is never painted.
+   Issue #408: a message may carry one action (Undo). It is a real <button> inside the same polite
+   region — focusable and keyboard-operable — held for the undo window and removed with the toast,
+   so a dismissed message never leaves an invisible button in the tab order. */
+function toast(msg: string, action?: { label: string; run: () => void }): void {
   clearTimeout(toastTimer);
   if (toastFrame !== undefined) window.cancelAnimationFrame(toastFrame);
   toastEl.classList.remove('on');
@@ -112,8 +118,22 @@ function toast(msg: string): void {
   toastFrame = window.requestAnimationFrame(() => {
     toastFrame = undefined;
     toastEl.textContent = msg;
+    if (action) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'toast-act';
+      b.dataset.toastAct = '';
+      b.textContent = action.label;
+      // One action per message: a second tap on a still-armed Undo must not restore twice.
+      b.addEventListener('click', () => { b.disabled = true; action.run(); });
+      toastEl.appendChild(b);
+    }
     toastEl.classList.add('on');
-    toastTimer = window.setTimeout(() => toastEl.classList.remove('on'), Math.max(2200, msg.length * 45));
+    const hold = action ? Math.max(TOAST_UNDO_MS, msg.length * 45) : Math.max(2200, msg.length * 45);
+    toastTimer = window.setTimeout(() => {
+      toastEl.classList.remove('on');
+      toastEl.querySelector('[data-toast-act]')?.remove();
+    }, hold);
   });
 }
 const active = () => S.jobs.filter((j) => !j.closed_reason);
@@ -413,7 +433,9 @@ function jobForm(j: Job | null): string {
 function contactsPanel(j: Job): string {
   const list = (j.contacts ?? []).map((c) => `<div class="fu" data-contact-row="${c.id}" tabindex="-1"><span><b>${esc(c.name)}</b>${c.role ? ` <span class="mute">· ${esc(c.role)}</span>` : ''}<br><small class="mute">${c.email ? `<a class="job-link" href="mailto:${esc(c.email)}">${esc(c.email)}</a>` : 'no email'} · ${c.last_contacted_on ? 'last contact ' + esc(isoDay(c.last_contacted_on)) : 'not contacted yet'}</small></span>
     <span class="btns"><button class="btn" data-contacted="${c.id}">Contacted today</button><button class="btn danger" data-del-contact="${c.id}" aria-label="Remove ${esc(c.name)}">Remove</button></span></div>`).join('');
-  return `<section class="panel"><h3>People</h3>${list || '<div class="empty">Add the recruiter or hiring manager so you can find them later.</div>'}
+  // Issue #408: the section carries data-panel and is a focus stop, so focus lands on the people
+  // list after a remove or an Undo re-renders the row away, instead of dropping to <body>.
+  return `<section class="panel" data-panel="contacts" tabindex="-1"><h3>People</h3>${list || '<div class="empty">Add the recruiter or hiring manager so you can find them later.</div>'}
     ${S.duplicateContact ? `<p class="err contact-duplicate" role="alert">Already added: ${esc(S.duplicateContact.name)} <button class="btn" type="button" data-contact-open="${S.duplicateContact.id}">Open</button></p>` : ''}
     <form data-contact-form class="grid2"><label class="f">Name<input name="name" required maxlength="120"></label><label class="f">Role<input name="role" maxlength="120" placeholder="Recruiter"></label>
       <label class="f">Email<input name="email" type="email" maxlength="200"></label><label class="f">Last contacted<input name="last_contacted_on" type="date"></label>
@@ -429,7 +451,8 @@ function interviewsPanel(j: Job): string {
     return `<div class="fu${iv.past ? ' past' : ''}"><span><b>${esc(iv.label || 'Interview')}</b><br><small class="mute">${esc(whenLocal(iv.starts_at))} · ${iv.minutes} min${place ? ' · ' + place : ''}${iv.past ? ' · done' : ''}</small></span>
       <span class="btns">${nudge}${cal}<button class="btn danger" data-del-interview="${iv.id}" aria-label="Remove ${esc(iv.label || 'interview')}">Remove</button></span></div>`;
   }).join('');
-  return `<section class="panel"><h3>Interviews</h3>${list || '<div class="empty">No interviews scheduled yet.</div>'}
+  // Issue #408: same as the people panel — the section is the focus stop a remove or Undo returns to.
+  return `<section class="panel" data-panel="interviews" tabindex="-1"><h3>Interviews</h3>${list || '<div class="empty">No interviews scheduled yet.</div>'}
     <form data-interview-form class="grid2"><label class="f">Date and time<input name="starts_at" type="datetime-local" required value="${esc(nextInterviewAt())}"></label>
       <label class="f">Length<select name="minutes">${[30, 45, 60, 90, 120].map((m) => `<option value="${m}" ${m === 45 ? 'selected' : ''}>${m} min</option>`).join('')}</select></label>
       <label class="f">What<input name="label" maxlength="120" placeholder="Phone screen with Dana"></label>
@@ -722,6 +745,9 @@ function gate(): string {
 let focusNext: (() => void) | null = null;
 const focusView = (): void => { focusNext = () => viewEl.focus(); };
 const focusSelector = (sel: string): void => { focusNext = () => document.querySelector<HTMLElement>(sel)?.focus(); };
+/* Issue #408: after a remove or an Undo the row that held focus is re-rendered away, so focus lands
+   on the panel the record belonged to rather than falling to <body>. */
+const focusPanel = (which: 'contacts' | 'interviews'): void => focusSelector(`[data-panel="${which}"]`);
 /* Issue #413: closing the Add job or Edit details form (Cancel or Escape) hands focus back to the button that opened it. */
 function closeForm(): void {
   focusSelector(S.form === 'edit' ? '[data-edit]' : '[data-add]');
@@ -772,6 +798,28 @@ async function moveTo(id: number, stage: number): Promise<void> {
   markHintSeen(); // Issue #76: a move from the board also retires the how-to hint
   const j = await guard(() => api.move(id, stage));
   if (j) { setDetail(j); toast(`Moved to ${STAGES[stage]}.`); haptic('tick'); } // H-3: a stage move is a light tick
+  await reload();
+}
+/* Issue #408: a removal puts the record back with the id it had and every field it carried, so a
+   line that named the person, an interview already on a calendar, or a link shared in chat still
+   points at the same thing. The job it belongs to is the one it came from, not whatever is on screen,
+   so an edit made between the remove and the Undo is kept and the record still returns. */
+async function undoContact(jobId: number, gone: Contact): Promise<void> {
+  const j = await guard(() => api.putBackContact(jobId, gone));
+  if (j) {
+    if (S.sel === jobId) setDetail(j);
+    toast('Contact put back.');
+    focusPanel('contacts');
+  }
+  await reload();
+}
+async function undoInterview(jobId: number, gone: Interview): Promise<void> {
+  const j = await guard(() => api.putBackInterview(jobId, gone));
+  if (j) {
+    if (S.sel === jobId) setDetail(j);
+    toast('Interview put back.');
+    focusPanel('interviews');
+  }
   await reload();
 }
 /* Issue #19: render() replaces the board DOM, so a focused Move button or menu
@@ -891,7 +939,20 @@ document.addEventListener('click', async (ev) => {
     if (j) { setDetail(j); toast('Marked contacted today.'); haptic('confirm'); } // H-2: "Contacted today"
     await reload(); return;
   }
-  else if (d.delContact && S.sel !== null) { const j = await guard(() => api.delContact(S.sel!, Number(d.delContact))); if (j) setDetail(j); await reload(); return; }
+  else if (d.delContact && S.sel !== null) {
+    // Issue #408: the record is captured before the delete so Undo can put it back whole. The toast
+    // is the same polite live region as every other message, now carrying an Undo button; focus
+    // lands on the people panel, where the reader just was.
+    const jobId = S.sel, gone = (S.detail?.contacts ?? []).find((c) => c.id === Number(d.delContact));
+    const j = await guard(() => api.delContact(jobId, Number(d.delContact)));
+    if (j) {
+      setDetail(j);
+      if (gone) toast('Contact removed.', { label: 'Undo', run: () => { void undoContact(jobId, gone); } });
+      else toast('Contact removed.');
+    }
+    focusPanel('contacts');
+    await reload(); return;
+  }
   else if (d.delPrep && S.sel !== null) { const j = await guard(() => api.delPrep(S.sel!, Number(d.delPrep))); if (j) setDetail(j); render(); return; }
   else if (d.prepDefaults !== undefined && S.sel !== null) { const j = await guard(() => api.defaultPrep(S.sel!)); if (j) setDetail(j); render(); return; }
   else if (d.draft !== undefined) S.draft = true;
@@ -916,7 +977,19 @@ document.addEventListener('click', async (ev) => {
   else if (d.keyRemove !== undefined) { setAiKey(''); S.rewrites = {}; toast('Key removed.'); }
   else if (d.exportCsv !== undefined) { if (await guard(async () => { await api.download('/api/export.csv', downloadName('export', todayIso(), S.jobs.length)); return true; })) toast('Spreadsheet downloaded.'); return; }
   else if (d.usePhone !== undefined) { (window as unknown as { __JL_CONNECT__?: { useThisPhone: () => void } }).__JL_CONNECT__?.useThisPhone(); location.reload(); return; }
-  else if (d.delInterview && S.sel !== null) { const j = await guard(() => api.delInterview(S.sel!, Number(d.delInterview))); if (j) { setDetail(j); toast('Interview removed.'); await reload(); } return; }
+  else if (d.delInterview && S.sel !== null) {
+    // Issue #408: same as the people panel — capture what is leaving, offer Undo, land focus back on
+    // the interviews panel.
+    const jobId = S.sel, gone = (S.detail?.interviews ?? []).find((iv) => iv.id === Number(d.delInterview));
+    const j = await guard(() => api.delInterview(jobId, Number(d.delInterview)));
+    if (j) {
+      setDetail(j);
+      if (gone) toast('Interview removed.', { label: 'Undo', run: () => { void undoInterview(jobId, gone); } });
+      else toast('Interview removed.');
+    }
+    focusPanel('interviews');
+    await reload(); return;
+  }
   else if (d.fillLink !== undefined) { await fillFromLink(t as HTMLButtonElement); return; }
   else if (d.pastePosting !== undefined) {
     const ta = t.closest('form')?.querySelector('textarea[name=description]') as HTMLTextAreaElement | null;

@@ -1,4 +1,4 @@
-import type { Job, Match, Pulse, Rewrite } from './types';
+import type { Contact, Interview, Job, Match, Pulse, Rewrite } from './types';
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) { super(message); }
@@ -51,8 +51,19 @@ export const api = {
   addContact: (id: number, d: Record<string, unknown>) => json<Job>('POST', `/api/jobs/${id}/contacts`, d),
   updateContact: (id: number, cid: number, d: Record<string, unknown>) => json<Job>('PATCH', `/api/jobs/${id}/contacts/${cid}`, d),
   delContact: (id: number, cid: number) => json<Job>('DELETE', `/api/jobs/${id}/contacts/${cid}`),
+  // Issue #408: Undo after a removal puts the same person back — the id is what lets the phone
+  // engine restore the row the removal deleted (a build that ignores id, such as the plain server,
+  // just hands the person a fresh one; nothing else about the row changes).
+  putBackContact: (jobId: number, c: Contact) => json<Job>('POST', `/api/jobs/${jobId}/contacts`, {
+    id: c.id, name: c.name, role: c.role, email: c.email, last_contacted_on: c.last_contacted_on,
+  }),
   addInterview: (id: number, d: Record<string, unknown>) => json<Job>('POST', `/api/jobs/${id}/interviews`, d),
   delInterview: (id: number, iid: number) => json<Job>('DELETE', `/api/jobs/${id}/interviews/${iid}`),
+  // Issue #408: the interview's id goes back with it, and the view-only fields (past, calendar_link)
+  // stay out of the request — only the four saved fields travel, exactly as on the first add.
+  putBackInterview: (jobId: number, iv: Interview) => json<Job>('POST', `/api/jobs/${jobId}/interviews`, {
+    id: iv.id, starts_at: iv.starts_at, minutes: iv.minutes, label: iv.label, place: iv.place,
+  }),
   addPrep: (id: number, text: string) => json<Job>('POST', `/api/jobs/${id}/prep`, { text }),
   defaultPrep: (id: number) => json<Job>('POST', `/api/jobs/${id}/prep/defaults`),
   setPrep: (id: number, pid: number, done: boolean) => json<Job>('PATCH', `/api/jobs/${id}/prep/${pid}`, { done }),

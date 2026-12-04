@@ -1742,6 +1742,118 @@ class UI(unittest.TestCase):
         self.assertEqual(pg.inner_text("#toast"), "Resume saved.")
         self.assertEqual(self.errors, [])
 
+    # Issue #408: removing a contact (which holds a follow-up email) or an interview sits beside
+    # a 48px button on a phone, so a stray tap must be reversible. Both show a polite toast with
+    # an Undo that puts the record back with its original id and every field. The toast is a
+    # polite live region — role=status, aria-live=polite — and the Undo is a real <button> inside
+    # it, focusable and keyboard-operable. After either a remove or an Undo, focus goes to the
+    # panel of the record it came from: render() replaces #view, dropping focus to <body> else.
+    def test_removing_a_contact_or_an_interview_offers_undo(self):
+        pg = self.page()
+        self.add(pg, "Undo Co", "Analyst")
+        pg.click(".card >> text=Undo Co")
+        pg.wait_for_selector("[data-contact-form]")
+        pg.fill("[data-contact-form] input[name=name]", "Dana Lee")
+        pg.fill("[data-contact-form] input[name=role]", "Recruiter")
+        pg.fill("[data-contact-form] input[name=email]", "dana@example.com")
+        pg.fill("[data-contact-form] input[name=last_contacted_on]", "2026-12-01")
+        pg.click("[data-contact-form] button")
+        pg.wait_for_selector("text=Dana Lee")
+        before = self.listed("Undo Co")["contacts"]
+        self.assertEqual(len(before), 1)
+        contact_id = before[0]["id"]
+
+        pg.click("[data-del-contact]")
+        pg.wait_for_function("document.getElementById('toast').textContent.startsWith('Contact removed.')")
+        self.assertEqual(self.listed("Undo Co")["contacts"], [])
+        # the toast is a polite live region with a focusable Undo inside
+        self.assertEqual(pg.get_attribute("#toast", "role"), "status")
+        self.assertEqual(pg.get_attribute("#toast", "aria-live"), "polite")
+        undo = pg.locator("#toast [data-toast-act]")
+        undo.wait_for()
+        self.assertEqual(undo.inner_text(), "Undo")
+        self.assertEqual(undo.evaluate("e => e.tagName"), "BUTTON")
+        # focus moved to the people panel, not to <body>
+        self.assertEqual(pg.evaluate("document.activeElement.dataset.panel"), "contacts")
+        undo.click()
+        pg.wait_for_function("() => fetch('/api/jobs').then((r) => r.json())"
+                             ".then((js) => (js.find((x) => x.company === 'Undo Co').contacts || []).length === 1)")
+        restored = self.listed("Undo Co")["contacts"][0]
+        self.assertEqual(restored["id"], contact_id)
+        self.assertEqual(restored["name"], "Dana Lee")
+        self.assertEqual(restored["role"], "Recruiter")
+        self.assertEqual(restored["email"], "dana@example.com")
+        self.assertEqual(restored["last_contacted_on"], "2026-12-01")
+        # after the Undo re-renders the row back in, focus is back on the people panel too
+        self.assertEqual(pg.evaluate("document.activeElement.dataset.panel"), "contacts")
+
+        # An interview round-trips the same way, with every saved field preserved.
+        pg.fill("[data-interview-form] input[name=starts_at]", "2031-05-06T14:30")
+        pg.select_option("[data-interview-form] select[name=minutes]", "45")
+        pg.fill("[data-interview-form] input[name=label]", "Phone screen with Dana")
+        pg.fill("[data-interview-form] input[name=place]", "https://meet.example/abc")
+        pg.click("[data-interview-form] button[type=submit]")
+        pg.wait_for_selector("text=Phone screen with Dana")
+        job_id = self.listed("Undo Co")["id"]
+        iv_id = json.loads(self.s.call("GET", "/api/jobs/%d" % job_id)[1])["interviews"][0]["id"]
+        pg.click("[data-del-interview]")
+        pg.wait_for_function("document.getElementById('toast').textContent.startsWith('Interview removed.')")
+        self.assertEqual(self.listed("Undo Co")["interviews"], [])
+        undo2 = pg.locator("#toast [data-toast-act]")
+        undo2.wait_for()
+        self.assertEqual(undo2.inner_text(), "Undo")
+        self.assertEqual(pg.evaluate("document.activeElement.dataset.panel"), "interviews")
+        undo2.click()
+        pg.wait_for_function("() => fetch('/api/jobs').then((r) => r.json())"
+                             ".then((js) => (js.find((x) => x.company === 'Undo Co').interviews || []).length === 1)")
+        restored_iv = json.loads(self.s.call("GET", "/api/jobs/%d" % job_id)[1])["interviews"][0]
+        self.assertEqual(restored_iv["id"], iv_id)
+        self.assertEqual(restored_iv["starts_at"], "2031-05-06T14:30")
+        self.assertEqual(restored_iv["minutes"], 45)
+        self.assertEqual(restored_iv["label"], "Phone screen with Dana")
+        self.assertEqual(restored_iv["place"], "https://meet.example/abc")
+        self.assertEqual(pg.evaluate("document.activeElement.dataset.panel"), "interviews")
+        self.assertEqual(self.errors, [])
+
+    # Issue #408: the Undo restores the record it captured, not the whole job's state. If the
+    # job is edited between the remove and the tap (a second person added, a note logged on
+    # another tab or device), the edit is kept and the Undo still puts the removed record back
+    # with its original id and every field. The out-of-band edit goes through the API rather
+    # than the UI: both are legitimate ways a job changes between two taps, and only the API
+    # leaves the polite toast with its Undo still armed for the tap this test is about.
+    def test_undo_after_the_job_was_edited_in_between(self):
+        pg = self.page()
+        self.add(pg, "Undo2 Co", "Analyst")
+        pg.click(".card >> text=Undo2 Co")
+        pg.wait_for_selector("[data-contact-form]")
+        pg.fill("[data-contact-form] input[name=name]", "Dana Lee")
+        pg.fill("[data-contact-form] input[name=email]", "dana@example.com")
+        pg.click("[data-contact-form] button")
+        pg.wait_for_selector("text=Dana Lee")
+        job_id = self.listed("Undo2 Co")["id"]
+        lost_id = self.listed("Undo2 Co")["contacts"][0]["id"]
+        pg.click("[data-del-contact]")
+        pg.wait_for_function("document.getElementById('toast').textContent.startsWith('Contact removed.')")
+        self.assertEqual(self.listed("Undo2 Co")["contacts"], [])
+        # Edit the job in between, out of band: a second person, and a note.
+        self.assertEqual(self.s.call("POST", "/api/jobs/%d/contacts" % job_id, {"name": "Eli Ruiz", "email": "eli@example.com"})[0], 201)
+        self.assertEqual(self.s.call("POST", "/api/jobs/%d/notes" % job_id, {"text": "Dana is back on the team"})[0], 201)
+        # The Undo is still armed in the polite toast; tapping it puts Dana back with the same id,
+        # her fields intact, and leaves the added person and the note alone.
+        pg.click("#toast [data-toast-act]")
+        pg.wait_for_function("() => fetch('/api/jobs').then((r) => r.json())"
+                             ".then((js) => (js.find((x) => x.company === 'Undo2 Co').contacts || []).length === 2)")
+        people = self.listed("Undo2 Co")["contacts"]
+        self.assertEqual(len(people), 2)
+        dana = next(p for p in people if p["name"] == "Dana Lee")
+        eli = next(p for p in people if p["name"] == "Eli Ruiz")
+        self.assertEqual(dana["id"], lost_id)
+        self.assertEqual(dana["email"], "dana@example.com")
+        self.assertNotEqual(eli["id"], lost_id)
+        job = json.loads(self.s.call("GET", "/api/jobs/%d" % job_id)[1])
+        self.assertIn("Dana is back on the team", [e["text"] for e in job["events"]])
+        self.assertEqual(self.errors, [])
+
     @unittest.skipUnless(SHOTS, "set JL_SHOTS=dir to save screenshots")
     def test_screenshots(self):
         from jobledger.__main__ import load_demo

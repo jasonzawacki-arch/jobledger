@@ -363,3 +363,10 @@ a.btn:not(.job-link) { color: var(--ink); } a.btn { display: inline-flex; align-
   button:focus-visible, a:focus-visible,
   input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
 }
+
+/* Issue #408: the polite toast can carry an Undo action. The message keeps the live region's
+   plain text; the button is a real <button> so it is focusable, and only it re-enables pointer
+   events so the container's pointer-events:none never blocks a tap meant for the page below. */
+.toast-act { margin-left: 10px; padding: 4px 10px; border: 1px solid currentColor; background: transparent; border-radius: 8px; font: inherit; font-weight: 600; color: inherit; pointer-events: auto; }
+.toast-act:focus-visible { outline: 2px solid var(--bg); outline-offset: 2px; }
+@media (max-width: 560px) { .toast-act { min-height: 48px; min-width: 48px; display: inline-flex; align-items: center; justify-content: center; } }

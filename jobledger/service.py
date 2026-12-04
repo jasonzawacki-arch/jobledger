@@ -45,6 +45,19 @@ IMPORT_LABELS = {"company": "Company", "title": "Title", "location": "Location",
                  "stage": "Stage", "status": "Status", "follow_up_on": "Follow up on"}
 
 
+def keep_given_id(want, taken) -> Optional[int]:
+    """Issue #408: the id a caller passed on an add, if it is a whole positive number and nothing
+    else in the table holds it. Only Undo passes one — the record it is putting back was just
+    deleted, so the id is normally free; anything else falls back to the autoincrement, so a
+    corrupt id can never overwrite an unrelated record. The twin of keepGivenId in
+    src/engine/local.ts; change the two together."""
+    if isinstance(want, bool) or not isinstance(want, int):
+        return None
+    if want < 1:
+        return None
+    return want if not taken(want) else None
+
+
 class ValidationError(ValueError):
     pass
 
@@ -278,8 +291,17 @@ class Tracker:
         f = self._interview_fields(d)
         with self.db.lock:
             self._row(job_id)
-            self.db.conn.execute("INSERT INTO interviews (job_id, starts_at, minutes, label, place) VALUES (?, ?, ?, ?, ?)",
-                                 (job_id, f["starts_at"], f.get("minutes", 60), f.get("label", ""), f.get("place", "")))
+            # Issue #408: Undo puts the interview back with its original id. Only Undo passes one; a
+            # caller that races an add onto the same id falls back to the autoincrement (keep_given_id),
+            # so the id can never overwrite another record.
+            want = d.get("id") if isinstance(d, dict) else None
+            keep = keep_given_id(want, lambda i: self.db.conn.execute("SELECT 1 FROM interviews WHERE id = ?", (i,)).fetchone() is not None)
+            if keep is not None:
+                self.db.conn.execute("INSERT INTO interviews (id, job_id, starts_at, minutes, label, place) VALUES (?, ?, ?, ?, ?, ?)",
+                                     (keep, job_id, f["starts_at"], f.get("minutes", 60), f.get("label", ""), f.get("place", "")))
+            else:
+                self.db.conn.execute("INSERT INTO interviews (job_id, starts_at, minutes, label, place) VALUES (?, ?, ?, ?, ?)",
+                                     (job_id, f["starts_at"], f.get("minutes", 60), f.get("label", ""), f.get("place", "")))
             what = f.get("label") or "Interview"
             self._event(job_id, "interview", f"{what} scheduled for {self._when(f['starts_at'])}.")
             self._touch(job_id)
@@ -600,8 +622,17 @@ class Tracker:
                     result = self.get_job(job_id)
                     result["duplicate_contact"] = {"id": duplicate["id"], "name": duplicate["name"]}
                     return result
-            self.db.conn.execute("INSERT INTO contacts (job_id, name, role, email, last_contacted_on) VALUES (?, ?, ?, ?, ?)",
-                                 (job_id, f["name"], f.get("role", ""), f.get("email", ""), f.get("last_contacted_on", "")))
+            # Issue #408: Undo puts the contact back with its original id. Only Undo passes one; a
+            # caller that races an add onto the same id falls back to the autoincrement
+            # (keep_given_id), so the id can never overwrite another record.
+            want = d.get("id") if isinstance(d, dict) else None
+            keep = keep_given_id(want, lambda i: self.db.conn.execute("SELECT 1 FROM contacts WHERE id = ?", (i,)).fetchone() is not None)
+            if keep is not None:
+                self.db.conn.execute("INSERT INTO contacts (id, job_id, name, role, email, last_contacted_on) VALUES (?, ?, ?, ?, ?, ?)",
+                                     (keep, job_id, f["name"], f.get("role", ""), f.get("email", ""), f.get("last_contacted_on", "")))
+            else:
+                self.db.conn.execute("INSERT INTO contacts (job_id, name, role, email, last_contacted_on) VALUES (?, ?, ?, ?, ?)",
+                                     (job_id, f["name"], f.get("role", ""), f.get("email", ""), f.get("last_contacted_on", "")))
             self._touch(job_id)
             return self.get_job(job_id)
 

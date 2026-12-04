@@ -260,6 +260,14 @@ function jobKey(v: { company: string; title: string; url: string }): string {
   return JSON.stringify([v.company, v.title, v.url].map((s) => s.trim().toLowerCase()));
 }
 
+/** Issue #408: the id a caller passed on an add, if it is a whole positive number and nothing else in
+ *  the list already holds it. Only Undo passes one — the record it is putting back was just deleted,
+ *  so the id is normally free. Anything else (a bad shape, or a fresh record that raced the deletion
+ *  and took the slot) falls back to nextId, so a corrupt id can never overwrite an unrelated record. */
+function keepGivenId(want: unknown, taken: (id: number) => boolean): number | null {
+  return typeof want === 'number' && Number.isInteger(want) && want > 0 && !taken(want) ? want : null;
+}
+
 export class Engine {
   d: Data;
   private demo: boolean;
@@ -901,7 +909,11 @@ export class Engine {
       const f = this.contactFields(body, false), job = this.row(id);
       const duplicate = f.email ? this.d.contacts.find((c) => c.job_id === id && c.email.trim().toLowerCase() === f.email!.toLowerCase()) : undefined;
       if (duplicate) return { status: 200, json: { ...this.getJob(id), duplicate_contact: { id: duplicate.id, name: duplicate.name } } };
-      this.d.contacts.push({ id: this.nextId(this.d.contacts), job_id: id, name: f.name!, role: f.role ?? '', email: f.email ?? '', last_contacted_on: f.last_contacted_on ?? '' });
+      // Issue #408: Undo puts the contact back with its original id. Only Undo passes one; a caller
+      // that races an add onto the same id falls back to the next one (keepGivenId), so the id can
+      // never overwrite another record.
+      const keep = keepGivenId((body as { id?: unknown } | null)?.id, (want) => this.d.contacts.some((c) => c.id === want));
+      this.d.contacts.push({ id: keep ?? this.nextId(this.d.contacts), job_id: id, name: f.name!, role: f.role ?? '', email: f.email ?? '', last_contacted_on: f.last_contacted_on ?? '' });
       this.touch(job);
       return this.changed(this.getJob(id), 201);
     }
@@ -926,7 +938,10 @@ export class Engine {
     }
     if (rest === '/interviews') {
       const f = this.interviewFields(body, false); this.row(id);
-      this.d.interviews.push({ id: this.nextId(this.d.interviews), job_id: id, starts_at: f.starts_at!, minutes: f.minutes ?? 60, label: f.label ?? '', place: f.place ?? '' });
+      // Issue #408: Undo puts the interview back with its original id; keepGivenId guards against
+      // a racing add taking the slot first, exactly as the contact path does.
+      const keep = keepGivenId((body as { id?: unknown } | null)?.id, (want) => this.d.interviews.some((x) => x.id === want));
+      this.d.interviews.push({ id: keep ?? this.nextId(this.d.interviews), job_id: id, starts_at: f.starts_at!, minutes: f.minutes ?? 60, label: f.label ?? '', place: f.place ?? '' });
       this.event(id, 'interview', `${f.label || 'Interview'} scheduled for ${when(f.starts_at!)}.`); this.touch(this.row(id));
       return this.changed(this.getJob(id), 201);
     }
