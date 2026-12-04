@@ -159,6 +159,7 @@ export function save(d: Data): Promise<void> {
       }));
       recordSaved(at);
       try { localStorage.removeItem(LS); localStorage.removeItem(LS_AT); } catch { /* nothing to retire */ }
+      keepData();
     } catch {
       try {
         localStorage.setItem(LS, JSON.stringify(copy));
@@ -210,7 +211,19 @@ export function saveMeta(mt: Record<string, number>): Promise<void> {
   return pendingMeta;
 }
 
-/** Asks the browser not to clear the data when the phone runs low on space. */
-export function keepData(): void {
-  try { void navigator.storage?.persist?.(); } catch { /* not supported */ }
+let keepAsked = false;
+let kept: boolean | null = null;
+/** Whether the browser granted persistent storage: true or false once it answers, null before that or when it cannot be asked. */
+export function dataKept(): boolean | null { return kept; }
+/** Asks the browser once, after the first successful save, not to clear the data when the phone runs low on
+ * space. Never load-bearing: a missing API or a refusal only changes the hint on the Data tab. */
+function keepData(): void {
+  if (keepAsked) return;
+  keepAsked = true;
+  try {
+    void navigator.storage?.persist?.().then((granted) => {
+      kept = granted === true;
+      window.dispatchEvent(new CustomEvent('jobledger:persist'));
+    }, () => { /* refused or failed: the hint says the browser may clear the data */ });
+  } catch { /* not supported */ }
 }

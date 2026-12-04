@@ -394,10 +394,20 @@ class Tracker:
             if r["stage"] == stage and r["closed_reason"] is None:
                 return self.get_job(job_id)
             now = self.clock()
-            self.db.conn.execute(
-                "UPDATE jobs SET stage = ?, max_stage = MAX(max_stage, ?), closed_reason = NULL, stage_changed_at = ?, updated_at = ? WHERE id = ?",
-                (stage, stage, now, now, job_id),
-            )
+            # Issue #448: reopen() calls move with the job's own stage, so this branch also runs for a
+            # plain reopen. days_in_stage counts from the last real stage change, so it only restarts
+            # when a move lands on a different stage; a reopen at the same stage just clears the
+            # closed reason. max_stage is the furthest the job ever reached, never lowered by either
+            # path. The twin of Engine.move in src/engine/local.ts; change the two together.
+            if r["stage"] != stage:
+                self.db.conn.execute(
+                    "UPDATE jobs SET stage = ?, max_stage = MAX(max_stage, ?), closed_reason = NULL, stage_changed_at = ?, updated_at = ? WHERE id = ?",
+                    (stage, stage, now, now, job_id),
+                )
+            else:
+                self.db.conn.execute(
+                    "UPDATE jobs SET closed_reason = NULL, updated_at = ? WHERE id = ?", (now, job_id),
+                )
             if r["closed_reason"] is not None:
                 self._event(job_id, "reopened", f"Reopened at {STAGES[stage]}.")
             else:
@@ -715,6 +725,14 @@ class Tracker:
                         j["closed_reason"] or "active", j["follow_up_on"] or "", j["days_in_stage"], dt.datetime.fromtimestamp(j["created_at"], dt.timezone.utc).strftime("%Y-%m-%d %H:%M")])
         return buf.getvalue()
 
+    def _job_count(self) -> int:
+        return self.db.conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
+
+    def export_filename(self) -> str:
+        """Issue #411: the name the spreadsheet saves as — the same day and count as the app's own download."""
+        with self.db.lock:
+            return download_name("export", self._today(), self._job_count())
+
     def backup(self) -> dict:
         with self.db.lock:
             jobs = [dict(r) for r in self.db.conn.execute("SELECT * FROM jobs ORDER BY id")]
@@ -724,6 +742,12 @@ class Tracker:
             interviews = [dict(r) for r in self.db.conn.execute("SELECT * FROM interviews ORDER BY id")]
         return {"app": "jobledger", "version": 1, "exported_at": self.clock(), "jobs": jobs, "events": events, "resume": self.get_resume()["text"],
                 "contacts": contacts, "prep": prep, "interviews": interviews}
+
+    def backup_filename(self) -> str:
+        """Issue #411: the name the backup saves as — its local day and the job count it holds,
+        closed jobs included (they are in the file, and a restore brings them back)."""
+        with self.db.lock:
+            return download_name("backup", self._today(), self._job_count())
 
     def restore(self, data) -> dict:
         """Replaces everything with a backup. Validated first, applied in one transaction."""
@@ -826,3 +850,15 @@ def _csv_unsafe(v: str) -> str:
     src/engine/local.ts; change the two together. Issue #209: the guard covers a tab or carriage
     return too, so a cell that starts with one loses only the guard's own quote."""
     return v[1:] if len(v) > 1 and v[0] == "'" and v[1] in CSV_FORMULA else v
+
+
+def download_name(kind: str, day: dt.date, jobs: int) -> str:
+    """Issue #411: the name a download saves as, so a second backup never lands as
+    "jobledger-backup (1).json" with nobody able to tell which is newest when restoring on a new
+    phone. It carries the day the file was made — the user's own local day, not UTC's — and how
+    many jobs it holds, closed ones included: jobledger-backup-2026-12-03-4jobs.json, and one job
+    reads "1job". The twin of downloadName() in src/app.ts; change the two together."""
+    if kind not in ("backup", "export"):
+        raise ValueError("kind must be backup or export")
+    ext = "json" if kind == "backup" else "csv"
+    return f"jobledger-{kind}-{day.isoformat()}-{jobs}job{'' if jobs == 1 else 's'}.{ext}"

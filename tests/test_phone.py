@@ -275,6 +275,44 @@ class Phone(unittest.TestCase):
         pg.wait_for_selector(".backup-remind")
         self.assertEqual((self.errors, self.api_calls), ([], []))
 
+    def stub_storage(self, persist):
+        """Stubs navigator.storage before the page loads: persist is a JS function body, or None for no storage API.
+        window.__persistCalls counts the calls to persist()."""
+        if persist is None:
+            stub = "Object.defineProperty(navigator, 'storage', { configurable: true, value: undefined });"
+        else:
+            stub = ("Object.defineProperty(navigator, 'storage', { configurable: true, value: { persist() {"
+                    " window.__persistCalls++; return (" + persist + "); } } });")
+        self.ctx.add_init_script("window.__persistCalls = 0; " + stub)
+
+    def check_keep_hint(self, persist, calls, hint):
+        # Issue #231: the browser is asked once, after the first successful save, and the Data tab says
+        # whether it kept the data. The export button stays one tap away either way.
+        self.stub_storage(persist)
+        pg = self.open()
+        self.add(pg, "Initech", "Analyst")
+        if calls:
+            pg.wait_for_function("window.__persistCalls > 0")
+        self.add(pg, "Globex", "Engineer")  # a second save must not ask again
+        pg.wait_for_timeout(300)
+        self.assertEqual(pg.evaluate("window.__persistCalls"), calls)
+        pg.click("[data-view=data]")
+        pg.wait_for_selector(".keep-hint")
+        self.assertEqual(pg.inner_text(".keep-hint"), hint)
+        self.assertEqual(pg.locator("[data-backup]").count(), 1)
+        self.assertEqual((self.errors, self.api_calls), ([], []))
+
+    def test_storage_granted_keeps_data_and_says_so(self):
+        self.check_keep_hint("Promise.resolve(true)", 1, "Your data is protected from automatic clean-up.")
+
+    def test_storage_denied_says_the_browser_may_clear_data(self):
+        self.check_keep_hint("Promise.resolve(false)", 1,
+                             "Your browser may clear this data if the phone runs low on space. Export a backup now and then.")
+
+    def test_missing_storage_api_says_the_browser_may_clear_data(self):
+        self.check_keep_hint(None, 0,
+                             "Your browser may clear this data if the phone runs low on space. Export a backup now and then.")
+
     def test_erase_everything_on_this_phone(self):
         # Erase everything on this phone: a two-step confirm that names the job count and offers a backup
         # first. Cancel (the default focus) changes nothing; Erase empties the board, the saved record and
