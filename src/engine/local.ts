@@ -484,7 +484,14 @@ export class Engine {
       if ((v as string).length > limit) throw new Bad(`${k} is too long (limit ${limit} characters)`);
       if (k === 'name' && !v) throw new Bad('A contact needs a name');
       if (k === 'email' && v && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v as string)) throw new Bad('That email address does not look right');
-      if (k === 'last_contacted_on' && v && !isDate(v as string)) throw new Bad('last_contacted_on must be a date like 2026-10-24');
+      if (k === 'last_contacted_on' && v) {
+        if (!isDate(v as string)) throw new Bad('last_contacted_on must be a date like 2026-10-24');
+        // Issue #542: a date after the engine's own today is refused, so a mistyped future date is
+        // never saved and the "Contacted today" history cannot read wrongly. Today and earlier are
+        // accepted; blank (never contacted) stays allowed. The twin of Tracker._contact_fields in
+        // jobledger/service.py; change the two together.
+        if ((v as string) > this.today()) throw new Bad('Last contacted cannot be in the future');
+      }
       out[k] = v as string;
     }
     return out;

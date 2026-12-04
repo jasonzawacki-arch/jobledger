@@ -562,8 +562,7 @@ class Tracker:
         }
 
     # ---- contacts
-    @staticmethod
-    def _contact_fields(d, partial: bool = False) -> dict:
+    def _contact_fields(self, d, partial: bool = False) -> dict:
         if not isinstance(d, dict):
             raise ValidationError("Expected an object")
         out = {}
@@ -583,7 +582,13 @@ class Tracker:
             if k == "email" and v and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", v):
                 raise ValidationError("That email address does not look right")
             if k == "last_contacted_on" and v:
-                _date(v, "last_contacted_on")
+                # Issue #542: the date is refused when it is after the clock's own today, so a
+                # mistyped future date is never saved and the "Contacted today" history cannot
+                # read wrongly. Today is the latest accepted; blank (never contacted) stays
+                # allowed. The twin of Engine.contactFields in src/engine/local.ts; change the two
+                # together.
+                if _date(v, "last_contacted_on") > self._today():
+                    raise ValidationError("Last contacted cannot be in the future")
             out[k] = v
         return out
 

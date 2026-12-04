@@ -18,6 +18,10 @@
   names the original due date (Issue #466). The phone and Python build byte-identical follow-up
   .ics files for the same data and clock, checked here over an overdue, a due-today and a future
   follow-up — before 09:00 (move to today's 09:00) and after it (move to tomorrow's).
+* A contact's last_contacted_on is refused when it is after the clock's own today (Issue #542), so a
+  mistyped future date is never saved and the "Contacted today" history cannot read wrongly. Adding,
+  editing and restoring a contact are all checked, on both engines, with today and earlier accepted
+  and blank (never contacted) still allowed.
 
 The TypeScript half is skipped when Node is not installed."""
 import datetime as dt, json, os, re, shutil, subprocess, sys, unittest
@@ -611,6 +615,149 @@ class ReminderIcsParity(unittest.TestCase):
         self.assertEqual(starts[0], dt.datetime(2027, 1, 15, 9, 0, tzinfo=dt.timezone.utc))
         self.assertEqual(starts[1], dt.datetime(2027, 1, 15, 9, 0, tzinfo=dt.timezone.utc))
         self.assertEqual(starts[2], dt.datetime(2027, 2, 1, 9, 0, tzinfo=dt.timezone.utc))
+
+
+class LastContactedCannotBeInTheFuture(unittest.TestCase):
+    """Issue #542: last_contacted_on is a real date AND not after the clock's own today, so a
+    mistyped future date is never saved and the "Contacted today" history cannot read wrongly.
+    Today and every earlier date are accepted; blank (never contacted) stays allowed. The clock is
+    pinned, so "today" is the same day in every run and both sides of the boundary are checked."""
+
+    TODAY = dt.datetime.fromtimestamp(CLOCK, dt.timezone.utc).date().isoformat()  # 2027-01-15
+    REFUSAL = "Last contacted cannot be in the future"
+
+    def setUp(self):
+        db = Database()
+        self.addCleanup(db.close)
+        self.t = Tracker(db, lambda: CLOCK, tz=dt.timezone.utc)
+        self.j = self.t.add_job({"company": "Acme", "title": "Analyst"})
+
+    def _fresh(self):
+        db = Database()
+        self.addCleanup(db.close)
+        t = Tracker(db, lambda: CLOCK, tz=dt.timezone.utc)
+        return t, t.add_job({"company": "Acme", "title": "Analyst"})["id"]
+
+    def test_add_contact_refuses_a_future_date_and_saves_nothing(self):
+        with self.assertRaises(ValidationError) as cm:
+            self.t.add_contact(self.j["id"], {"name": "Dana", "last_contacted_on": "2027-01-16"})
+        self.assertEqual(str(cm.exception), self.REFUSAL)
+        self.assertEqual(self.t.get_job(self.j["id"])["contacts"], [])  # nothing half-saved
+
+    def test_today_and_earlier_are_accepted_and_blank_stays_allowed(self):
+        for day in (self.TODAY, "2027-01-14", "2026-12-31"):
+            with self.subTest(day=day):
+                t, jid = self._fresh()
+                got = t.add_contact(jid, {"name": "Dana", "last_contacted_on": day})
+                self.assertEqual(got["contacts"][0]["last_contacted_on"], day)
+        t, jid = self._fresh()
+        self.assertEqual(t.add_contact(jid, {"name": "Nobody yet"})["contacts"][0]["last_contacted_on"], "")
+
+    def test_edit_contact_refuses_a_future_date_and_keeps_the_old_one(self):
+        cid = self.t.add_contact(self.j["id"], {"name": "Dana", "last_contacted_on": "2026-12-31"})["contacts"][0]["id"]
+        with self.assertRaises(ValidationError) as cm:
+            self.t.update_contact(self.j["id"], cid, {"last_contacted_on": "2027-01-16"})
+        self.assertEqual(str(cm.exception), self.REFUSAL)
+        self.assertEqual(self.t.get_job(self.j["id"])["contacts"][0]["last_contacted_on"], "2026-12-31")
+        # the boundary itself: today is accepted on an edit too
+        edited = self.t.update_contact(self.j["id"], cid, {"last_contacted_on": self.TODAY})
+        self.assertEqual(edited["contacts"][0]["last_contacted_on"], self.TODAY)
+
+    def test_restore_refuses_a_backup_with_a_future_contact_and_keeps_existing_data(self):
+        self.t.add_contact(self.j["id"], {"name": "Dana", "last_contacted_on": "2026-12-31"})
+        snap = json.loads(json.dumps(self.t.backup()))
+        bad = json.loads(json.dumps(snap))
+        bad["contacts"][0]["last_contacted_on"] = "2027-01-16"
+        with self.assertRaises(ValidationError) as cm:
+            self.t.restore(bad)
+        self.assertEqual(str(cm.exception), self.REFUSAL)
+        self.assertEqual(self.t.get_job(self.j["id"])["contacts"][0]["last_contacted_on"], "2026-12-31")  # nothing replaced
+        # a backup whose contact was last reached today still restores, unchanged
+        snap["contacts"][0]["last_contacted_on"] = self.TODAY
+        self.t.restore(snap)
+        self.assertEqual(self.t.get_job(self.j["id"])["contacts"][0]["last_contacted_on"], self.TODAY)
+
+
+@unittest.skipUnless(NODE, "needs node")
+class LastContactedParity(unittest.TestCase):
+    """Issue #542: the phone engine's contactFields and the Python service's _contact_fields refuse a
+    last_contacted_on after the clock's own today with the same words, on add, on edit and on restore
+    alike; today and earlier are accepted and blank stays allowed. Both sides run in UTC so "today"
+    is the same day on each."""
+
+    SCRIPT = r'''(async () => {
+  const { Engine, emptyData } = __engine;
+  const T0 = 1800000000; // 2027-01-15 08:00 UTC
+  const data = emptyData();
+  data.jobs.push({ id: 1, company: 'Acme', title: 'Analyst', location: '', pay: '', url: '', posted_on: '',
+    description: '', source: '', stage: 1, max_stage: 1, closed_reason: null, follow_up_on: null,
+    stage_changed_at: T0, created_at: T0, updated_at: T0 });
+  data.contacts.push({ id: 1, job_id: 1, name: 'Dana Ruiz', role: '', email: '', last_contacted_on: '' });
+  const e = new Engine(data, { now: () => T0 });
+  const attempt = async (method, path, body) => {
+    const r = await e.handle(method, path, new URLSearchParams(), body, new Headers());
+    return r.status >= 400 ? r.json.error : null;
+  };
+  const out = {};
+  out.addFuture = await attempt('POST', '/api/jobs/1/contacts', { name: 'Future', last_contacted_on: '2027-01-16' });
+  out.addToday = await attempt('POST', '/api/jobs/1/contacts', { name: 'Today', last_contacted_on: '2027-01-15' });
+  out.addPast = await attempt('POST', '/api/jobs/1/contacts', { name: 'Past', last_contacted_on: '2026-12-31' });
+  out.addBlank = await attempt('POST', '/api/jobs/1/contacts', { name: 'Nobody' });
+  out.editFuture = await attempt('PATCH', '/api/jobs/1/contacts/1', { last_contacted_on: '2027-02-01' });
+  out.editToday = await attempt('PATCH', '/api/jobs/1/contacts/1', { last_contacted_on: '2027-01-15' });
+  out.contacts = e.getJob(1).contacts.map((c) => [c.name, c.last_contacted_on]);
+  const bad = JSON.parse(JSON.stringify(e.backup()));
+  bad.contacts[0].last_contacted_on = '2027-01-16';
+  try { e.restore(bad); out.restoreFuture = null; } catch (err) { out.restoreFuture = err.message; }
+  out.afterRestore = e.getJob(1).contacts.map((c) => [c.name, c.last_contacted_on]);
+  console.log(JSON.stringify(out));
+})().catch((err) => { console.error(err); process.exit(1); });'''
+
+    def _python(self):
+        db = Database()
+        self.addCleanup(db.close)
+        t = Tracker(db, lambda: CLOCK, tz=dt.timezone.utc)
+        jid = t.add_job({"company": "Acme", "title": "Analyst", "stage": 1})["id"]
+        t.add_contact(jid, {"name": "Dana Ruiz"})
+        cid = t.get_job(jid)["contacts"][0]["id"]
+        out = {}
+
+        def attempt(fn):
+            try:
+                fn()
+                return None
+            except ValidationError as e:
+                return str(e)
+
+        out["addFuture"] = attempt(lambda: t.add_contact(jid, {"name": "Future", "last_contacted_on": "2027-01-16"}))
+        out["addToday"] = attempt(lambda: t.add_contact(jid, {"name": "Today", "last_contacted_on": "2027-01-15"}))
+        out["addPast"] = attempt(lambda: t.add_contact(jid, {"name": "Past", "last_contacted_on": "2026-12-31"}))
+        out["addBlank"] = attempt(lambda: t.add_contact(jid, {"name": "Nobody"}))
+        out["editFuture"] = attempt(lambda: t.update_contact(jid, cid, {"last_contacted_on": "2027-02-01"}))
+        out["editToday"] = attempt(lambda: t.update_contact(jid, cid, {"last_contacted_on": "2027-01-15"}))
+        out["contacts"] = [[c["name"], c["last_contacted_on"]] for c in t.get_job(jid)["contacts"]]
+        bad = json.loads(json.dumps(t.backup()))
+        bad["contacts"][0]["last_contacted_on"] = "2027-01-16"
+        out["restoreFuture"] = attempt(lambda: t.restore(bad))
+        out["afterRestore"] = [[c["name"], c["last_contacted_on"]] for c in t.get_job(jid)["contacts"]]
+        return out
+
+    def test_both_engines_refuse_the_same_future_dates_and_keep_the_rest(self):
+        python = self._python()
+        engine = run_engine(self.SCRIPT, env={**os.environ, "TZ": "UTC"})
+        self.assertEqual(engine, python)
+        self.assertEqual(python["addFuture"], "Last contacted cannot be in the future")
+        self.assertIsNone(python["addToday"])
+        self.assertIsNone(python["addPast"])
+        self.assertIsNone(python["addBlank"])
+        self.assertEqual(python["editFuture"], "Last contacted cannot be in the future")
+        self.assertIsNone(python["editToday"])
+        self.assertEqual(python["restoreFuture"], "Last contacted cannot be in the future")
+        # the refused add saved no contact and the refused edit left the old date: only the three
+        # accepted adds exist besides Dana Ruiz, whose last contact is the accepted today's edit
+        self.assertEqual(python["contacts"], [["Dana Ruiz", "2027-01-15"], ["Today", "2027-01-15"],
+                                              ["Past", "2026-12-31"], ["Nobody", ""]])
+        self.assertEqual(python["contacts"], python["afterRestore"])
 
 
 if __name__ == "__main__":
