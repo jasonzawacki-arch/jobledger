@@ -143,6 +143,8 @@ const when = (s: string): string => {
   const d = parseLocal(s), h = d.getHours() % 12 || 12;
   return `${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getDay()]} ${MON[d.getMonth()]} ${d.getDate()}, ${h}:${pad(d.getMinutes())} ${d.getHours() < 12 ? 'AM' : 'PM'}`;
 };
+/** The day and month a follow-up was set for, as a timeline line reads it: "2 Nov" (Issue #472). */
+const shortDate = (s: string): string => { const d = parseLocal(s); return `${d.getDate()} ${MON[d.getMonth()]}`; };
 const compact = (d: Date): string => `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}T${pad(d.getHours())}${pad(d.getMinutes())}00`;
 const utcStamp = (d: Date): string => d.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
 
@@ -378,15 +380,23 @@ export class Engine {
     const r = this.row(id);
     if (r.stage === s && r.closed_reason === null) return this.getJob(id);
     const reopened = r.closed_reason !== null, from = r.stage, n = this.now();
+    // Issue #472: a reopen that lands on a follow-up date already gone by would bring the job back
+    // overdue for a moment the person no longer meant. The date is dropped as the job is reopened —
+    // only when it is before today; one set for today or later is kept as set. The idle nudge then
+    // takes over as for any open job in that stage. The twin of Tracker.move in jobledger/service.py.
+    const cleared = reopened && r.follow_up_on !== null && r.follow_up_on < this.today() ? r.follow_up_on : null;
     r.closed_reason = null;
     r.updated_at = n;
+    if (cleared !== null) r.follow_up_on = null;
     // Issue #448: the /reopen route calls move with the job's own stage, so this branch also runs
     // for a plain reopen. days_in_stage counts from the last real stage change, so it only restarts
     // when a move lands on a different stage. max_stage is the furthest the job ever reached and
     // is never lowered by either path. The twin of Tracker.move in jobledger/service.py; change
     // the two together.
     if (from !== s) { r.stage = s; r.max_stage = Math.max(r.max_stage, s); r.stage_changed_at = n; }
-    this.event(id, reopened ? 'reopened' : 'stage', reopened ? `Reopened at ${STAGES[s]}.` : `Moved from ${STAGES[from]} to ${STAGES[s]}.`);
+    this.event(id, reopened ? 'reopened' : 'stage', reopened
+      ? `Reopened at ${STAGES[s]}.${cleared !== null ? ` Old follow-up date (${shortDate(cleared)}) cleared.` : ''}`
+      : `Moved from ${STAGES[from]} to ${STAGES[s]}.`);
     return this.getJob(id);
   }
   updateJob(id: number, p: unknown) {
@@ -593,7 +603,7 @@ export class Engine {
   }
   exportCsv(): string {
     // Issue #169: the posting text travels with the export. Without it a spreadsheet round trip (or a new
-    // phone) dropped every description, and the resume match that runs on it went blank. importCsv reads
+    // phone) dropped every description, and the resume match that ran on it went blank. importCsv reads
     // the column back, and a file exported before this column existed still imports (the cell is blank).
     const rows = [['company', 'title', 'location', 'pay', 'url', 'posted_on', 'source', 'description', 'stage', 'furthest_stage', 'status', 'follow_up_on', 'days_in_stage', 'created_utc']];
     for (const j of this.listJobs(true)) {
