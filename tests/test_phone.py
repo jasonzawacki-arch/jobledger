@@ -1,6 +1,7 @@
 """Browser tests for the phone app (dist/app, served as plain static files with no JobLedger server) and the
 demo preview. Skipped when Playwright or the built files are missing."""
 import functools, http.server, json, os, shutil, sys, tempfile, threading, time, unittest
+import struct
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -53,6 +54,33 @@ class ServiceWorkerSource(unittest.TestCase):
         self.assertIn("const FILES = ['./', './index.html', './manifest.webmanifest', './icon-192.png', "
                       "'./icon-512.png', './icon-maskable-512.png'];",
                       src)
+
+
+class BuiltManifest(unittest.TestCase):
+    """Install metadata and image files must agree in the built phone package."""
+
+    @unittest.skipUnless((APP / "manifest.webmanifest").exists(), "needs `npm run build`")
+    def test_built_manifest_screenshots_and_existing_entries(self):
+        manifest = json.loads((APP / "manifest.webmanifest").read_text())
+        self.assertEqual(manifest["categories"], ["productivity", "business"])
+        self.assertGreaterEqual(len(manifest["screenshots"]), 2)
+        for shot in manifest["screenshots"]:
+            self.assertIn(shot["form_factor"], ("narrow", "wide"))
+            image = APP / shot["src"]
+            self.assertTrue(image.is_file(), f"missing built screenshot: {shot['src']}")
+            data = image.read_bytes()
+            self.assertEqual(data[:8], b"\x89PNG\r\n\x1a\n")
+            width, height = struct.unpack(">II", data[16:24])
+            self.assertEqual(shot["sizes"], f"{width}x{height}")
+        self.assertEqual(manifest["icons"], [
+            {"src": "icon-192.png", "sizes": "192x192", "type": "image/png"},
+            {"src": "icon-512.png", "sizes": "512x512", "type": "image/png"},
+            {"src": "icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"},
+        ])
+        self.assertEqual(manifest["shortcuts"], [
+            {"name": "Add job", "url": "./?add=1", "icons": [{"src": "icon-192.png", "sizes": "192x192", "type": "image/png"}]},
+            {"name": "Pulse", "url": "./?tab=pulse", "icons": [{"src": "icon-192.png", "sizes": "192x192", "type": "image/png"}]},
+        ])
 
 
 INSTALL_CHECK = r"""
