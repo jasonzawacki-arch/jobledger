@@ -14,6 +14,10 @@ not the PWA (item 13 requirement).
 
 Track job applications end to end: pipeline, follow-ups, and resume matching — all on your device.
 
+## Promo line
+
+Keep your job search on your phone: track applications, follow-ups, and resume matches privately.
+
 ## Full description
 
 **Your job search, kept on your phone — not on someone else's server.**
