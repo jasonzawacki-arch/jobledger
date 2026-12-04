@@ -1169,11 +1169,10 @@ document.addEventListener('input', (ev) => {
   if (!t.matches('[data-search]')) return;
   if (t.value.length > 200) {
     t.value = t.value.slice(0, 200);
-    if (!S.searchLimitHint) {
-      S.searchLimitHint = true;
-      document.querySelector('[data-results]')?.insertAdjacentHTML('afterbegin', '<p class="hint" data-search-limit role="status">Search is limited to 200 characters</p>');
-    }
   }
+  S.searchLimitHint = t.value.length === 200;
+  document.querySelector('[data-search-limit]')?.remove();
+  if (S.searchLimitHint) showSearchLimitHint();
   S.query = t.value;
   clearTimeout(searchTimer);
   searchTimer = window.setTimeout(runSearch, 150);
@@ -1191,7 +1190,9 @@ document.addEventListener('paste', (ev) => {
 function showSearchLimitHint(): void {
   if (S.searchLimitHint) return;
   S.searchLimitHint = true;
-  document.querySelector('[data-results]')?.insertAdjacentHTML('afterbegin', '<p class="hint" data-search-limit role="status">Search is limited to 200 characters</p>');
+  const results = document.querySelector<HTMLElement>('[data-results]');
+  if (results) results.insertAdjacentHTML('afterbegin', '<p class="hint" data-search-limit role="status">Search is limited to 200 characters</p>');
+  else render();
 }
 window.addEventListener('popstate', () => {
   closeFormFromBack();
