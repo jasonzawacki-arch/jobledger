@@ -18,11 +18,21 @@
   names the original due date (Issue #466). The phone and Python build byte-identical follow-up
   .ics files for the same data and clock, checked here over an overdue, a due-today and a future
   follow-up — before 09:00 (move to today's 09:00) and after it (move to tomorrow's).
+* On the nights the clocks change, an overdue reminder still lands at 09:00 local the next morning:
+  both engines build it as a calendar day at 09:00, never as 24 hours later, so spring forward and
+  fall back keep the wall-clock time, and the .ics and the Google link name the same instant
+  (Issue #554).
 
 The TypeScript half is skipped when Node is not installed."""
 import datetime as dt, json, os, re, shutil, subprocess, sys, unittest
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
+
+try:  # the IANA database ships with Python on Linux; a bare image without it skips the DST test
+    from zoneinfo import ZoneInfo
+    NY = ZoneInfo("America/New_York")
+except Exception:  # pragma: no cover - depends on the machine's time zone data
+    NY = None
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))  # the repo root, so `python3 tests/test_engine_parity.py` runs like `unittest discover`
@@ -611,6 +621,74 @@ class ReminderIcsParity(unittest.TestCase):
         self.assertEqual(starts[0], dt.datetime(2027, 1, 15, 9, 0, tzinfo=dt.timezone.utc))
         self.assertEqual(starts[1], dt.datetime(2027, 1, 15, 9, 0, tzinfo=dt.timezone.utc))
         self.assertEqual(starts[2], dt.datetime(2027, 2, 1, 9, 0, tzinfo=dt.timezone.utc))
+
+
+@unittest.skipUnless(NODE and NY, "needs node and the IANA time zone database")
+class ReminderDaylightSaving(unittest.TestCase):
+    """Issue #554: an overdue reminder moves to the next morning at 09:00 wall-clock, never to 24 hours
+    later. Built as a calendar day at 09:00, it keeps the time the person set on the two nights the
+    clocks change: spring forward (2026-03-08 09:00 EDT, UTC-4) and fall back (2026-11-01 09:00 EST,
+    UTC-5). Both engines, from a clock reading 10:00 local the day before, write the same .ics and a
+    Google link naming the same instant."""
+
+    CASES = (
+        # label, the clock (local wall time), the morning it should use, that morning in UTC
+        ("spring forward", dt.datetime(2026, 3, 7, 10, 0), dt.datetime(2026, 3, 8, 9, 0),
+         dt.datetime(2026, 3, 8, 13, 0, tzinfo=dt.timezone.utc)),
+        ("fall back", dt.datetime(2026, 10, 31, 10, 0), dt.datetime(2026, 11, 1, 9, 0),
+         dt.datetime(2026, 11, 1, 14, 0, tzinfo=dt.timezone.utc)),
+    )
+
+    def _python(self, clock):
+        db = Database()
+        self.addCleanup(db.close)
+        t = Tracker(db, lambda: clock, tz=NY)
+        job = t.add_job({"company": "Acme", "title": "Analyst", "stage": 1, "follow_up_on": "2026-02-01"})
+        return t.calendar(job["id"]), t.get_job(job["id"])["calendar_link"]
+
+    def _engine(self, clock):
+        # The same job the Python flow just made, handed straight to the phone engine.
+        job = {"id": 1, "company": "Acme", "title": "Analyst", "location": "", "pay": "", "url": "", "posted_on": "",
+               "description": "", "source": "", "stage": 1, "max_stage": 1, "closed_reason": None,
+               "follow_up_on": "2026-02-01", "stage_changed_at": clock, "created_at": clock, "updated_at": clock}
+        script = (
+            "(() => { const { Engine } = __engine;"
+            "const data = { app: 'jobledger', version: 1, jobs: [" + json.dumps(job)
+            + "], events: [], contacts: [], prep: [], interviews: [], resume: '' };"
+            "const e = new Engine(data, { now: () => " + repr(float(clock)) + " });"
+            "console.log(JSON.stringify({ ics: e.calendar(null), link: e.getJob(1).calendar_link })); })();"
+        )
+        return run_engine(script, env={**os.environ, "TZ": "America/New_York"})
+
+    @staticmethod
+    def _ics_start(text):
+        m = re.search(r"DTSTART:(\d{8}T\d{6}Z)", text)
+        return dt.datetime.strptime(m.group(1), "%Y%m%dT%H%M%SZ").replace(tzinfo=dt.timezone.utc)
+
+    @staticmethod
+    def _link_times(link):
+        dates = parse_qs(urlparse(link).query)["dates"][0]
+        return tuple(dt.datetime.strptime(x, "%Y%m%dT%H%M%S") for x in dates.split("/"))
+
+    def test_an_overdue_reminder_keeps_nine_o_clock_across_the_clocks_changing(self):
+        for label, local, morning, utc in self.CASES:
+            with self.subTest(label):
+                clock = local.replace(tzinfo=NY).timestamp()
+                # the fixture's own arithmetic, checked against the zone before it is trusted
+                self.assertEqual(morning.replace(tzinfo=NY).astimezone(dt.timezone.utc), utc)
+                py_ics, py_link = self._python(clock)
+                engine = self._engine(clock)
+                # the phone and the Python twin write the same file for the same clock ...
+                self.assertEqual(engine["ics"], py_ics)
+                # ... starting at 09:00 the morning after, not 24 hours on
+                self.assertEqual(self._ics_start(py_ics), utc)
+                self.assertEqual(self._ics_start(engine["ics"]), utc)
+                # the Google link names that same instant, as the 09:00 wall clock the person set
+                for link in (py_link, engine["link"]):
+                    start, end = self._link_times(link)
+                    self.assertEqual(start, morning)
+                    self.assertEqual(end, morning + reminders.LENGTH)
+                    self.assertEqual(start.replace(tzinfo=NY).astimezone(dt.timezone.utc), utc)
 
 
 if __name__ == "__main__":

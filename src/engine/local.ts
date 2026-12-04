@@ -168,7 +168,7 @@ export function reminderStart(day: string, at: number): Date {
   const now = new Date(at * 1000);
   const nine = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 9, 0);
   if (day > isoDate(now)) return parseLocal(day + 'T09:00');
-  return now < nine ? nine : new Date(nine.getTime() + DAY * 1000);
+  return now < nine ? nine : new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 9, 0);
 }
 
 /** The original follow-up date, shown in every reminder's details so moving an overdue event to the
