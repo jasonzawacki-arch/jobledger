@@ -1,9 +1,12 @@
-"""The phone engine's CSV export and import (src/engine/local.ts) keep a job's posting text (Issue #169).
-Runs the TypeScript in Node, like tests/test_matcher_parity.py. Skipped when Node is not installed."""
-import csv, io, json, shutil, subprocess, unittest
+"""Phone CSV round trips and spreadsheet import parity with the Python service."""
+import csv, io, json, shutil, subprocess, sys, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))  # support running this test file directly
+from jobledger.db import Database  # noqa: E402
+from jobledger.service import Tracker  # noqa: E402
+
 NODE = shutil.which("node")
 T0 = 1_800_000_000  # the fixed clock tests/test_service.py starts from
 
@@ -34,6 +37,60 @@ class CsvRoundTrip(unittest.TestCase):
 
     def import_csv(self, text):
         return self.run_engine({"method": "importCsv", "data": data(), "args": [text]})[0]
+
+    def assert_imports_on_both(self, text, *new_jobs):
+        db = Database()
+        self.addCleanup(db.close)
+        previous = Tracker(db, lambda: T0 - 86400)
+        previous.add_job({"company": "Already tracked", "title": "Editor"})
+        saved = previous.backup()
+        expected = saved["jobs"] + list(new_jobs)
+
+        with self.subTest(engine="TypeScript"):
+            phone = self.run_engine({"method": "importCsv", "data": saved, "args": [text]})[0]
+            self.assertNotIn("error", phone)
+            self.assertEqual(phone["result"]["imported"], len(new_jobs))
+            self.assertEqual(phone["data"]["jobs"], expected)
+        with self.subTest(engine="Python"):
+            server = Tracker(db, lambda: T0)
+            self.assertEqual(server.import_csv(text)["imported"], len(new_jobs))
+            self.assertEqual(server.backup()["jobs"], expected)
+
+    def test_job_title_employer_link_import_the_same_jobs(self):
+        self.assert_imports_on_both(
+            'Job Title, Employer, Link\r\n'
+            'Data Analyst,"Northwind, Inc.",https://example.org/jobs/42\r\n'
+            'Designer,Contoso,https://example.org/jobs/19\r\n',
+            job(id=2, company="Northwind, Inc.", title="Data Analyst", url="https://example.org/jobs/42", stage=0, max_stage=0),
+            job(id=3, company="Contoso", title="Designer", url="https://example.org/jobs/19", stage=0, max_stage=0),
+        )
+
+    def test_spreadsheet_aliases_accept_case_spaces_and_dashes(self):
+        for headers in (
+            " Organization ,POSITION, Job-URL ,City,Salary,Found Via,Follow-Up",
+            "Organisation,Role,Posting URL,City,Compensation,Where-Found,Next Step Date",
+            "Employer,Job Title,Job-Link,Location,Pay,Source,Follow Up On",
+        ):
+            with self.subTest(headers=headers):
+                self.assert_imports_on_both(
+                    headers + ",Stage,Status\r\n"
+                    "Northwind,Designer,https://example.org/7,Albany,$70k,Referral,2027-01-20,Screen,withdrawn\r\n",
+                    job(id=2, company="Northwind", title="Designer", url="https://example.org/7",
+                        location="Albany", pay="$70k", source="Referral", follow_up_on="2027-01-20",
+                        stage=2, max_stage=2, closed_reason="withdrawn"),
+                )
+
+    def test_exact_header_wins_in_either_order_even_when_its_cell_is_blank(self):
+        for text in (
+            "Company,Employer,Role,Title,URL,Job Link,Next-Step-Date,Follow Up On\n"
+            "Northwind,Other Co,Other Role,Designer,,invalid link,invalid date,2027-01-20\n",
+            "Employer,Company,Title,Role,Job Link,URL,Follow Up On,Next-Step-Date\n"
+            "Other Co,Northwind,Designer,Other Role,invalid link,,2027-01-20,invalid date\n",
+        ):
+            with self.subTest(headers=text.splitlines()[0]):
+                self.assert_imports_on_both(
+                    text, job(id=2, company="Northwind", title="Designer", follow_up_on="2027-01-20", stage=0, max_stage=0),
+                )
 
     def test_description_round_trips_commas_quotes_and_line_breaks(self):
         desc = 'Requirements:\n- "Strong" SQL, Python\r\n- Ship, then measure\n\nAsk about the "on-call" week'

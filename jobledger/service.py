@@ -37,6 +37,17 @@ STAGE_MOVE = re.compile(r"^Moved from (\w+) to (\w+)\.$")
 # closeEventText in src/engine/local.ts (Issue #294); change the two together.
 CLOSED_EVENT_TEXT = {"rejected": "Rejected.", "withdrawn": "Withdrew the application.", "ghosted": "No response."}
 CONTACT_COLS = ("id", "name", "role", "email", "last_contacted_on")
+# Change this table together with CSV_HEADER_ALIASES in src/engine/local.ts.
+# Canonical headers pass through as written.
+CSV_HEADER_ALIASES = {
+    "employer": "company", "organization": "company", "organisation": "company",
+    "job_title": "title", "position": "title", "role": "title",
+    "link": "url", "job_url": "url", "posting_url": "url", "job_link": "url",
+    "city": "location",
+    "salary": "pay", "compensation": "pay",
+    "found_via": "source", "where_found": "source",
+    "follow_up": "follow_up_on", "next_step_date": "follow_up_on",
+}
 # Issue #139: the column names a reader sees in their spreadsheet, so a rejected import names
 # the one cell to fix. A blank stage cell means Saved; anything else is named, never guessed at.
 IMPORT_LABELS = {"company": "Company", "title": "Title", "location": "Location", "pay": "Pay", "url": "URL",
@@ -645,15 +656,20 @@ class Tracker:
         reader = csv.DictReader(io.StringIO(text))
         if not reader.fieldnames:
             raise ValidationError("The file has no header row")
-        norm = {h: h.strip().lower().replace(" ", "_") for h in reader.fieldnames if h}
-        if "company" not in norm.values() or "title" not in norm.values():
+        headers = {re.sub(r"[ -]+", "_", h.strip().lower()): h for h in reader.fieldnames if h}
+        columns = {}
+        for name, header in headers.items():
+            field = CSV_HEADER_ALIASES.get(name, name)
+            if name == field or field not in columns:
+                columns[field] = header
+        if "company" not in columns or "title" not in columns:
             raise ValidationError("The first row must include company and title columns")
         rows = []
         stage_names = [s.lower() for s in STAGES]
         for n, raw in enumerate(reader, start=2):
             if n - 1 > IMPORT_MAX_ROWS:
                 raise ValidationError(f"Too many rows (limit {IMPORT_MAX_ROWS})")
-            r = {norm[k]: _csv_unsafe((v or "").strip()) for k, v in raw.items() if k in norm}
+            r = {field: _csv_unsafe((raw[header] or "").strip()) for field, header in columns.items()}
             if not any(r.values()):
                 continue
             try:

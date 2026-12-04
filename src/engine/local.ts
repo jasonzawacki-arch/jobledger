@@ -195,6 +195,18 @@ function parseCsv(text: string): string[][] {
   return rows;
 }
 
+// Change this table together with CSV_HEADER_ALIASES in jobledger/service.py.
+// Canonical headers pass through as written.
+const CSV_HEADER_ALIASES = new Map<string, string>([
+  ['employer', 'company'], ['organization', 'company'], ['organisation', 'company'],
+  ['job_title', 'title'], ['position', 'title'], ['role', 'title'],
+  ['link', 'url'], ['job_url', 'url'], ['posting_url', 'url'], ['job_link', 'url'],
+  ['city', 'location'],
+  ['salary', 'pay'], ['compensation', 'pay'],
+  ['found_via', 'source'], ['where_found', 'source'],
+  ['follow_up', 'follow_up_on'], ['next_step_date', 'follow_up_on'],
+]);
+
 /** Column names as a reader sees them in their spreadsheet, for import errors that name the cell to fix. */
 const CSV_LABELS: Record<string, string> = {
   company: 'Company', title: 'Title', location: 'Location', pay: 'Pay', url: 'URL', posted_on: 'Posted on',
@@ -609,15 +621,21 @@ export class Engine {
     const table = parseCsv(text.replace(/^\ufeff/, ''));
     const header = table.shift();
     if (!header || !header.some((h) => h)) throw new Bad('The file has no header row');
-    const norm = header.map((h) => h.trim().toLowerCase().replace(/ /g, '_'));
-    if (!norm.includes('company') || !norm.includes('title')) throw new Bad('The first row must include company and title columns');
+    const headers = new Map<string, number>();
+    header.forEach((h, i) => { if (h) headers.set(h.trim().toLowerCase().replace(/[ -]+/g, '_'), i); });
+    const columns = new Map<string, number>();
+    for (const [name, index] of headers) {
+      const field = CSV_HEADER_ALIASES.get(name) ?? name;
+      if (name === field || !columns.has(field)) columns.set(field, index);
+    }
+    if (!columns.has('company') || !columns.has('title')) throw new Bad('The first row must include company and title columns');
     const rows: ImportRow[] = [];
     let n = 1;
     for (const raw of table) {
       n++;
       if (n - 1 > IMPORT_MAX_ROWS) throw new Bad(`Too many rows (limit ${IMPORT_MAX_ROWS})`);
       const r: Record<string, string> = {};
-      norm.forEach((k, i) => { if (header[i]) r[k] = csvUnsafe((raw[i] ?? '').trim()); });
+      for (const [field, index] of columns) r[field] = csvUnsafe((raw[index] ?? '').trim());
       if (!Object.values(r).some((v) => v)) continue;
       try {
         // Issue #139: a rejected import names the 1-based row and the column to fix, so a reader
