@@ -453,5 +453,59 @@ class ReopenParity(unittest.TestCase):
                                            "reopened": ["Reopened at Interview."]})
 
 
+@unittest.skipUnless(NODE, "needs node")
+class InterviewUpdateEventParity(unittest.TestCase):
+    """Interview PATCH history is identical in the phone and Python engines."""
+
+    SCRIPT = r'''(async () => {
+  const { Engine, emptyData } = __engine;
+  const data = emptyData();
+  data.jobs.push({ id: 1, company: 'Acme', title: 'Analyst', location: '', pay: '', url: '', posted_on: '',
+    description: '', source: '', stage: 1, max_stage: 1, closed_reason: null, follow_up_on: null,
+    stage_changed_at: 1800000000, created_at: 1800000000, updated_at: 1800000000 });
+  data.interviews.push({ id: 1, job_id: 1, starts_at: '2027-02-01T10:00', minutes: 60, label: 'Interview', place: 'Old link' });
+  const e = new Engine(data, { now: () => 1800000000 });
+  const patch = async (body) => e.handle('PATCH', '/api/jobs/1/interviews/1', new URLSearchParams(), body, new Headers());
+  const texts = () => e.getJob(1).events.filter((x) => x.kind === 'interview').map((x) => x.text);
+  await patch({ label: 'Final round', place: 'New link', minutes: 45 });
+  const details = texts();
+  await patch({ starts_at: '2027-02-02T11:30', label: 'Changed too' });
+  const moved = texts();
+  await patch({ starts_at: '2027-02-02T11:30', label: 'Changed too' });
+  const unchanged = texts();
+  await patch({});
+  console.log(JSON.stringify({ details, moved, unchanged, empty: texts() }));
+})().catch((err) => { console.error(err); process.exit(1); });'''
+
+    def setUp(self):
+        db = Database()
+        self.addCleanup(db.close)
+        self.t = Tracker(db, lambda: CLOCK)
+        self.j = self.t.add_job({"company": "Acme", "title": "Analyst", "stage": 1})
+        self.t.add_interview(self.j["id"], {"starts_at": "2027-02-01T10:00", "minutes": 60,
+                                             "label": "Interview", "place": "Old link"})
+
+    def _python(self):
+        texts = lambda: [e["text"] for e in self.t.get_job(self.j["id"])["events"]
+                         if e["kind"] == "interview" and " scheduled for " not in e["text"]]
+        self.t.update_interview(self.j["id"], 1, {"label": "Final round", "place": "New link", "minutes": 45})
+        details = texts()
+        self.t.update_interview(self.j["id"], 1, {"starts_at": "2027-02-02T11:30", "label": "Changed too"})
+        moved = texts()
+        self.t.update_interview(self.j["id"], 1, {"starts_at": "2027-02-02T11:30", "label": "Changed too"})
+        unchanged = texts()
+        self.t.update_interview(self.j["id"], 1, {})
+        return {"details": details, "moved": moved, "unchanged": unchanged, "empty": texts()}
+
+    def test_details_moves_and_noops_have_identical_history(self):
+        phone = run_engine(self.SCRIPT)
+        python = self._python()
+        self.assertEqual(phone, python)
+        self.assertEqual(phone["details"], ["Interview details updated."])
+        self.assertEqual(phone["moved"], ["Interview moved to Tue Feb 2, 11:30 AM.", "Interview details updated."])
+        self.assertEqual(phone["unchanged"], phone["moved"])
+        self.assertEqual(phone["empty"], phone["moved"])
+
+
 if __name__ == "__main__":
     unittest.main()
