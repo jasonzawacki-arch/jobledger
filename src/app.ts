@@ -317,13 +317,13 @@ function jobForm(j: Job | null): string {
   const defaults = j ? null : addDefaults();
   return `<form class="panel" data-form="${j ? 'edit' : 'add'}" style="margin-bottom:14px"><h3>${j ? 'Edit job' : 'Add a job'}</h3>
     <div class="grid2">
-      <label class="f">Company<input name="company" required maxlength="120" value="${v('company')}"></label>
-      <label class="f">Title<input name="title" required maxlength="160" value="${v('title')}"></label>
-      <label class="f">Location<input name="location" maxlength="120" value="${v('location')}"></label>
-      <label class="f">Pay<input name="pay" maxlength="80" value="${v('pay')}"></label>
+      <label class="f">Company<input name="company" required maxlength="120" autocapitalize="words" autocomplete="off" enterkeyhint="next" value="${v('company')}"></label>
+      <label class="f">Title<input name="title" required maxlength="160" autocapitalize="words" autocomplete="off" enterkeyhint="next" value="${v('title')}"></label>
+      <label class="f">Location<input name="location" maxlength="120" autocapitalize="words" autocomplete="off" enterkeyhint="next" value="${v('location')}"></label>
+      <label class="f">Pay<input name="pay" maxlength="80" inputmode="text" enterkeyhint="next" value="${v('pay')}"></label>
       <label class="f">Posting link<span class="inline"><input name="url" type="url" maxlength="500" placeholder="https://" value="${v('url')}">${MODE === 'server' ? '<button class="btn" type="button" data-fill-link>Fill from link</button>' : ''}</span></label>
       <label class="f">Posted on<input name="posted_on" type="date" value="${v('posted_on')}"></label>
-      <label class="f">Where you found it<input name="source" maxlength="80" list="sources" placeholder="LinkedIn, referral…" value="${j ? v('source') : esc(defaults?.source ?? '')}"><datalist id="sources">${SOURCES.map((x) => `<option value="${esc(x)}">`).join('')}</datalist></label>
+      <label class="f">Where you found it<input name="source" maxlength="80" list="sources" enterkeyhint="done" placeholder="LinkedIn, referral…" value="${j ? v('source') : esc(defaults?.source ?? '')}"><datalist id="sources">${SOURCES.map((x) => `<option value="${esc(x)}">`).join('')}</datalist></label>
       ${j ? '' : `<label class="f">Starting stage<select name="stage">${STAGES.slice(0, 2).map((n, i) => `<option value="${i}"${i === defaults?.stage ? ' selected' : ''}>${n}</option>`).join('')}</select></label>`}
     </div>
     <label class="f">Posting text or notes about the role<textarea name="description" maxlength="60000">${v('description')}</textarea></label>

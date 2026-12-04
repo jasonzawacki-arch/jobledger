@@ -712,6 +712,24 @@ class Phone(unittest.TestCase):
         self.assertEqual(self.api_calls, [])
         self.assertEqual(self.errors, [])
 
+    def test_job_form_keyboard_hints(self):
+        # Issue #444: the add form's text fields tell the phone keyboard what to do. Company, title and
+        # location start capitalised, never offer autofill history, and Enter reads as Next. Pay
+        # keeps a text keyboard. The last single-line field (Where you found it) reads Enter as Done.
+        pg = self.open()
+        pg.click("[data-add]"); pg.wait_for_selector("form[data-form=add]")
+        hints = pg.evaluate("""() => Object.fromEntries(['company', 'title', 'location', 'pay', 'source'].map((n) => {
+            const el = document.querySelector(`form[data-form=add] input[name=${n}]`);
+            return [n, { cap: el.getAttribute('autocapitalize'), ac: el.getAttribute('autocomplete'),
+                         enter: el.getAttribute('enterkeyhint'), mode: el.getAttribute('inputmode') }];
+        }))""")
+        for n in ("company", "title", "location"):
+            self.assertEqual(hints[n], {"cap": "words", "ac": "off", "enter": "next", "mode": None}, n)
+        self.assertEqual(hints["pay"], {"cap": None, "ac": None, "enter": "next", "mode": "text"})
+        self.assertEqual(hints["source"]["enter"], "done")
+        self.assertEqual(self.errors, [])
+        pg.close()
+
     def test_paste_posting_button_fills_description(self):
         # clipboard needs explicit grants even in a trusted test context
         ctx = self.browser.new_context(viewport={"width": 390, "height": 844},
