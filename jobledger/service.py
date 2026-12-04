@@ -193,7 +193,7 @@ class Tracker:
             out["events"] = [dict(e) for e in ev]
             out["contacts"] = [dict(r) for r in self.db.conn.execute("SELECT id, name, role, email, last_contacted_on FROM contacts WHERE job_id = ? ORDER BY id", (job_id,))]
             out["prep"] = [dict(r) | {"done": bool(r["done"])} for r in self.db.conn.execute("SELECT id, text, done FROM prep_items WHERE job_id = ? ORDER BY position, id", (job_id,))]
-            out["calendar_link"] = reminders.google_link(out)
+            out["calendar_link"] = reminders.google_link(out, self.clock(), self.tz)
             out["interviews"] = [self._interview_view(dict(r), out) for r in self.db.conn.execute(
                 "SELECT id, starts_at, minutes, label, place FROM interviews WHERE job_id = ? ORDER BY starts_at, id", (job_id,))]
             return out

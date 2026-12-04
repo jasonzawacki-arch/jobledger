@@ -159,6 +159,26 @@ const shortDate = (s: string): string => { const d = parseLocal(s); return `${d.
 const compact = (d: Date): string => `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}T${pad(d.getHours())}${pad(d.getMinutes())}00`;
 const utcStamp = (d: Date): string => d.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
 
+/** When a reminder's calendar event goes on the calendar, given the clock it is worked out from. A
+ *  date still ahead keeps its 09:00; a date that is today or already past would land its event in
+ *  the past, where the phone's alert never fires (Issue #466), so it moves to the next 09:00 after
+ *  now — today when it is not yet 09:00, otherwise tomorrow. The twin of _times in
+ *  jobledger/reminders.py; change the two together. */
+export function reminderStart(day: string, at: number): Date {
+  const now = new Date(at * 1000);
+  const nine = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 9, 0);
+  if (day > isoDate(now)) return parseLocal(day + 'T09:00');
+  return now < nine ? nine : new Date(nine.getTime() + DAY * 1000);
+}
+
+/** The original follow-up date, shown in every reminder's details so moving an overdue event to the
+ *  next morning never hides when it actually came due ("Due 2 Dec."). The twin of _due_line in
+ *  jobledger/reminders.py; change the two together. */
+export function dueLine(day: string): string {
+  const d = parseLocal(day);
+  return `Due ${d.getDate()} ${MON[d.getMonth()]}.`;
+}
+
 // ---------- calendar
 function gcal(text: string, start: Date, end: Date, details: string, location?: string): string {
   const q = new URLSearchParams({ action: 'TEMPLATE', text, dates: `${compact(start)}/${compact(end)}`, details });
@@ -324,8 +344,10 @@ export class Engine {
       created_at: r.created_at, updated_at: r.updated_at,
     };
   }
-  private followDetails(j: { stage_name: string; reminder_is_nudge: boolean; url: string }, contacts: ContactRow[]): string {
-    const lines = [`Stage: ${j.stage_name}.`];
+  private followDetails(j: { stage_name: string; reminder_on: string | null; reminder_is_nudge: boolean; url: string }, contacts: ContactRow[]): string {
+    const lines: string[] = [];
+    if (j.reminder_on) lines.push(dueLine(j.reminder_on));
+    lines.push(`Stage: ${j.stage_name}.`);
     if (j.reminder_is_nudge) lines.push("No follow-up date was set; this is when JobLedger's idle nudge fires if nothing happens first.");
     for (const c of contacts) lines.push('Contact: ' + [c.name, c.role, c.email].filter(Boolean).join(', ') + '.');
     const line = postingLine(j.url); if (line) lines.push(line);
@@ -358,7 +380,7 @@ export class Engine {
           past: new Date(parseLocal(i.starts_at).getTime() + i.minutes * 60000) < t, calendar_link: this.interviewLink(i, r) })),
     };
     if (v.reminder_on) {
-      const s = parseLocal(v.reminder_on + 'T09:00');
+      const s = reminderStart(v.reminder_on, this.now());
       out.calendar_link = gcal(`Follow up: ${v.title} at ${v.company}`, s, new Date(s.getTime() + 15 * 60000), this.followDetails(v, contacts));
     }
     return out;
@@ -597,7 +619,7 @@ export class Engine {
     const stamp = utcStamp(this.nowDate());
     const L = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//JobLedger//Follow-ups//EN', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH', 'X-WR-CALNAME:JobLedger follow-ups'];
     for (const j of jobs) {
-      const s = parseLocal(j.reminder_on + 'T09:00'), e = new Date(s.getTime() + 15 * 60000), title = `Follow up: ${j.title} at ${j.company}`;
+      const s = reminderStart(j.reminder_on!, this.now()), e = new Date(s.getTime() + 15 * 60000), title = `Follow up: ${j.title} at ${j.company}`;
       L.push('BEGIN:VEVENT', `UID:jobledger-job-${j.id}@jobledger.local`, `DTSTAMP:${stamp}`, `DTSTART:${utcStamp(s)}`, `DTEND:${utcStamp(e)}`,
         `SUMMARY:${icsEsc(title)}`, `DESCRIPTION:${icsEsc(this.followDetails(j, this.d.contacts.filter((c) => c.job_id === j.id)))}`,
         'BEGIN:VALARM', 'ACTION:DISPLAY', `DESCRIPTION:${icsEsc(title)}`, 'TRIGGER:-PT0M', 'END:VALARM', 'END:VEVENT');
