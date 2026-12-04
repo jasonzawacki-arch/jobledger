@@ -2,17 +2,19 @@
 not offered without a client ID or in the demo, turn on, jobs sync between devices both ways, deletes travel,
 records from two devices with the same id are renumbered on the first Combine, restored child records get
 distinct ids so an unrelated remote item at the same small id cannot replace them, conflicting edits resolve
-per-record last-writer-wins (ties go to the remote copy, as mergeItems() implements), and expired access shows
-a Sync button. Skipped when Playwright or the built files are missing.
+per-record last-writer-wins (ties go to the remote copy, as mergeItems() implements), expired access shows
+a Sync button, and a Drive file deleted between syncs is looked up again and recreated from this device's data.
+Skipped when Playwright or the built files are missing.
 
 Standalone-run prerequisite: the demo check in test_not_offered_without_client_id_or_in_demo loads
 `demo/` served next to the phone app, and that folder only exists after `python preview/build_preview.py`
 (which itself needs `npm run build` first). Run `npm run build && python preview/build_preview.py` before
 running this module on its own. CI's browser job does exactly that, then runs this module with the others."""
-import json, os, re, unittest
+import json, os, re, sys, unittest
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # let tests.test_phone import when run as a script
 from tests.test_phone import APP, ROOT, Static, sync_playwright
 
 FAKE_GSI = """window.google = { accounts: { oauth2: {
@@ -45,9 +47,13 @@ class FakeDrive:
             return j({"files": [{"id": i} for i, f in self.files.items() if f["name"] == name]})
         m = re.match(r"^/drive/v3/files/([^/]+)$", u.path)
         if m and req.method == "GET":
+            if m.group(1) not in self.files:
+                return route.fulfill(status=404, headers=CORS, body="{}")
             return route.fulfill(status=200, headers={**CORS, "content-type": "application/json"}, body=self.files[m.group(1)]["body"])
         m = re.match(r"^/upload/drive/v3/files/([^/]+)$", u.path)
         if m and req.method == "PATCH":
+            if m.group(1) not in self.files:
+                return route.fulfill(status=404, headers=CORS, body="{}")
             self.files[m.group(1)]["body"] = req.post_data
             return j({"id": m.group(1)})
         if u.path == "/upload/drive/v3/files" and req.method == "POST":
@@ -275,6 +281,24 @@ class GoogleDriveSync(unittest.TestCase):
         # Gamma's own history moved with it
         c.click(".card >> text=Gamma"); c.wait_for_selector(".tl")
         self.assertIn("Saved the posting", c.inner_text(".tl"))
+        self.assertEqual(self.errors, [])
+
+    def test_deleted_drive_file_is_recreated(self):
+        a = self.device()
+        self.add(a, "Acme")
+        self.turn_on(a)
+        companies = [v["v"]["company"] for k, v in self.drive.items().items() if k.startswith("jobs:") and v["v"]]
+        self.assertEqual(companies, ["Acme"])
+
+        # The file is removed in Drive while this device still has its id cached.
+        for fid, f in list(self.drive.files.items()):
+            if f["name"] == "jobledger-sync.json":
+                del self.drive.files[fid]
+
+        self.sync_now(a)  # the read gets 404: sync forgets the id and creates the file again
+        companies = [v["v"]["company"] for k, v in self.drive.items().items() if k.startswith("jobs:") and v["v"]]
+        self.assertEqual(companies, ["Acme"])
+        self.assertIn("Acme", self.board(a))
         self.assertEqual(self.errors, [])
 
     def test_restore_does_not_clobber_newer_synced_changes(self):

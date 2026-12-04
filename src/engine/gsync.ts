@@ -75,7 +75,11 @@ class DriveFile {
   private async call(url: string, init: RequestInit = {}): Promise<Response> {
     const r = await fetch(url, { ...init, headers: { Authorization: 'Bearer ' + this.tok(), ...(init.headers || {}) } });
     if (r.status === 401) throw Object.assign(new Error('Google access expired.'), { expired: true });
-    if (!r.ok) throw new Error('Google Drive answered ' + r.status + '.');
+    if (!r.ok) {
+      const e: any = new Error('Google Drive answered ' + r.status + '.');
+      e.status = r.status;
+      throw e;
+    }
     return r;
   }
   async find(): Promise<string | null> {
@@ -274,7 +278,7 @@ export class Sync {
     if (r.toLocal.length) await this.adapter.apply(r.merged, r.toLocal);
     if (r.toRemote || !remote) await this.upload(r.merged);
   }
-  private async run() {
+  private async run(retried = false): Promise<void> {
     this.set({ busy: true, msg: 'Syncing...' });
     try {
       if (!this.fileId) this.fileId = await this.file.find();
@@ -290,6 +294,12 @@ export class Sync {
       await this.merge(remote);
       this.set({ busy: false, last: Date.now(), tap: false, msg: '' });
     } catch (e: any) {
+      if (e && e.status === 404 && !retried) {
+        // The file moved or was deleted in Drive: forget the cached id and run once more. The retry's
+        // find() either locates the file again or leaves fileId null, so merge() creates it from this device.
+        this.fileId = null;
+        return this.run(true);
+      }
       this.fail(e);
     }
   }
