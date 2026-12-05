@@ -86,10 +86,17 @@ def _clean(field: str, value) -> str:
 
 
 def _date(value: str, field: str) -> dt.date:
+    """A real calendar day whose year is 2000-2100, so a typo like 0026-12-04 (meant 2062-12-04) is
+    refused instead of saved as overdue forever and written into a nonsense calendar event (Issue
+    #541). Interviews refuse years outside the same range in _interview_fields, ahead of this call.
+    The twin of isDate in src/engine/local.ts; change the two together."""
     try:
-        return dt.date.fromisoformat(value)
+        day = dt.date.fromisoformat(value)
     except (TypeError, ValueError):
         raise ValidationError(f"{field} must be a date like 2026-10-24") from None
+    if not 2000 <= day.year <= 2100:
+        raise ValidationError(f"{field} must be a date like 2026-10-24")
+    return day
 
 
 def _column_message(field: str, error: Exception) -> str:

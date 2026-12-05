@@ -18,6 +18,10 @@
   names the original due date (Issue #466). The phone and Python build byte-identical follow-up
   .ics files for the same data and clock, checked here over an overdue, a due-today and a future
   follow-up — before 09:00 (move to today's 09:00) and after it (move to tomorrow's).
+* A stored day (follow_up_on, posted_on) is a real calendar day whose year is 2000-2100, so a typo
+  like 2062-12-04 typed as 0026-12-04 is refused — with the field's own wording, on add, edit, CSV
+  import and restore alike — instead of saved as overdue forever and written into a nonsense
+  calendar event (Issue #541). Interviews already refuse years outside the same range.
 
 * Editing a contact's email to one another contact on the same job uses is refused with the same
   words ("That email is already on <name>") in both engines, and the contact is left unchanged;
@@ -45,6 +49,14 @@ GOOD = [0, 1, 2, 3, 4]
 CLOCK = 1_800_000_000.0  # 2027-01-15 08:00 UTC (before 09:00)
 BEFORE_NINE = CLOCK                        # 2027-01-15 08:00 UTC — "today" is Jan 15, before 09:00
 AFTER_NINE = CLOCK + 2 * 3600              # 2027-01-15 10:00 UTC — "today" is Jan 15, past 09:00
+
+# Issue #541: a stored day's year is 2000-2100. Both ends of the range are tested, and one day past
+# each, so an off-by-one on either side shows up as a differing answer between the two engines.
+DATE_BOUNDARY = ["1999-12-31", "2000-01-01", "2100-12-31", "2101-01-01"]
+REFUSED_YEARS = ("1999-12-31", "2101-01-01")
+ACCEPTED_YEARS = ("2000-01-01", "2100-12-31")
+DATE_ROUTES = ("add", "edit", "import", "restore")
+COLUMN_LABEL = {"follow_up_on": "Follow up on", "posted_on": "Posted on"}
 
 
 def run_engine(script: str, env=None) -> dict:
@@ -676,6 +688,140 @@ class ReminderIcsParity(unittest.TestCase):
         self.assertEqual(starts[0], dt.datetime(2027, 1, 15, 9, 0, tzinfo=dt.timezone.utc))
         self.assertEqual(starts[1], dt.datetime(2027, 1, 15, 9, 0, tzinfo=dt.timezone.utc))
         self.assertEqual(starts[2], dt.datetime(2027, 2, 1, 9, 0, tzinfo=dt.timezone.utc))
+
+
+class DateYearMixin:
+    """Issue #541's four routes (add, edit, CSV import, restore), driven the same way on each engine,
+    so the answers can be compared as plain data. 'ok' means the value went through; anything else
+    is the error message the person would read."""
+
+    def _fresh(self):
+        db = Database()
+        self.addCleanup(db.close)
+        return Tracker(db, lambda: CLOCK)
+
+    def _result(self, fn):
+        try:
+            fn()
+            return "ok"
+        except ValidationError as e:
+            return str(e)
+
+    @staticmethod
+    def _backup(field, value):
+        """A one-job backup in the app's own shape, with one date cell set to `value`."""
+        job = {"id": 1, "company": "Acme", "title": "Analyst", "location": "", "pay": "", "url": "",
+               "posted_on": "", "description": "", "source": "", "stage": 0, "max_stage": 0,
+               "closed_reason": None, "follow_up_on": None,
+               "stage_changed_at": CLOCK, "created_at": CLOCK, "updated_at": CLOCK}
+        job[field] = value
+        return {"app": "jobledger", "version": 1, "resume": "", "events": [], "jobs": [job]}
+
+    def _python_probes(self):
+        out = {}
+        for field in ("follow_up_on", "posted_on"):
+            for value in DATE_BOUNDARY:
+                rec = {}
+                t = self._fresh()
+                rec["add"] = self._result(lambda t=t, f=field, v=value: t.add_job({"company": "Acme", "title": "Analyst", f: v}))
+                t = self._fresh()
+                jid = t.add_job({"company": "Acme", "title": "Analyst"})["id"]
+                rec["edit"] = self._result(lambda t=t, j=jid, f=field, v=value: t.update_job(j, {f: v}))
+                t = self._fresh()
+                rec["import"] = self._result(lambda t=t, f=field, v=value: t.import_csv(f"company,title,{f}\nAcme,Analyst,{v}\n"))
+                t = self._fresh()
+                snap = self._backup(field, value)
+                rec["restore"] = self._result(lambda t=t, s=snap: t.restore(s))
+                out[f"{field}|{value}"] = rec
+        return out
+
+
+class DateYearBoundary(DateYearMixin, unittest.TestCase):
+    """Issue #541: follow_up_on and posted_on are real days whose year is 2000-2100. The service
+    refuses 1999-12-31 and 2101-01-01 on add, edit, CSV import and restore with the field's own
+    wording, and takes 2000-01-01 and 2100-12-31."""
+
+    def test_every_route_refuses_a_year_outside_2000_to_2100(self):
+        probes = self._python_probes()
+        for field, message in (("follow_up_on", "follow_up_on must be a date like 2026-10-24"),
+                               ("posted_on", "posted_on must be a date like 2026-10-24")):
+            for value in REFUSED_YEARS:
+                rec = probes[f"{field}|{value}"]
+                for route in ("add", "edit", "restore"):
+                    self.assertEqual(rec[route], message, (field, value, route))
+                self.assertEqual(rec["import"], f"Row 2: {COLUMN_LABEL[field]} must be a date like 2026-10-24",
+                                 (field, value, "import"))
+            for value in ACCEPTED_YEARS:
+                for route in DATE_ROUTES:
+                    self.assertEqual(probes[f"{field}|{value}"][route], "ok", (field, value, route))
+
+    def test_the_items_own_typo_is_refused(self):
+        # 2062-12-04 mistyped as 0026-12-04 used to be saved, show as overdue forever and write a
+        # nonsense calendar event. A refused edit now leaves the job exactly as it was.
+        t = self._fresh()
+        jid = t.add_job({"company": "Acme", "title": "Analyst", "posted_on": "2026-10-24",
+                         "follow_up_on": "2026-11-01"})["id"]
+        for field, message in (("follow_up_on", "follow_up_on must be a date like 2026-10-24"),
+                               ("posted_on", "posted_on must be a date like 2026-10-24")):
+            with self.assertRaises(ValidationError) as ctx:
+                t.update_job(jid, {field: "0026-12-04"})
+            self.assertEqual(str(ctx.exception), message)  # same words each field uses today
+        got = t.get_job(jid)
+        self.assertEqual((got["follow_up_on"], got["posted_on"]), ("2026-11-01", "2026-10-24"))
+        self.assertEqual([e["kind"] for e in got["events"]], ["created"])  # no follow-up line was written
+
+
+@unittest.skipUnless(NODE, "needs node")
+class DateYearBoundaryParity(DateYearMixin, unittest.TestCase):
+    """Issue #541: the phone Engine answers its four routes for the same days exactly as the service
+    does — the accept/refuse boundary at 2000-01-01 and 2100-12-31, the refusal just outside it at
+    1999-12-31 and 2101-01-01, and the very same wording in every case."""
+
+    SCRIPT = r'''(async () => {
+  const { Engine, emptyData } = __engine;
+  const T0 = 1800000000, ok = 'ok';
+  const err = (r) => (r.json && r.json.error) || `status ${r.status}`;
+  const call = (e, method, path, body) => e.handle(method, path, new URLSearchParams(), body === undefined ? null : body, new Headers());
+  const backup = (field, value) => ({ app: 'jobledger', version: 1, resume: '', events: [], jobs: [{
+    id: 1, company: 'Acme', title: 'Analyst', location: '', pay: '', url: '', posted_on: '',
+    description: '', source: '', stage: 0, max_stage: 0, closed_reason: null, follow_up_on: null,
+    stage_changed_at: T0, created_at: T0, updated_at: T0, [field]: value }] });
+  const probe = async (field, value) => {
+    const out = {};
+    let e = new Engine(emptyData(), { now: () => T0 });
+    let r = await call(e, 'POST', '/api/jobs', { company: 'Acme', title: 'Analyst', [field]: value });
+    out.add = r.status === 201 ? ok : err(r);
+    e = new Engine(emptyData(), { now: () => T0 });
+    const created = (await call(e, 'POST', '/api/jobs', { company: 'Acme', title: 'Analyst' })).json;
+    r = await call(e, 'PATCH', `/api/jobs/${created.id}`, { [field]: value });
+    out.edit = r.status === 200 ? ok : err(r);
+    e = new Engine(emptyData(), { now: () => T0 });
+    r = await call(e, 'POST', '/api/import', { csv: `company,title,${field}\nAcme,Analyst,${value}\n` });
+    out.import = r.status === 201 ? ok : err(r);
+    e = new Engine(emptyData(), { now: () => T0 });
+    r = await call(e, 'POST', '/api/restore', backup(field, value));
+    out.restore = r.status === 200 ? ok : err(r);
+    return out;
+  };
+  const results = {};
+  for (const field of ['follow_up_on', 'posted_on'])
+    for (const value of ['1999-12-31', '2000-01-01', '2100-12-31', '2101-01-01'])
+      results[`${field}|${value}`] = await probe(field, value);
+  console.log(JSON.stringify(results));
+})().catch((e) => { console.error(e); process.exit(1); });'''
+
+    def test_both_engines_hold_the_same_2000_to_2100_boundary(self):
+        python = self._python_probes()
+        engine = run_engine(self.SCRIPT)
+        self.assertEqual(engine, python)
+        # and the item's boundary in its own words, so two engines drifting the same way still fails
+        for field in ("follow_up_on", "posted_on"):
+            for value in REFUSED_YEARS:
+                for route in DATE_ROUTES:
+                    self.assertNotEqual(python[f"{field}|{value}"][route], "ok", (field, value, route))
+            for value in ACCEPTED_YEARS:
+                for route in DATE_ROUTES:
+                    self.assertEqual(python[f"{field}|{value}"][route], "ok", (field, value, route))
 
 
 if __name__ == "__main__":
