@@ -129,6 +129,18 @@ h1, h2, h3 { font-family: var(--display); margin: 0; letter-spacing: -0.015em; t
 .hero h2 { font-size: 28px; line-height: 1.15; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chip { font-size: 12.5px; color: var(--mute); background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 2px 9px; }
+/* Follow-up quick picks under the form's date field: three chips (Tomorrow, In 3 days,
+   Next week) that set the field to that local date and mark themselves with aria-pressed.
+   Flat --panel surfaces, colours from :root tokens only, and the plain-text chosen day beside
+   the chips ('Thu 10 Dec') carries the choice so colour is never the only cue. The chip row
+   reaches the 48px phone floor in the @media block below. */
+.fuquick { display: flex; flex-direction: column; gap: 6px; }
+.chiprow { display: flex; flex-wrap: wrap; gap: 8px; }
+.chipquick { font: inherit; font-size: 13px; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 999px; padding: 6px 14px; min-height: 32px; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+.chipquick:hover { border-color: var(--accent); }
+.chipquick[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.chipchosen { font-size: 13px; color: var(--mute); }
+.chipchosen:empty { display: none; }
 .track { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; }
 /* Issue #71: min-width:0 lets a step shrink below its label's min-content, and overflow-wrap wraps
    a single word like "Interview" rather than letting it overflow when the five steps get narrow. */
@@ -196,6 +208,10 @@ mark { background: var(--accent-soft); color: var(--ink); border-radius: 4px; pa
   .strip div[data-jump] { min-height: 48px; min-width: 48px; }
   #gsc { min-height: 48px; min-width: 48px; }
   input, select, textarea { min-height: 48px; }
+  /* Follow-up quick-pick chips: the 48px phone floor the item calls for. The row wraps naturally
+     at narrow widths; the chosen day text stays at the 13px hint floor everywhere. */
+  .chipquick { min-height: 48px; min-width: 48px; padding: 8px 16px; }
+  .chipchosen { font-size: 13px; }
   /* Issue #140 (DESIGN W4): the board is one stage at a time at phone widths — the stage strip
      above is its switch, and the pressed entry is marked with aria-pressed — so the board never
      scrolls sideways. A search shows every stage stacked instead: a match can sit in any column
@@ -333,7 +349,7 @@ a.btn:not(.job-link) { color: var(--ink); } a.btn { display: inline-flex; align-
   .tabs, .hero, .panel, .tile, .chip, .sug, .guard, .toast, .movebtn, .movemenu,
   .card, .col { border: 2px solid var(--ink); box-shadow: none; }
   .strip div { border: 2px solid var(--ink); border-top: 3px solid var(--c); box-shadow: none; }
-  .btn, input, select, textarea { border: 2px solid var(--ink); }
+  .btn, .chipquick, input, select, textarea { border: 2px solid var(--ink); }
   .btn.pri { border-color: var(--ink); }
   .step, .pill, .tabcount { border: 1px solid currentColor; }
   /* Same selectors as the base ring, so this replaces the accent outline rather than
@@ -349,17 +365,17 @@ a.btn:not(.job-link) { color: var(--ink); } a.btn { display: inline-flex; align-
   /* Windows High Contrast replaces the palette wholesale: outline every surface in
      CanvasText, ring focus in Highlight, and paint state (selection, stage fills) with
      the Highlight pair so color-only cues survive the substitution. */
-  .tabs, .strip div, .hero, .panel, .tile, .col, .card, .sug, .btn, .chip, .toast, .guard,
+  .tabs, .strip div, .hero, .panel, .tile, .col, .card, .sug, .btn, .chip, .chipquick, .toast, .guard,
   .empty, .movebtn, .movemenu, .menui { border: 1px solid CanvasText; box-shadow: none; }
   .step, .pill, .tabcount { border: 1px solid CanvasText; }
   input, select, textarea { border: 1px solid CanvasText; background: Canvas; color: CanvasText; }
-  .btn.pri { background: Highlight; color: HighlightText; border-color: CanvasText; }
+  .btn.pri, .chipquick[aria-pressed="true"] { background: Highlight; color: HighlightText; border-color: CanvasText; }
   .tab[aria-selected="true"] { background: Highlight; color: HighlightText; }
   .dot, .menui i, .step i, .wk span, .bar .trk i, .logo { background: Highlight; }
   .card.sel, .col.over, .strip div[aria-pressed="true"] { border-color: Highlight; }
   .cardbody:focus-visible, .card:focus-visible, .step:focus-visible, .menui:focus-visible,
   .movebtn:focus-visible, .tab:focus-visible, .strip div:focus-visible, .linkbtn:focus-visible,
-  .update-dismiss:focus-visible, .corrupt-dismiss:focus-visible,
+  .update-dismiss:focus-visible, .corrupt-dismiss:focus-visible, .chipquick:focus-visible,
   button:focus-visible, a:focus-visible,
   input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
 }
