@@ -1,5 +1,11 @@
 """Phone setup through Tailscale, with the tailscale command faked."""
-import json, subprocess, unittest
+import json, subprocess, sys, unittest
+from pathlib import Path
+
+# `python3 tests/test_main.py` puts tests/ (not the repo root) on sys.path; add the root so
+# `from jobledger...` resolves the same way it does under unittest discover.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
 from jobledger.__main__ import SetupError, tailscale_up
 
 
