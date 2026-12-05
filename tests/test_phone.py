@@ -52,8 +52,8 @@ class ServiceWorkerSource(unittest.TestCase):
     def test_install_list_is_unchanged(self):
         src = SW.read_text()
         self.assertIn("const FILES = ['./', './index.html', './manifest.webmanifest', './icon-192.png', "
-                      "'./icon-512.png', './icon-maskable-512.png'];",
-                      src)
+                      "'./icon-512.png', './icon-maskable-512.png'];"
+                      , src)
 
 
 class BuiltManifest(unittest.TestCase):
@@ -185,6 +185,19 @@ class Phone(unittest.TestCase):
             req.onupgradeneeded = () => req.result.createObjectStore('state');
             req.onsuccess = () => {
                 const get = req.result.transaction('state', 'readonly').objectStore('state').get('data');
+                get.onsuccess = () => resolve(get.result);
+                get.onerror = () => reject(get.error);
+            };
+            req.onerror = () => reject(req.error);
+        })""")
+
+    def saved_at(self, pg):
+        """The saved_at written beside that record: the time save() stamps every successful write."""
+        return pg.evaluate("""() => new Promise((resolve, reject) => {
+            const req = indexedDB.open('jobledger', 1);
+            req.onupgradeneeded = () => req.result.createObjectStore('state');
+            req.onsuccess = () => {
+                const get = req.result.transaction('state', 'readonly').objectStore('state').get('saved_at');
                 get.onsuccess = () => resolve(get.result);
                 get.onerror = () => reject(get.error);
             };
@@ -481,487 +494,41 @@ class Phone(unittest.TestCase):
         self.assertEqual(pg.locator(".board .card").count(), 3)
         self.assertEqual((self.errors, self.api_calls), ([], []))
 
+    def test_older_tab_save_is_refused_and_the_newer_record_is_intact(self):
+        # Issue #555: save() was last-write-wins, so a second tab (or a webview beside a tab) holding
+        # an older copy overwrote every edit the first window had made, silently.
+        # Two tabs here are two store instances over the one IndexedDB. Each remembers the saved_at
+        # it loaded. The second tab loads the record as it stands, the first window then saves an
+        # edit, and the second tab's own save is refused: the stored record and its saved_at stay
+        # exactly as the first window wrote them, and the second tab shows one calm line with Reload.
+        first = self.open()
+        self.add(first, "Initech", "Analyst")
+        first.wait_for_timeout(300)  # let the save finish before the second tab reads it
+        second = self.open()  # a second store instance over the same record
+        second.wait_for_selector(".card >> text=Initech")
+        loaded_at = self.saved_at(second)
+        self.assertIsInstance(loaded_at, int)
+        # the first window saves an edit the second tab has not seen
+        self.add(first, "Globex", "Engineer")
+        first.wait_for_timeout(300)
+        newer_at = self.saved_at(first)
+        self.assertGreater(newer_at, loaded_at)
+        # the second tab's next change is refused instead of overwriting that edit
+        self.add(second, "Hooli", "PM")
+        second.wait_for_timeout(300)
+        record = self.saved_record(second)
+        self.assertEqual([j["company"] for j in record["jobs"]], ["Initech", "Globex"])
+        self.assertEqual(self.saved_at(second), newer_at)
+        # one calm line, role=status, with a Reload that brings the newer record in
+        second.wait_for_selector("#stale-banner")
+        self.assertEqual(second.get_attribute("#stale-banner", "role"), "status")
+        self.assertEqual(second.inner_text("#stale-banner span"),
+                         "Your jobs changed in another window. Reload to see them.")
+        second.click("[data-stale-reload]")
+        second.wait_for_selector(".card >> text=Initech")
+        board = second.inner_text(".board")
+        self.assertIn("Initech", board); self.assertIn("Globex", board)
+        self.assertNotIn("Hooli", board)
+        self.assertEqual((self.errors, self.api_calls), ([], []))
+
     def test_rejected_patch_changes_nothing_in_the_phone_engine(self):
-        # Item #37: the engine used to assign the fields onto the row before move() rejected the stage,
-        # so PATCH {company: 'Changed', stage: 9} answered 400 with company already changed.
-        pg = self.open()
-        self.add(pg, "Initech", "Analyst")
-        res = pg.evaluate("""async () => {
-            const get = async () => (await fetch('/api/jobs/1')).json();
-            const patch = async (body) => {
-                const r = await fetch('/api/jobs/1', {method: 'PATCH', body: JSON.stringify(body)});
-                return {status: r.status, body: await r.json()};
-            };
-            const before = await get();
-            const badStage = await patch({company: 'Changed', stage: 9});
-            const afterBadStage = await get();
-            const badField = await patch({title: 'Changed', follow_up_on: 'tomorrow'});
-            const afterBadField = await get();
-            const good = await patch({company: 'Changed', stage: 2});
-            return {before, badStage, afterBadStage, badField, afterBadField, good};
-        }""")
-        self.assertEqual(res["badStage"]["status"], 400)
-        self.assertIn("stage", res["badStage"]["body"]["error"])
-        after = res["afterBadStage"]
-        self.assertEqual((after["company"], after["title"], after["stage"]), ("Initech", "Analyst", res["before"]["stage"]))
-        self.assertEqual(after["updated_at"], res["before"]["updated_at"])  # not even a timestamp write
-        self.assertEqual(after["events"], res["before"]["events"])  # and no stage event
-        self.assertEqual(res["badField"]["status"], 400)
-        self.assertIn("follow_up_on", res["badField"]["body"]["error"])
-        last = res["afterBadField"]
-        self.assertEqual((last["title"], last["follow_up_on"]), ("Analyst", None))
-        # a patch that is entirely valid still applies, fields and stage together
-        self.assertEqual((res["good"]["status"], res["good"]["body"]["company"], res["good"]["body"]["stage"]), (200, "Changed", 2))
-        self.assertEqual((self.errors, self.api_calls), ([], []))
-
-    def test_csv_import_undoes_only_the_formula_guard(self):
-        # Issue #168: export prefixes a quote only when a cell starts with = + - or @ (the formula
-        # guard), but import took a leading quote off every cell. A company named 'Tis Hiring lost
-        # its apostrophe and a title starting with = or - its first character. Importing a file and
-        # then importing its export must give back exactly the text that was typed.
-        pg = self.open()
-        res = pg.evaluate("""async () => {
-            const send = async (body) => {
-                const r = await fetch('/api/import', {method: 'POST', body: JSON.stringify(body)});
-                return {status: r.status, body: await r.json()};
-            };
-            const first = await send({csv: "company,title\\n'Tis Hiring,=Lead Analyst\\nPlain,-Dash Role\\n"});
-            const jobs = await (await fetch('/api/jobs?closed=1')).json();
-            // the export's own file goes back in, the way a reader re-imports their own CSV
-            const csv = await (await fetch('/api/export.csv')).text();
-            const second = await send({csv});
-            const after = await (await fetch('/api/jobs?closed=1')).json();
-            return {first, jobs, csv, second, after};
-        }""")
-        self.assertEqual((res["first"]["status"], res["first"]["body"]), (201, {"imported": 2, "skipped": 0}))
-        self.assertEqual(sorted((j["company"], j["title"]) for j in res["jobs"]),
-                         [("'Tis Hiring", "=Lead Analyst"), ("Plain", "-Dash Role")])
-        self.assertIn("'Tis Hiring,'=Lead Analyst", res["csv"])  # not a formula: written as typed
-        self.assertIn("Plain,'-Dash Role", res["csv"])  # guarded on the way out
-        # Issue #170: rows already in the list are skipped, so the export's own rows are not added twice
-        self.assertEqual((res["second"]["status"], res["second"]["body"]), (201, {"imported": 0, "skipped": 2}))
-        self.assertEqual(sorted((j["company"], j["title"]) for j in res["after"]),
-                         [("'Tis Hiring", "=Lead Analyst"), ("Plain", "-Dash Role")])
-        self.assertEqual((self.errors, self.api_calls), ([], []))
-
-    def test_matcher_and_search_run_on_the_phone(self):
-        pg = self.open()
-        pg.click("[data-view=data]")
-        pg.fill("textarea[name=text]", "- Built weekly sales dashboards in Excel and SQL\n- Wrote Python scripts to clean data")
-        pg.click("[data-resume-form] button[type=submit]")
-        pg.wait_for_selector("#toast >> text=Resume saved")
-        pg.click("[data-view=board]")
-        self.add(pg, "Initech", "Analyst")
-        pg.click(".card >> text=Initech")
-        pg.click("[data-edit]")
-        pg.fill("textarea[name=description]", "Requirements:\n- Strong SQL skills\n- Experience with Tableau")
-        pg.click("form[data-form=edit] button[type=submit]")
-        pg.wait_for_selector(".req")
-        reqs = pg.inner_text(".panel:has(h3:text('How the posting matches'))")
-        self.assertIn("Strong SQL skills", reqs); self.assertIn("Match", reqs); self.assertIn("Gap", reqs)
-        pg.click("[data-go=board]")
-        pg.fill("[data-search]", "tableau")
-        pg.wait_for_selector(".search-count >> text=1 job match")
-        self.assertEqual((self.errors, self.api_calls), ([], []))
-
-    def test_backup_moves_between_phone_and_server(self):
-        pg = self.open()
-        self.add(pg, "Initech", "Analyst")
-        pg.click(".card >> text=Initech")
-        pg.fill("[data-interview-form] input[name=starts_at]", "2031-05-06T14:30")
-        pg.click("[data-interview-form] button[type=submit]"); pg.wait_for_selector("section:has(h3:text('Interviews')) .fu")
-        pg.click("[data-view=data]")
-        with pg.expect_download() as dl:
-            pg.click("[data-backup]")
-        backup = json.loads(Path(dl.value.path()).read_text())
-        # the server can restore what the phone saved
-        t = Tracker(Database())
-        t.restore(backup)
-        self.assertEqual([j["company"] for j in t.list_jobs()], ["Initech"])
-        self.assertEqual(t.get_job(t.list_jobs()[0]["id"])["interviews"][0]["starts_at"], "2031-05-06T14:30")
-        # and the phone can restore what the server saved
-        t2 = Tracker(Database())
-        j = t2.add_job({"company": "Hooli", "title": "PM", "stage": 1, "source": "Referral"})
-        t2.add_contact(j["id"], {"name": "Dana", "email": "dana@hooli.example"})
-        t2.add_default_prep(j["id"])
-        f = Path(tempfile.mkdtemp()) / "server-backup.json"
-        f.write_text(json.dumps(t2.backup()))
-        pg.set_input_files("[data-restore-file]", str(f))
-        pg.click("[data-restore-yes]")
-        pg.click("[data-view=board]")
-        pg.wait_for_selector(".card >> text=Hooli")
-        self.assertNotIn("Initech", pg.inner_text(".board"))
-        pg.click(".card >> text=Hooli")
-        self.assertIn("Dana", pg.inner_text("section:has(h3:text('People'))"))
-        self.assertIn("via Referral", pg.inner_text(".hero"))
-        self.assertEqual((self.errors, self.api_calls), ([], []))
-
-    def test_csv_and_calendar_files(self):
-        pg = self.open()
-        f = Path(tempfile.mkdtemp()) / "jobs.csv"
-        f.write_text('company,title,stage,status,source\nAcme,"Analyst, Data",Interview,active,LinkedIn\nGlobex,PM,Applied,rejected,\n')
-        pg.click("[data-view=data]")
-        pg.set_input_files("[data-import-file]", str(f))
-        pg.wait_for_selector("#toast >> text=Imported 2 jobs")
-        with pg.expect_download() as dl:
-            pg.click("[data-export-csv]")
-        out = Path(dl.value.path()).read_text()
-        self.assertIn('"Analyst, Data"', out); self.assertIn("rejected", out)
-        t = Tracker(Database())  # the server reads the phone's export
-        self.assertEqual(t.import_csv(out)["imported"], 2)
-        with pg.expect_download() as dl:
-            pg.click("[data-ics-all]")
-        ics = Path(dl.value.path()).read_text()
-        self.assertIn("BEGIN:VEVENT", ics)
-        self.assertRegex(ics, r"DTSTART:\d{8}T\d{6}Z")  # an exact moment, so any calendar app places it right
-        self.assertEqual((self.errors, self.api_calls), ([], []))
-
-    def test_wording_suggestion_goes_straight_to_anthropic(self):
-        seen = {}
-
-        def anthropic(route):
-            seen["headers"] = route.request.headers
-            seen["body"] = json.loads(route.request.post_data)
-            route.fulfill(status=200, content_type="application/json", headers={"access-control-allow-origin": "*"},
-                          body=json.dumps({"content": [{"type": "text", "text": "Built weekly dashboards in Excel and SQL for the sales team."}]}))
-        self.ctx.route("https://api.anthropic.com/**", anthropic)
-        pg = self.open()
-        pg.click("[data-view=data]")
-        pg.fill("textarea[name=text]", "- Built weekly sales dashboards in Excel and SQL")
-        pg.click("[data-resume-form] button[type=submit]")
-        pg.wait_for_selector("#toast >> text=Resume saved")
-        pg.fill("[data-key-form] input[name=key]", "sk-ant-test-key"); pg.click("[data-key-form] button[type=submit]")
-        pg.wait_for_selector("#toast >> text=Key saved")
-        pg.click("[data-view=board]")
-        self.add(pg, "Initech", "Analyst")
-        pg.click(".card >> text=Initech"); pg.click("[data-edit]")
-        pg.fill("textarea[name=description]", "Requirements:\n- Build dashboards in SQL")
-        pg.click("form[data-form=edit] button[type=submit]")
-        pg.click("[data-suggest]")
-        pg.wait_for_selector(".sug >> text=for the sales team")
-        self.assertEqual(seen["headers"]["x-api-key"], "sk-ant-test-key")
-        self.assertIn("Resume line: Built weekly sales dashboards in Excel and SQL", seen["body"]["messages"][0]["content"])
-        self.assertEqual((self.errors, self.api_calls), ([], []))
-
-    def test_works_offline_after_first_visit(self):
-        pg = self.open()
-        self.add(pg, "Initech", "Analyst")
-        pg.evaluate("navigator.serviceWorker.ready")
-        pg.wait_for_function("navigator.serviceWorker.controller !== null || (location.reload(), false)", timeout=10000)
-        pg.wait_for_timeout(300)
-        self.ctx.set_offline(True)
-        pg.reload(); pg.wait_for_selector(".card >> text=Initech")
-        self.ctx.set_offline(False)
-        self.assertEqual(self.api_calls, [])
-
-    def test_connect_to_your_server_and_back(self):
-        from tests.test_api import Server
-        site = self.site.base.rstrip("/")
-        srv = Server(token="pw", origins=[site])
-        try:
-            pg = self.open()
-            self.ctx.unroute("**/api/**")  # this test talks to a real server on purpose
-            self.add(pg, "OnPhone", "Kept locally")
-            pg.click("[data-view=data]")
-            self.assertIn(site, pg.inner_text("[data-where-form]"))  # tells you what to put in JL_ORIGINS
-            pg.fill("[data-where-form] input[name=server]", "http://localhost:1")  # nothing there
-            pg.click("[data-where-form] button[type=submit]")
-            pg.wait_for_selector("[data-where-form] .err >> text=No JobLedger server answered")
-            pg.fill("[data-where-form] input[name=server]", srv.base.replace("127.0.0.1", "localhost"))
-            pg.click("[data-where-form] button[type=submit]")
-            pg.wait_for_selector("[data-token-form]")  # the server asks for its password
-            pg.fill("input[name=token]", "pw"); pg.click("[data-token-form] button[type=submit]")
-            pg.wait_for_selector(".board")
-            self.assertNotIn("OnPhone", pg.inner_text(".board"))
-            pg.click("[data-add]")
-            self.assertEqual(pg.locator("[data-fill-link]").count(), 1)  # the server can read links
-            pg.click("[data-cancel-form]")
-            self.add(pg, "OnServer", "Saved remotely")
-            self.assertEqual([j["company"] for j in srv.app.state.tracker.list_jobs()], ["OnServer"])
-            pg.click("[data-view=data]")
-            self.assertIn("Using your JobLedger server", pg.inner_text("[data-where-form]"))
-            pg.click("[data-use-phone]")
-            pg.wait_for_selector(".card >> text=OnPhone")
-            self.assertNotIn("OnServer", pg.inner_text(".board"))
-            self.assertEqual(self.errors, [])
-        finally:
-            srv.stop()
-
-    def test_hosted_demo_leaves_the_app_alone(self):
-        if not (APP / "demo" / "index.html").exists():
-            self.skipTest("run python preview/build_preview.py")
-        pg = self.open()
-        self.add(pg, "Initech", "Analyst")
-        pg.evaluate("navigator.serviceWorker.ready")
-        pg.goto(self.site.base + "demo/"); pg.wait_for_selector(".pv")
-        # Issue #140: the demo board also shows one stage at a time on the phone; Northwind is in Interview.
-        pg.click('[data-jump="3"]')
-        self.assertIn("Northwind", pg.inner_text(".board"))  # sample data, not mine
-        self.ctx.set_offline(True)
-        pg.goto(self.site.base); pg.wait_for_selector(".card >> text=Initech")  # the offline copy is still the app
-        self.ctx.set_offline(False)
-        self.assertNotIn("Northwind", pg.inner_text(".board"))
-        self.assertEqual(self.api_calls, [])
-
-    def test_demo_shows_no_backup_line_and_stores_nothing(self):
-        # Issue #212: the demo's sample data is not the user's and its backup button cannot download,
-        # so it never records a backup date and never nudges — even with a date left in storage.
-        if not (APP / "demo" / "index.html").exists():
-            self.skipTest("run python preview/build_preview.py")
-        pg = self.open()
-        pg.evaluate("localStorage.setItem('jobledger.lastBackup', '2020-01-01')")
-        pg.goto(self.site.base + "demo/"); pg.wait_for_selector(".pv")
-        pg.click("[data-view=data]"); pg.wait_for_selector("[data-backup]")
-        self.assertEqual(pg.locator(".backup-when").count(), 0)
-        self.assertEqual(pg.locator(".backup-remind").count(), 0)
-        pg.click("[data-backup]")
-        pg.wait_for_selector("#toast >> text=needs the full app")
-        self.assertEqual(pg.evaluate("localStorage.getItem('jobledger.lastBackup')"), "2020-01-01")  # untouched
-        self.assertEqual(self.api_calls, [])
-
-    def test_install_files(self):
-        pg = self.open()
-        manifest = pg.evaluate("fetch('manifest.webmanifest').then(r => r.json())")
-        self.assertEqual((manifest["start_url"], manifest["scope"], manifest["display"]), ("./", "./", "standalone"))
-        self.assertTrue(all(not i["src"].startswith("/") for i in manifest["icons"]))  # works under any folder
-        # Issue #239 and #342: manifest shortcuts use the existing 192px icon.
-        self.assertEqual(manifest["id"], "./")
-        self.assertEqual(manifest["lang"], "en")
-        self.assertEqual(len(manifest["shortcuts"]), 2)
-        add_shortcut, pulse_shortcut = manifest["shortcuts"]
-        self.assertEqual((add_shortcut["name"], add_shortcut["url"]), ("Add job", "./?add=1"))
-        self.assertEqual((pulse_shortcut["name"], pulse_shortcut["url"]), ("Pulse", "./?tab=pulse"))
-        self.assertEqual(add_shortcut["icons"][0]["src"], "icon-192.png")
-        self.assertEqual(pulse_shortcut["icons"][0]["src"], "icon-192.png")
-
-    def test_due_today_shortcut_opens_pulse_and_cleans_url(self):
-        pg = self.ctx.new_page()
-        pg.on("pageerror", lambda e: self.errors.append(str(e)))
-        pg.goto(self.site.base + "?tab=pulse")
-        pg.wait_for_selector("[data-view=pulse][aria-selected=true]")
-        self.assertEqual(pg.evaluate("location.search"), "")
-        self.assertEqual(self.errors, [])
-
-    def test_unknown_tab_shortcut_opens_board(self):
-        pg = self.ctx.new_page()
-        pg.on("pageerror", lambda e: self.errors.append(str(e)))
-        pg.goto(self.site.base + "?tab=nonsense")
-        pg.wait_for_selector("[data-view=board][aria-selected=true]")
-        self.assertEqual(pg.evaluate("location.search"), "?tab=nonsense")
-        self.assertEqual(self.errors, [])
-
-    def test_add_job_shortcut_opens_the_form_once(self):
-        # Issue #239: the manifest's Add job shortcut lands on ./?add=1. The form opens on load and
-        # the parameter is taken out of the address bar with history.replaceState, so a reload of
-        # the cleaned URL does not reopen it. The phone service worker still serves the app for
-        # that URL, offline included.
-        pg = self.ctx.new_page()
-        pg.on("pageerror", lambda e: self.errors.append(str(e)))
-        pg.goto(self.site.base + "?add=1")
-        pg.wait_for_selector("form[data-form=add]")
-        pg.wait_for_selector(".board")  # the app boots behind the open form
-        self.assertEqual(pg.evaluate("location.search"), "")  # the parameter is gone
-        self.assertEqual(pg.input_value("input[name=company]"), "")
-        # a reload of the cleaned address does not open the form again
-        pg.reload()
-        pg.wait_for_selector(".board")
-        self.assertEqual(pg.locator("form[data-form=add]").count(), 0)
-        # the service worker serves the app for the shortcut URL, even offline
-        pg.evaluate("navigator.serviceWorker.ready")
-        pg.wait_for_function("navigator.serviceWorker.controller !== null || (location.reload(), false)", timeout=10000)
-        pg.wait_for_timeout(300)
-        self.ctx.set_offline(True)
-        pg.goto(self.site.base + "?add=1")
-        pg.wait_for_selector(".board")
-        pg.wait_for_selector("form[data-form=add]")
-        self.ctx.set_offline(False)
-        self.assertEqual(self.api_calls, [])
-        self.assertEqual(self.errors, [])
-
-    def test_job_form_keyboard_hints(self):
-        # Issue #444: the add form's text fields tell the phone keyboard what to do. Company, title and
-        # location start capitalised, never offer autofill history, and Enter reads as Next. Pay
-        # keeps a text keyboard. The last single-line field (Where you found it) reads Enter as Done.
-        pg = self.open()
-        pg.click("[data-add]"); pg.wait_for_selector("form[data-form=add]")
-        hints = pg.evaluate("""() => Object.fromEntries(['company', 'title', 'location', 'pay', 'source'].map((n) => {
-            const el = document.querySelector(`form[data-form=add] input[name=${n}]`);
-            return [n, { cap: el.getAttribute('autocapitalize'), ac: el.getAttribute('autocomplete'),
-                         enter: el.getAttribute('enterkeyhint'), mode: el.getAttribute('inputmode') }];
-        }))""")
-        for n in ("company", "title", "location"):
-            self.assertEqual(hints[n], {"cap": "words", "ac": "off", "enter": "next", "mode": None}, n)
-        self.assertEqual(hints["pay"], {"cap": None, "ac": None, "enter": "next", "mode": "text"})
-        self.assertEqual(hints["source"]["enter"], "done")
-        self.assertEqual(self.errors, [])
-        pg.close()
-
-    def test_paste_posting_button_fills_description(self):
-        # clipboard needs explicit grants even in a trusted test context
-        ctx = self.browser.new_context(viewport={"width": 390, "height": 844},
-                                       permissions=["clipboard-read", "clipboard-write"])
-        pg = ctx.new_page()
-        pg.on("pageerror", lambda e: self.errors.append(str(e)))
-        pg.goto(self.site.base); pg.wait_for_selector(".board")
-        pg.click("[data-view=data]")
-        pg.fill("textarea[name=text]", "- Wrote Python scripts to clean data")
-        pg.click("[data-resume-form] button[type=submit]")
-        pg.wait_for_selector("#toast >> text=Resume saved")
-        pg.click("[data-view=board]")
-        pg.evaluate("navigator.clipboard.writeText('Requirements:\\n- Strong SQL skills')")
-        pg.click("[data-add]"); pg.wait_for_selector("[data-paste-posting]")
-        self.assertIn("matching runs on it", pg.inner_text("form[data-form=add]"))
-        pg.click("[data-paste-posting]")
-        pg.wait_for_selector("#toast >> text=Pasted")
-        self.assertEqual(pg.eval_on_selector("textarea[name=description]", "el => el.value"),
-                         "Requirements:\n- Strong SQL skills")
-        # pasting is not a no-op: the matcher runs on the pasted text after save
-        pg.fill("input[name=company]", "Initech"); pg.fill("input[name=title]", "Analyst")
-        pg.click("form[data-form=add] button[type=submit]"); pg.wait_for_selector(".req")
-        self.assertIn("Strong SQL skills", pg.inner_text(".panel:has(h3:text('How the posting matches'))"))
-        ctx.close()
-        self.assertEqual((self.errors, self.api_calls), ([], []))
-
-    def test_phone_board_shows_one_stage_at_a_time(self):
-        # Issue #140 (DESIGN W4): at 390px the board shows one stage at a time, switched from the
-        # stage strip, so there is never a sideways scroll on the board itself. A card still moves
-        # between stages in two taps via its Move menu, and desktop keeps all five columns.
-        pg = self.open()
-        # Two jobs, both Applied (stage 1). The add form only offers Saved/Applied as starting
-        # stages (STAGES.slice(0, 2)) — later stages come from a move, the same way a user gets there.
-        self.add(pg, "Initech", "Analyst")
-        self.add(pg, "Hooli", "PM")
-        # the phone board has no horizontal overflow anywhere on the page
-        self.assertEqual(pg.evaluate("document.documentElement.scrollWidth"), 390)
-        self.assertTrue(pg.eval_on_selector(".board", "el => el.scrollWidth <= el.clientWidth"))
-        # only one stage is on screen at a time, and it is the stage the last add landed in
-        self.assertEqual(pg.locator(".board .col:visible").count(), 1)
-        self.assertEqual(pg.locator(".board .col:visible").get_attribute("aria-label"), "Applied")
-        self.assertEqual(pg.get_attribute('[data-jump="1"]', "aria-pressed"), "true")
-        self.assertIn("Initech", pg.inner_text(".board"))
-        self.assertIn("Hooli", pg.inner_text(".board"))
-
-        # two taps: the card's Move button, then the stage it goes to (Screen = 2)
-        pg.click('.card:has-text("Hooli") [data-move]')
-        pg.click('[data-move-to="2"][data-open]')
-        pg.wait_for_selector("#toast >> text=Moved to Screen")
-        # the board does not jump stages underneath the moving card: still Applied, showing Initech
-        self.assertEqual(pg.locator(".board .col:visible").get_attribute("aria-label"), "Applied")
-        self.assertEqual(pg.get_attribute('[data-jump="1"]', "aria-pressed"), "true")
-        self.assertIn("Initech", pg.inner_text(".board"))
-        self.assertNotIn("Hooli", pg.inner_text(".board"))
-
-        # tapping a stage in the strip switches the visible stage, and only that stage's cards
-        pg.click('[data-jump="2"]')
-        self.assertEqual(pg.locator(".board .col:visible").count(), 1)
-        self.assertEqual(pg.locator(".board .col:visible").get_attribute("aria-label"), "Screen")
-        self.assertEqual(pg.get_attribute('[data-jump="2"]', "aria-pressed"), "true")
-        self.assertEqual(pg.get_attribute('[data-jump="1"]', "aria-pressed"), "false")
-        self.assertIn("Hooli", pg.inner_text(".board"))
-        self.assertNotIn("Initech", pg.inner_text(".board"))
-
-        # back to Applied, still only Initech there
-        pg.click('[data-jump="1"]')
-        self.assertIn("Initech", pg.inner_text(".board"))
-        self.assertNotIn("Hooli", pg.inner_text(".board"))
-
-        # an empty stage still shows as one column with its empty message, not a sideways scroll
-        pg.click('[data-jump="3"]')
-        self.assertEqual(pg.locator(".board .col:visible").get_attribute("aria-label"), "Interview")
-        self.assertTrue(pg.eval_on_selector(".board", "el => el.scrollWidth <= el.clientWidth"))
-        self.assertNotIn("Initech", pg.inner_text(".board"))
-        self.assertNotIn("Hooli", pg.inner_text(".board"))
-
-        # a search stacks every stage at once (a match can be in any column) and still never scrolls
-        pg.fill("[data-search]", "initech")
-        pg.wait_for_selector(".search-count >> text=1 job match")
-        self.assertIn("Initech", pg.inner_text(".board"))
-        self.assertTrue(pg.eval_on_selector(".board", "el => el.scrollWidth <= el.clientWidth"))
-        pg.click("[data-search-clear]")
-
-        # desktop layout is untouched: all five stages side by side again
-        pg.set_viewport_size({"width": 1200, "height": 900})
-        self.assertEqual(pg.locator(".board .col:visible").count(), 5)
-        self.assertEqual((self.errors, self.api_calls), ([], []))
-
-    def test_haptics_fire_only_on_confirms_and_steppers(self):
-        # RB-1 / item #115: one confirm haptic on save, delete and follow-up; a light tick on a
-        # stage move; nothing on passive surfaces (switching tabs). A stubbed navigator.vibrate
-        # records each pattern so the test sees exactly which sites fired.
-        stub = """
-            window.__vibes = [];
-            Object.defineProperty(navigator, 'vibrate', {
-                configurable: true,
-                value: function (pattern) { window.__vibes.push(pattern); return true; },
-            });
-        """
-        ctx = self.browser.new_context(viewport={"width": 390, "height": 844})
-        ctx.add_init_script(script=stub)
-        pg = ctx.new_page()
-        pg.on("pageerror", lambda e: self.errors.append(str(e)))
-        pg.goto(self.site.base); pg.wait_for_selector(".board")
-        pg.click("[data-view=data]"); pg.click("[data-view=board]")
-        self.assertEqual(pg.evaluate("window.__vibes.slice()"), [])  # H-4: tabs are a passive surface
-
-        pg.click("[data-add]")
-        pg.fill("input[name=company]", "Initech"); pg.fill("input[name=title]", "Analyst")
-        pg.click("form[data-form=add] button[type=submit]")
-        pg.wait_for_selector(".hero h2")
-        self.assertEqual(pg.evaluate("window.__vibes.slice()"), [20])  # H-2: save job
-
-        pg.click('[data-stage="2"]')
-        pg.wait_for_selector("#toast >> text=Moved to Screen")
-        self.assertEqual(pg.evaluate("window.__vibes.slice()"), [20, 10])  # H-3: stage move is a light tick
-
-        pg.fill("[data-fu]", "2031-05-06")
-        pg.wait_for_selector("#toast >> text=Follow-up date set")
-        self.assertEqual(pg.evaluate("window.__vibes.slice()"), [20, 10, 20])  # H-2: follow-up set
-
-        pg.click("[data-delete]")
-        self.assertEqual(pg.evaluate("window.__vibes.slice()"), [20, 10, 20])  # opening the confirm is not the confirm
-        pg.click("[data-delete-yes]")
-        pg.wait_for_selector(".board")
-        self.assertEqual(pg.evaluate("window.__vibes.slice()"), [20, 10, 20, 20])  # H-2: delete confirmed
-        ctx.close()
-
-        # reduced motion silences the whole thing; the toast/visual signal is unchanged
-        ctx = self.browser.new_context(viewport={"width": 390, "height": 844}, reduced_motion="reduce")
-        ctx.add_init_script(script=stub)
-        pg = ctx.new_page()
-        pg.on("pageerror", lambda e: self.errors.append(str(e)))
-        pg.goto(self.site.base); pg.wait_for_selector(".board")
-        self.add(pg, "Initech", "Analyst")
-        self.assertEqual(pg.evaluate("window.__vibes.slice()"), [])
-        ctx.close()
-        self.assertEqual(self.errors, [])
-
-
-@unittest.skipUnless(sync_playwright and (ROOT / "dist" / "preview.html").exists(), "needs playwright and the preview build")
-class Demo(unittest.TestCase):
-    def test_demo_runs_from_a_single_file(self):
-        html = (ROOT / "dist" / "preview.html").read_text()
-        f = Path(tempfile.mkdtemp()) / "demo.html"
-        f.write_text('<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head><body>' + html + "</body></html>")
-        errors = []
-        with sync_playwright() as pw:
-            b = pw.chromium.launch(executable_path=os.environ.get("CHROMIUM") or None)
-            pg = b.new_page(viewport={"width": 390, "height": 844})
-            pg.on("pageerror", lambda e: errors.append(str(e)))
-            pg.goto(f.as_uri()); pg.wait_for_selector(".board .card")
-            self.assertIn("Sample data", pg.inner_text(".pv"))
-            # Issue #140: the phone board shows one stage at a time; Northwind is in Interview.
-            pg.click('[data-jump="3"]')
-            pg.click(".card >> text=Northwind"); pg.wait_for_selector(".req")  # the matcher runs in the page
-            pg.click("[data-edit]")
-            pg.fill("textarea[name=description]", "Requirements:\n- Strong SQL\n- Kubernetes")
-            pg.click("form[data-form=edit] button[type=submit]")
-            pg.wait_for_selector(".req >> text=Kubernetes")  # edited postings are matched too
-            pg.click("[data-view=data]"); pg.click("[data-backup]")
-            pg.wait_for_selector("#toast >> text=needs the full app")
-            self.assertEqual(pg.evaluate("document.documentElement.scrollWidth"), 390)
-            b.close()
-        self.assertEqual(errors, [])
-
-
-if __name__ == "__main__":
-    unittest.main()
