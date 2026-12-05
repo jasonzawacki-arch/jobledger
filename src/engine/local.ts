@@ -625,13 +625,26 @@ export class Engine {
       const i = Math.floor(Math.round((d.getTime() - start.getTime()) / 86400000) / 7);
       if (i >= 0 && i < 8) weeks[i].applied++;
     }
-    const src = new Map<string, { source: string; applied: number; heard_back: number }>();
+    // Issue #540: group by the trimmed, folded source, but show the spelling the most applied jobs
+    // use (ties: earliest job id), so 'LinkedIn', 'linkedin' and ' LINKEDIN ' are one row.
+    const src = new Map<string, { applied: number; heard_back: number; spellings: Map<string, { count: number; first: number }> }>();
     for (const k of ids) {
-      const s = byId.get(k)!.source || 'Not set';
-      const row = src.get(s) ?? { source: s, applied: 0, heard_back: 0 };
+      const source = (byId.get(k)!.source || '').trim() || 'Not set';
+      const key = searchFold(source);
+      let row = src.get(key);
+      if (!row) { row = { applied: 0, heard_back: 0, spellings: new Map() }; src.set(key, row); }
       row.applied++; if (heard.has(k)) row.heard_back++;
-      src.set(s, row);
+      const spell = row.spellings.get(source) ?? { count: 0, first: k };
+      spell.count++; if (k < spell.first) spell.first = k;
+      row.spellings.set(source, spell);
     }
+    const bySource = [...src.values()].map((row) => {
+      let source = '', most = -1, first = Infinity;
+      for (const [text, spell] of row.spellings) {
+        if (spell.count > most || (spell.count === most && spell.first < first)) { source = text; most = spell.count; first = spell.first; }
+      }
+      return { source, applied: row.applied, heard_back: row.heard_back };
+    });
     const heardN = ids.filter((k) => heard.has(k)).length;
     const pct = (a: number, b: number): number => { const x = (a / b) * 100, r = Math.round(x); return Math.abs(x % 1) === 0.5 && r % 2 ? r - 1 : r; };
     return {
@@ -642,7 +655,7 @@ export class Engine {
       follow_ups_due: due.map((j) => ({ id: j.id, company: j.company, title: j.title, stage_name: j.stage_name, days_in_stage: j.days_in_stage, idle_days: j.idle_days, follow_up_on: j.follow_up_on })),
       stale_days: STALE, applied_total: ids.length, heard_back: heardN, response_rate_pct: ids.length ? pct(heardN, ids.length) : null,
       median_days_to_reply: median, weekly_applied: weeks,
-      by_source: [...src.values()].sort((a, b) => b.applied - a.applied || Number(a.source === 'Not set') - Number(b.source === 'Not set') || (a.source < b.source ? -1 : a.source > b.source ? 1 : 0)),
+      by_source: bySource.sort((a, b) => b.applied - a.applied || Number(a.source === 'Not set') - Number(b.source === 'Not set') || (a.source < b.source ? -1 : a.source > b.source ? 1 : 0)),
       upcoming_interviews: this.upcoming(14),
     };
   }

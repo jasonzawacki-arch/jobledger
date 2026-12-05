@@ -5,6 +5,9 @@
   the job's status.
 * The pulse's follow-ups due come out most overdue first: the day each came due (its own follow-up
   date, or the day the idle nudge fired), earliest first. A tie keeps the order the list came in.
+* The pulse's by_source folds a source's spelling (trim, _search_fold) so 'LinkedIn', 'linkedin'
+  and ' LINKEDIN ' are one row on both engines (Issue #540); blank sources still read "Not set"
+  and it sorts last among equal counts.
 * A url field accepts any case of the scheme (clean / _clean), so the calendar details builders
   must too (postingLine / _posting_line): a lowercase-only check silently drops "Posting:" from
   every ics and Google Calendar link made from an HTTPS:// job.
@@ -296,6 +299,63 @@ class FollowUpsDueOrderParity(unittest.TestCase):
             {"id": 3, "follow_up_on": "2026-01-01", "reminder_on": "2026-01-01"},
         ])
         self.assertEqual(ordered, [3, 2, 1])
+
+
+@unittest.skipUnless(NODE, "needs node")
+class BySourceGroupingParity(unittest.TestCase):
+    """Issue #540: a source's spelling is folded for the pulse's by_source row, and both engines
+    choose the same spelling and order. A blank source keeps reading "Not set" and still sorts
+    last among equal counts."""
+
+    def setUp(self):
+        db = Database()
+        self.addCleanup(db.close)
+        self.t = Tracker(db, lambda: CLOCK)
+
+    def _python(self, sources):
+        for n, source in enumerate(sources, start=1):
+            self.t.add_job({"company": f"Co {n}", "title": "Analyst", "stage": 1, "source": source})
+        return self.t.pulse()["by_source"]
+
+    def _engine(self, sources):
+        jobs = [
+            {"id": n, "company": f"Co {n}", "title": "Analyst", "location": "", "pay": "", "url": "",
+             "posted_on": "", "description": "", "source": source, "stage": 1, "max_stage": 1,
+             "closed_reason": None, "follow_up_on": None, "stage_changed_at": CLOCK, "created_at": CLOCK, "updated_at": CLOCK}
+            for n, source in enumerate(sources, start=1)
+        ]
+        events = [
+            {"id": n, "job_id": n, "at": CLOCK, "kind": "created", "text": "Applied."}
+            for n in range(1, len(sources) + 1)
+        ]
+        script = (
+            "(() => { const { Engine } = __engine;"
+            "const data = { app: 'jobledger', version: 1, jobs: " + json.dumps(jobs)
+            + ", events: " + json.dumps(events) + ", contacts: [], prep: [], interviews: [], resume: '' };"
+            "const e = new Engine(data, { now: () => " + repr(CLOCK) + " });"
+            "console.log(JSON.stringify(e.pulse().by_source)); })();"
+        )
+        return run_engine(script)
+
+    def _assert_same(self, sources):
+        engine = self._engine(sources)
+        python = self._python(sources)
+        self.assertEqual(engine, python)
+        return python
+
+    def test_three_linkedin_spellings_give_one_row_on_both_engines(self):
+        self.assertEqual(self._assert_same(["LinkedIn", "linkedin", " LINKEDIN "]),
+                         [{"source": "LinkedIn", "applied": 3, "heard_back": 0}])
+
+    def test_the_row_shows_the_most_used_spelling_with_earliest_id_breaking_a_tie(self):
+        self.assertEqual(self._assert_same(["linkedin", "LINKEDIN", "LINKEDIN", "LinkedIn"]),
+                         [{"source": "LINKEDIN", "applied": 4, "heard_back": 0}])
+
+    def test_not_set_still_sorts_last_among_equal_counts(self):
+        self.assertEqual(self._assert_same(["", "Zebra", "Alpha"]),
+                         [{"source": "Alpha", "applied": 1, "heard_back": 0},
+                          {"source": "Zebra", "applied": 1, "heard_back": 0},
+                          {"source": "Not set", "applied": 1, "heard_back": 0}])
 
 
 @unittest.skipUnless(NODE, "needs node")
