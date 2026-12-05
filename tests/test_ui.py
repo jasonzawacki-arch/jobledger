@@ -41,12 +41,24 @@ BORDER = """(sel) => {
   const cs = getComputedStyle(el);
   return [cs.borderTopStyle, parseFloat(cs.borderTopWidth) || 0];
 }"""
-# Issue #67: the box a control actually paints, as [width, height], for the 48px touch floor.
+# Issue #67 / #900: the box a control actually paints, as [width, height], for the 48px touch floor.
 SIZE = """(sel) => {
   const el = document.querySelector(sel);
   if (!el) return null;
   const r = el.getBoundingClientRect();
   return [r.width, r.height];
+}"""
+# Issue #900: freeze Date in the page at local noon on a specific day, so a chip's '+N days'
+# arithmetic yields the date the test expects regardless of where the test runs.
+FIXED_CLOCK = """(iso) => {
+  const [y, m, d] = iso.split('-').map(Number);
+  const OriginalDate = window.Date;
+  const fixed = new OriginalDate(y, m - 1, d, 12, 0, 0, 0).getTime();
+  class FakeDate extends OriginalDate {
+    constructor(...a) { if (a.length === 0) super(fixed); else super(...a); }
+    static now() { return fixed; }
+  }
+  window.Date = FakeDate;
 }"""
 
 
@@ -55,6 +67,19 @@ def utc_stamp(pg, y, mo, d, h, mi):
     import datetime as dt, zoneinfo
     tz = pg.evaluate("Intl.DateTimeFormat().resolvedOptions().timeZone")
     return dt.datetime(y, mo, d, h, mi, tzinfo=zoneinfo.ZoneInfo(tz)).astimezone(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+
+
+def plus_days(iso_anchor: str, days: int) -> str:
+    """The local day N days after a YYYY-MM-DD anchor, in the same shape."""
+    import datetime as dt
+    return (dt.date.fromisoformat(iso_anchor) + dt.timedelta(days=days)).isoformat()
+
+
+def weekday_day_month(iso: str) -> str:
+    """The words a chosen follow-up chip carries: 'Thu 10 Dec' (weekday, day, fixed month name)."""
+    import datetime as dt
+    d = dt.date.fromisoformat(iso)
+    return f"{d:%a} {d.day} {d:%b}"
 
 
 @unittest.skipUnless(NODE, "needs node")
@@ -1151,6 +1176,133 @@ class UI(unittest.TestCase):
         self.assertEqual(job["contacts"][0]["last_contacted_on"], today)
         # the card's other affordances still work: the Move menu opens on the same card
         self.assertEqual(pg.locator("[data-move]").count(), 1)
+        self.assertEqual(self.errors, [])
+
+    # ---- Issue #900: follow-up date quick picks
+    def _pin_clock(self, pg, iso_day):
+        """Freeze Date in the page at local noon on iso_day, so a chip's '+N days' pick is exact."""
+        pg.evaluate(FIXED_CLOCK, iso_day)
+
+    def test_follow_up_quick_picks_set_each_chip_date(self):
+        """Issue #900: under the follow-up date a row of three chips (Tomorrow, In 3 days,
+        Next week) sets the field to that local day relative to today, marks itself with
+        aria-pressed, and shows the chosen day as plain text ('Thu 10 Dec'). Each chip is a
+        type=button so no tap submits the form. A fixed clock (local noon on 2026-12-04,
+        a Friday) gives each chip a deterministic day."""
+        pg = self.page()
+        pg.click("[data-add]")
+        pg.wait_for_selector("[data-fu-chip]")
+        self._pin_clock(pg, "2026-12-04")
+        labels = pg.eval_on_selector_all("[data-fu-chip]", "els => els.map((e) => e.textContent.trim())")
+        self.assertEqual(labels, ["Tomorrow", "In 3 days", "Next week"])
+        # 2026-12-04 is a Friday; +1, +3, +7 land on Sat, Mon, Fri.
+        for days, label, want in (
+            ("1", "Tomorrow", "2026-12-05"),
+            ("3", "In 3 days", "2026-12-07"),
+            ("7", "Next week", "2026-12-11"),
+        ):
+            pg.click("[data-fu-chip='%s']" % days)
+            self.assertEqual(pg.input_value("[data-fu-input]"), want, label)
+            self.assertEqual(pg.inner_text("[data-fu-chosen]").strip(), weekday_day_month(want), label)
+            marks = pg.eval_on_selector_all("[data-fu-chip]", "els => els.map((e) => e.dataset.fuChip + ':' + e.getAttribute('aria-pressed'))")
+            for entry in marks:
+                chip_days, state = entry.split(":")
+                self.assertEqual(state, "true" if chip_days == days else "false", "%s / chip %s" % (label, chip_days))
+        self.assertEqual(self.errors, [])
+
+    def test_follow_up_quick_pick_manual_change_clears_marking(self):
+        # Picking the date by hand (in the same date input) clears the chip marking — the chip
+        # is only marked while the field still holds the day that chip set.
+        pg = self.page()
+        pg.click("[data-add]")
+        pg.wait_for_selector("[data-fu-chip]")
+        self._pin_clock(pg, "2026-12-04")
+        pg.click("[data-fu-chip='3']")
+        self.assertEqual(pg.get_attribute("[data-fu-chip='3']", "aria-pressed"), "true")
+        self.assertNotEqual(pg.inner_text("[data-fu-chosen]").strip(), "")
+        pg.fill("[data-fu-input]", "2027-04-09")
+        marks = pg.eval_on_selector_all("[data-fu-chip]", "els => els.map((e) => e.getAttribute('aria-pressed'))")
+        self.assertEqual(marks, ["false", "false", "false"])
+        self.assertEqual(pg.inner_text("[data-fu-chosen]").strip(), "")
+        self.assertEqual(self.errors, [])
+
+    def test_follow_up_quick_pick_does_not_submit_the_form(self):
+        # The chip is type=button, so a tap while typing sets the field and stays on the form —
+        # nothing is posted and the form keeps every other value the person typed.
+        pg = self.page()
+        pg.click("[data-add]")
+        pg.fill("input[name=company]", "Never Saved")
+        pg.fill("input[name=title]", "Analyst")
+        pg.click("[data-fu-chip='1']")
+        self.assertTrue(pg.locator("form[data-form=add]").is_visible())
+        self.assertEqual(pg.input_value("form[data-form=add] input[name=company]"), "Never Saved")
+        _, raw = self.s.call("GET", "/api/jobs")
+        self.assertEqual([j["company"] for j in json.loads(raw)], [])
+        self.assertEqual(self.errors, [])
+
+    def test_follow_up_quick_pick_saves_the_date_on_add(self):
+        # Issue #900: the day a chip set is written by Save — the add form sends follow_up_on
+        # with the created job, and the stored value is exactly what the input held.
+        pg = self.page()
+        pg.click("[data-add]")
+        pg.fill("input[name=company]", "Chip Add Co")
+        pg.fill("input[name=title]", "Analyst")
+        self._pin_clock(pg, "2026-12-04")
+        pg.click("[data-fu-chip='3']")
+        self.assertEqual(pg.input_value("[data-fu-input]"), "2026-12-07")
+        pg.click("form[data-form=add] button[type=submit]")
+        pg.wait_for_selector(".hero h2")
+        self.assertEqual(self.listed("Chip Add Co")["follow_up_on"], "2026-12-07")
+        self.assertEqual(self.errors, [])
+
+    def test_follow_up_quick_pick_saves_the_date_on_edit(self):
+        # Issue #900: the same three chips in the Edit details form set the date through Save.
+        pg = self.page()
+        self.add(pg, "Chip Edit Co", "Analyst")
+        pg.click(".card >> text=Chip Edit Co")
+        pg.wait_for_selector("[data-edit]")
+        pg.click("[data-edit]")
+        pg.wait_for_selector("form[data-form=edit] [data-fu-chip]")
+        # The edit form opens with the job's own (empty) follow-up date
+        self.assertEqual(pg.input_value("form[data-form=edit] [data-fu-input]"), "")
+        self._pin_clock(pg, "2026-12-04")
+        pg.click("form[data-form=edit] [data-fu-chip='7']")
+        self.assertEqual(pg.input_value("form[data-form=edit] [data-fu-input]"), "2026-12-11")
+        pg.click("form[data-form=edit] button[type=submit]")
+        pg.wait_for_selector("#toast >> text=Saved.")
+        self.assertEqual(self.listed("Chip Edit Co")["follow_up_on"], "2026-12-11")
+        # Re-opening the edit form shows the saved day, with no chip marked
+        pg.click("[data-edit]")
+        pg.wait_for_selector("form[data-form=edit] [data-fu-chip]")
+        self.assertEqual(pg.input_value("form[data-form=edit] [data-fu-input]"), "2026-12-11")
+        self.assertEqual(pg.inner_text("form[data-form=edit] [data-fu-chosen]").strip(), "")
+        marks = pg.eval_on_selector_all("form[data-form=edit] [data-fu-chip]", "els => els.map((e) => e.getAttribute('aria-pressed'))")
+        self.assertEqual(marks, ["false", "false", "false"])
+        self.assertEqual(self.errors, [])
+
+    def test_follow_up_quick_pick_chips_meet_phone_touch_floor_and_use_panel_surface(self):
+        # 48px tall at 560px width (the item's phone floor), and each chip paints the flat
+        # --panel surface from :root — no invented hex, no local fallback.
+        pg = self.page(w=560, h=900)
+        pg.click("[data-add]")
+        pg.wait_for_selector("[data-fu-chip]")
+        for days in ("1", "3", "7"):
+            box = pg.evaluate(SIZE, "[data-fu-chip='%s']" % days)
+            self.assertIsNotNone(box, "chip %s" % days)
+            self.assertGreaterEqual(box[1], 48, "chip %s height at 560px" % days)
+        colors = pg.evaluate("""() => {
+          const root = getComputedStyle(document.documentElement);
+          const el = document.querySelector('[data-fu-chip]');
+          const chip = getComputedStyle(el);
+          const probe = document.createElement('div');
+          probe.style.background = root.getPropertyValue('--panel');
+          document.body.appendChild(probe);
+          const panel = getComputedStyle(probe).backgroundColor;
+          probe.remove();
+          return { chipBg: chip.backgroundColor, panel };
+        }""")
+        self.assertNotEqual(colors["panel"], "", "--panel token missing")
+        self.assertEqual(colors["chipBg"], colors["panel"], "chip paints the flat --panel surface")
         self.assertEqual(self.errors, [])
 
     def test_job_view_advance_button_and_stage_labels(self):

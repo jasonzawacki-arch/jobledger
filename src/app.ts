@@ -128,6 +128,13 @@ const plusDaysIso = (days: number): string => {
   t.setDate(t.getDate() + days);
   return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
 };
+/** The day a follow-up quick-pick chip chose, as "Thu 10 Dec" — the weekday, day and fixed month
+ *  name, no year (chips are always within a week), so the marking reads the same at any locale. */
+const WEEKDAYS_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+function fuChipText(iso: string): string {
+  const [y, m, d] = iso.split('-').map(Number);
+  return `${WEEKDAYS_SHORT[new Date(y, m - 1, d).getDay()]} ${d} ${MONTHS_SHORT[m - 1]}`;
+}
 /** Issue #411: the name a download saves as. It carries the day the file was made — the viewer's
  *  own local day, not UTC's — and how many jobs it holds, closed ones included: a second backup
  *  never lands as "jobledger-backup (1).json" with nobody able to tell which is newest when
@@ -390,6 +397,21 @@ function board(): string {
     ${S.jobs.length === 0 && S.loaded ? firstRun() : ''}
     <div data-results>${boardResults()}</div>`;
 }
+/* The follow-up date field with its three quick-pick chips (Tomorrow, In 3 days, Next week).
+   The chips are type=button so they never submit the form; each sets the field to that local
+   date (relative to today) and marks itself with aria-pressed; the chosen day shows as plain
+   text ('Thu 10 Dec') beside the row, so the marking is never colour alone. A manual pick of
+   the field clears the marking. Colours come from the :root tokens only; the chip row sits on
+   flat --panel surfaces. */
+function followUpQuick(value: string): string {
+  return `<div class="fuquick"><label class="f">Follow-up date<input name="follow_up_on" type="date" data-fu-input value="${esc(value)}"></label>
+    <div class="chiprow" role="group" aria-label="Set the follow-up date quickly">
+      <button type="button" class="chip chipquick" data-fu-chip="1" aria-pressed="false">Tomorrow</button>
+      <button type="button" class="chip chipquick" data-fu-chip="3" aria-pressed="false">In 3 days</button>
+      <button type="button" class="chip chipquick" data-fu-chip="7" aria-pressed="false">Next week</button>
+    </div>
+    <span class="chipchosen" data-fu-chosen></span></div>`;
+}
 function jobForm(j: Job | null): string {
   const v = (k: keyof Job) => esc(j ? (j[k] as string) ?? '' : '');
   const defaults = j ? null : addDefaults();
@@ -404,6 +426,7 @@ function jobForm(j: Job | null): string {
       <label class="f">Where you found it<input name="source" maxlength="80" list="sources" enterkeyhint="done" placeholder="LinkedIn, referral…" value="${j ? v('source') : esc(defaults?.source ?? '')}"><datalist id="sources">${SOURCES.map((x) => `<option value="${esc(x)}">`).join('')}</datalist></label>
       ${j ? '' : `<label class="f">Starting stage<select name="stage">${STAGES.slice(0, 2).map((n, i) => `<option value="${i}"${i === defaults?.stage ? ' selected' : ''}>${n}</option>`).join('')}</select></label>`}
     </div>
+    ${followUpQuick(j ? (j.follow_up_on ?? '') : '')}
     <label class="f">Posting text or notes about the role<textarea name="description" maxlength="60000">${v('description')}</textarea></label>
     ${MODE === 'server' ? '' : `<div class="btns" style="margin-top:-6px"><button class="btn" type="button" data-paste-posting>Paste from clipboard</button></div><p class="hint" style="margin:0 0 10px">On the phone app, paste the posting text — matching runs on it.</p>`}
     ${S.error ? `<p class="err" role="alert">${esc(S.error)}</p>` : ''}
@@ -418,8 +441,8 @@ function contactsPanel(j: Job): string {
     // name, so a screen reader gets it too. A day still ahead (it should not exist after #542)
     // reads as that day, never a negative count; a blank day shows nothing about contact.
     const age = contactedAgo(c.last_contacted_on, today);
-    const when = age ? ` · <span class="contact-when" title="${esc(age.exact)}" data-contact-when style="font-size:13px">${esc(age.text)} <span class="sr">(${esc(age.exact)})</span></span>` : '';
-    return `<div class="fu" data-contact-row="${c.id}" tabindex="-1"><span><b>${esc(c.name)}</b>${c.role ? ` <span class="mute">· ${esc(c.role)}</span>` : ''}<br><small class="mute">${c.email ? `<a class="job-link" href="mailto:${esc(c.email)}">${esc(c.email)}</a>` : 'no email'}${when}</small></span>
+    const when = age ? ` \u00b7 <span class="contact-when" title="${esc(age.exact)}" data-contact-when style="font-size:13px">${esc(age.text)} <span class="sr">(${esc(age.exact)})</span></span>` : '';
+    return `<div class="fu" data-contact-row="${c.id}" tabindex="-1"><span><b>${esc(c.name)}</b>${c.role ? ` <span class="mute">\u00b7 ${esc(c.role)}</span>` : ''}<br><small class="mute">${c.email ? `<a class="job-link" href="mailto:${esc(c.email)}">${esc(c.email)}</a>` : 'no email'}${when}</small></span>
     <span class="btns"><button class="btn" data-contacted="${c.id}">Contacted today</button><button class="btn danger" data-del-contact="${c.id}" aria-label="Remove ${esc(c.name)}">Remove</button></span></div>`;
   }).join('');
   return `<section class="panel"><h3>People</h3>${list || '<div class="empty">Add the recruiter or hiring manager so you can find them later.</div>'}
@@ -435,7 +458,7 @@ function interviewsPanel(j: Job): string {
     const cal = !iv.past && calLink(iv.calendar_link) ? `<a class="btn" href="${esc(calLink(iv.calendar_link))}" target="_blank" rel="noopener noreferrer">Add to Google Calendar</a>` : '';
     const nudge = iv.past && !j.closed_reason && (!j.follow_up_on || j.follow_up_on <= today)
       ? '<button class="btn" data-follow-up-tomorrow>Set follow-up for tomorrow</button>' : '';
-    return `<div class="fu${iv.past ? ' past' : ''}"><span><b>${esc(iv.label || 'Interview')}</b><br><small class="mute">${esc(whenLocal(iv.starts_at))} · ${iv.minutes} min${place ? ' · ' + place : ''}${iv.past ? ' · done' : ''}</small></span>
+    return `<div class="fu${iv.past ? ' past' : ''}"><span><b>${esc(iv.label || 'Interview')}</b><br><small class="mute">${esc(whenLocal(iv.starts_at))} \u00b7 ${iv.minutes} min${place ? ' \u00b7 ' + place : ''}${iv.past ? ' \u00b7 done' : ''}</small></span>
       <span class="btns">${nudge}${cal}<button class="btn danger" data-del-interview="${iv.id}" aria-label="Remove ${esc(iv.label || 'interview')}">Remove</button></span></div>`;
   }).join('');
   return `<section class="panel"><h3>Interviews</h3>${list || '<div class="empty">No interviews scheduled yet.</div>'}
@@ -589,8 +612,8 @@ function pulseView(): string {
   if (!p) return '';
   const max = Math.max(...p.reached, 1);
   const closedTotal = p.closed.rejected + p.closed.withdrawn + p.closed.ghosted;
-  const due = p.follow_ups_due.map((d) => `<div class="fu"><span><b>${esc(d.company)}</b><br><small class="mute">${esc(d.title)} · ${esc(d.stage_name)} · ${d.follow_up_on ? 'follow-up ' + esc(isoDay(d.follow_up_on)) : plural(d.idle_days, 'day') + ' quiet'}</small></span><button class="btn" data-open="${d.id}">Open</button></div>`).join('');
-  const soon = p.upcoming_interviews.map((u) => `<div class="fu"><span><b>${esc(whenLocal(u.starts_at))}</b><br><small class="mute">${esc(u.label || 'Interview')} · ${esc(u.company)} · ${esc(u.title)}${u.prep_total ? ` · Prep ${u.prep_done} of ${u.prep_total}` : ''}</small></span><span class="btns">${calLink(u.calendar_link) ? `<a class="btn" href="${esc(calLink(u.calendar_link))}" target="_blank" rel="noopener noreferrer">Add to calendar</a>` : ''}<button class="btn" data-open="${u.job_id}">Open</button></span></div>`).join('');
+  const due = p.follow_ups_due.map((d) => `<div class="fu"><span><b>${esc(d.company)}</b><br><small class="mute">${esc(d.title)} \u00b7 ${esc(d.stage_name)} \u00b7 ${d.follow_up_on ? 'follow-up ' + esc(isoDay(d.follow_up_on)) : plural(d.idle_days, 'day') + ' quiet'}</small></span><button class="btn" data-open="${d.id}">Open</button></div>`).join('');
+  const soon = p.upcoming_interviews.map((u) => `<div class="fu"><span><b>${esc(whenLocal(u.starts_at))}</b><br><small class="mute">${esc(u.label || 'Interview')} \u00b7 ${esc(u.company)} \u00b7 ${esc(u.title)}${u.prep_total ? ` \u00b7 Prep ${u.prep_done} of ${u.prep_total}` : ''}</small></span><span class="btns">${calLink(u.calendar_link) ? `<a class="btn" href="${esc(calLink(u.calendar_link))}" target="_blank" rel="noopener noreferrer">Add to calendar</a>` : ''}<button class="btn" data-open="${u.job_id}">Open</button></span></div>`).join('');
   const wmax = Math.max(...p.weekly_applied.map((w) => w.applied), 1);
   const weeklyHistory = p.weekly_applied.slice(-2);
   const weeklySummary = p.weekly_applied.some((w) => w.applied > 0)
@@ -801,9 +824,28 @@ function formData(f: HTMLFormElement): Record<string, unknown> {
 }
 
 document.addEventListener('click', async (ev) => {
-  const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-view],[data-open],[data-go],[data-add],[data-cancel-form],[data-toggle-closed],[data-stage],[data-advance],[data-close],[data-reopen],[data-edit],[data-delete],[data-delete-yes],[data-delete-no],[data-fu-clear],[data-follow-up-tomorrow],[data-export-csv],[data-backup],[data-copy-backup],[data-restore-yes],[data-restore-no],[data-erase],[data-erase-yes],[data-erase-no],[data-signout],[data-contacted],[data-del-contact],[data-del-prep],[data-prep-defaults],[data-draft],[data-draft-close],[data-copy-draft],[data-suggest],[data-copy-suggestion],[data-key-remove],[data-search-clear],[data-ics],[data-ics-all],[data-fill-link],[data-paste-posting],[data-del-interview],[data-use-phone],[data-gs-on],[data-gs-now],[data-gs-off],[data-gs-ch],[data-move],[data-move-to],[data-jump],[data-update-dismiss],[data-card-fu],[data-card-contacted],[data-contact-open]');
+  const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-view],[data-open],[data-go],[data-add],[data-cancel-form],[data-toggle-closed],[data-stage],[data-advance],[data-close],[data-reopen],[data-edit],[data-delete],[data-delete-yes],[data-delete-no],[data-fu-clear],[data-follow-up-tomorrow],[data-export-csv],[data-backup],[data-copy-backup],[data-restore-yes],[data-restore-no],[data-erase],[data-erase-yes],[data-erase-no],[data-signout],[data-contacted],[data-del-contact],[data-del-prep],[data-prep-defaults],[data-draft],[data-draft-close],[data-copy-draft],[data-suggest],[data-copy-suggestion],[data-key-remove],[data-search-clear],[data-ics],[data-ics-all],[data-fill-link],[data-paste-posting],[data-del-interview],[data-use-phone],[data-gs-on],[data-gs-now],[data-gs-off],[data-gs-ch],[data-move],[data-move-to],[data-jump],[data-update-dismiss],[data-card-fu],[data-card-contacted],[data-contact-open],[data-fu-chip]');
   if (!t) return;
   const d = t.dataset;
+  if (d.fuChip !== undefined) {
+    // Issue #900: one of the three follow-up quick-pick chips under the form's date field.
+    // Sets the field to today + N in the viewer's own calendar and marks that chip with
+    // aria-pressed; the chosen day reads as plain text beside the row so the marking is
+    // never colour alone. type=button keeps the tap from submitting the form.
+    const days = Number(d.fuChip);
+    const iso = plusDaysIso(days);
+    const form = t.closest('form');
+    if (form) {
+      const input = form.querySelector<HTMLInputElement>('[data-fu-input]');
+      if (input) {
+        input.value = iso;
+        form.querySelectorAll<HTMLElement>('[data-fu-chip]').forEach((c) => c.setAttribute('aria-pressed', String(c === t)));
+        const chosen = form.querySelector<HTMLElement>('[data-fu-chosen]');
+        if (chosen) chosen.textContent = fuChipText(iso);
+      }
+    }
+    return;
+  }
   if (d.contactOpen !== undefined) {
     const id = Number(d.contactOpen);
     S.duplicateContact = null;
@@ -1068,7 +1110,12 @@ document.addEventListener('submit', async (ev) => {
     // Issue #140: the phone board shows one stage, so it follows the new job into its stage.
     if (j) { S.form = null; S.boardStage = j.stage; toast('Job added.'); haptic('confirm'); await open(j.id); await guard(refresh); render(); } else render(); // H-2: saving a job
   } else if (f.dataset.form === 'edit' && S.sel !== null) {
-    const j = await guard(() => api.update(S.sel!, formData(f)));
+    const data = formData(f);
+    // Issue #900: only send the follow-up date when it actually changed. The server's update
+    // path logs a "Follow-up set" event for every patch that carries the field, so a plain
+    // Save changes on a job whose date was not touched would add a spurious history line.
+    if (S.detail && String(data.follow_up_on ?? '') === (S.detail.follow_up_on ?? '')) delete data.follow_up_on;
+    const j = await guard(() => api.update(S.sel!, data));
     if (j) { setDetail(j); S.form = null; toast('Saved.'); haptic('confirm'); focusSelector('[data-edit]'); await reload(); } else render(); // H-2: saving a job
   }
 });
@@ -1079,6 +1126,15 @@ document.addEventListener('change', async (ev) => {
     const j = await guard(() => api.update(S.sel!, { follow_up_on: t.value || null }));
     if (j) { setDetail(j); toast(t.value ? 'Follow-up date set.' : 'Follow-up date cleared.'); if (t.value) haptic('confirm'); } // H-2: a follow-up is set
     await reload();
+  } else if (t.matches('[data-fu-input]')) {
+    // Issue #900: picking the date by hand drops the quick-pick marking — the chip is only
+    // marked while the field still holds the day that chip set, so a manual pick clears it.
+    const f = t.closest('form');
+    if (f) {
+      f.querySelectorAll<HTMLElement>('[data-fu-chip]').forEach((c) => c.setAttribute('aria-pressed', 'false'));
+      const chosen = f.querySelector<HTMLElement>('[data-fu-chosen]');
+      if (chosen) chosen.textContent = '';
+    }
   } else if (t.matches('[data-theme]')) {
     try { localStorage.setItem('jobledger.theme', t.value); } catch { /* ignore */ }
     applyTheme(t.value);
