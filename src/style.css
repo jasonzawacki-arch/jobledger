@@ -251,6 +251,7 @@ textarea { resize: vertical; min-height: 84px; }
 .gate { max-width: 420px; margin: 12vh auto 0; }
 .toolbar { margin-bottom: 8px; flex-wrap: nowrap; }
 .toolbar .hint { margin: 0 0 0 8px; }
+.pro-hint { font-size: 13px; text-transform: none; letter-spacing: 0; }
 .search { position: relative; flex: 1; max-width: 460px; display: block; }
 .search svg { position: absolute; left: 11px; top: 50%; width: 16px; height: 16px; transform: translateY(-50%); color: var(--mute); pointer-events: none; }
 .search input { padding-left: 34px; }
