@@ -243,6 +243,19 @@ textarea { resize: vertical; min-height: 84px; }
 .closed-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; margin-top: 10px; }
 .sect { margin-top: 18px; }
 .sect > .btn { margin-bottom: 4px; }
+/* Issue #594: the closed list by reason. Once a search runs for months the list is one long
+   column and the person cannot tell how many ended each way without counting, so a chip row
+   counts them. The chosen chip is marked with aria-pressed (the pressed surface plus the count
+   written in the chip's own text, never colour alone); a reason with 0 jobs is disabled with its
+   0 still shown. Tokens only, flat surfaces, no colour of its own. */
+.closed-filter { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 10px; }
+.closed-chip { border: 1px solid var(--line); background: var(--panel); color: var(--ink); border-radius: 999px; padding: 5px 12px; font-size: 13px; font-weight: 500; display: inline-flex; align-items: baseline; gap: 6px; }
+.closed-chip:hover:not([disabled]) { border-color: var(--accent); }
+.closed-chip[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); font-weight: 700; }
+.closed-chip[disabled] { opacity: 0.5; cursor: default; }
+.closed-chip .mono { color: var(--mute); }
+/* Issue #67's phone floor, the same as every other control at 560px and below. */
+@media (max-width: 560px) { .closed-chip { min-height: 48px; min-width: 48px; } }
 .tl .kind { font-size: 11.5px; }
 .confirm { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; background: var(--bad-soft); border-radius: 12px; padding: 10px 13px; }
 .job-link { color: var(--accent); font-weight: 500; overflow-wrap: anywhere; }
@@ -331,7 +344,7 @@ a.btn:not(.job-link) { color: var(--ink); } a.btn { display: inline-flex; align-
   /* Every surface already carries a solid border; with "more contrast" asked for, it goes
      to full ink at double width and the drop shadow is dropped. */
   .tabs, .hero, .panel, .tile, .chip, .sug, .guard, .toast, .movebtn, .movemenu,
-  .card, .col { border: 2px solid var(--ink); box-shadow: none; }
+  .card, .col, .closed-chip { border: 2px solid var(--ink); box-shadow: none; }
   .strip div { border: 2px solid var(--ink); border-top: 3px solid var(--c); box-shadow: none; }
   .btn, input, select, textarea { border: 2px solid var(--ink); }
   .btn.pri { border-color: var(--ink); }
@@ -350,13 +363,14 @@ a.btn:not(.job-link) { color: var(--ink); } a.btn { display: inline-flex; align-
      CanvasText, ring focus in Highlight, and paint state (selection, stage fills) with
      the Highlight pair so color-only cues survive the substitution. */
   .tabs, .strip div, .hero, .panel, .tile, .col, .card, .sug, .btn, .chip, .toast, .guard,
-  .empty, .movebtn, .movemenu, .menui { border: 1px solid CanvasText; box-shadow: none; }
+  .empty, .movebtn, .movemenu, .menui, .closed-chip { border: 1px solid CanvasText; box-shadow: none; }
   .step, .pill, .tabcount { border: 1px solid CanvasText; }
   input, select, textarea { border: 1px solid CanvasText; background: Canvas; color: CanvasText; }
   .btn.pri { background: Highlight; color: HighlightText; border-color: CanvasText; }
   .tab[aria-selected="true"] { background: Highlight; color: HighlightText; }
   .dot, .menui i, .step i, .wk span, .bar .trk i, .logo { background: Highlight; }
-  .card.sel, .col.over, .strip div[aria-pressed="true"] { border-color: Highlight; }
+  .card.sel, .col.over, .strip div[aria-pressed="true"], .closed-chip[aria-pressed="true"] { border-color: Highlight; }
+  .closed-chip[aria-pressed="true"] { background: Highlight; color: HighlightText; }
   .cardbody:focus-visible, .card:focus-visible, .step:focus-visible, .menui:focus-visible,
   .movebtn:focus-visible, .tab:focus-visible, .strip div:focus-visible, .linkbtn:focus-visible,
   .update-dismiss:focus-visible, .corrupt-dismiss:focus-visible,
