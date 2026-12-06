@@ -38,6 +38,10 @@ STAGE_MOVE = re.compile(r"^Moved from (\w+) to (\w+)\.$")
 # person, and the key itself is only written to a CSV status cell. The twin of CLOSED_TEXT /
 # closeEventText in src/engine/local.ts (Issue #294); change the two together.
 CLOSED_EVENT_TEXT = {"rejected": "Rejected.", "withdrawn": "Withdrew the application.", "ghosted": "No response."}
+# The word a closed job's card shows for why it closed, added to the search haystack so 'rejected',
+# 'withdrew' and 'no response' find the jobs in that state (Issue #595). The twin of CLOSED_CARD in
+# src/engine/local.ts; change the two together.
+CLOSED_CARD = {"rejected": "Rejected", "withdrawn": "Withdrew", "ghosted": "No response"}
 CONTACT_COLS = ("id", "name", "role", "email", "last_contacted_on")
 # Change this table together with CSV_HEADER_ALIASES in src/engine/local.ts.
 # Canonical headers pass through as written.
@@ -114,6 +118,15 @@ def _search_fold(text: str) -> str:
     decomposed = unicodedata.normalize("NFKD", text)
     unmarked = "".join(ch for ch in decomposed if not unicodedata.category(ch).startswith("M"))
     return unmarked.casefold()
+
+
+def _state_words(stage: int, closed_reason: Optional[str]) -> str:
+    """The words a card shows for a job's state, for search (Issue #595): its stage name, and for a
+    closed job the card's word for why, plus the stored reason so 'ghosted' and 'withdrawn' find it too.
+    The twin of stateWords in src/engine/local.ts; change the two together."""
+    if closed_reason is None:
+        return STAGES[stage]
+    return f"{STAGES[stage]} {CLOSED_CARD[closed_reason]} {closed_reason}"
 
 
 class Tracker:
@@ -371,8 +384,9 @@ class Tracker:
 
     def search(self, query) -> list[int]:
         """Ids of jobs (open or closed) where every word of the query appears somewhere: the job's own
-        fields, its notes, or its contacts. Folding ignores accents and case on both engines (Issue #469):
-        NFKD, combining marks stripped, then case fold (the twin of searchFold in src/engine/local.ts)."""
+        fields, its notes, its contacts, its interviews, or the words its card shows for its state
+        (Issue #595). Folding ignores accents and case on both engines (Issue #469): NFKD, combining
+        marks stripped, then case fold (the twin of searchFold in src/engine/local.ts)."""
         if not isinstance(query, str) or len(query) > 200:
             raise ValidationError("Search for up to 200 characters")
         words = _search_fold(query).split()
@@ -380,13 +394,14 @@ class Tracker:
             return []
         with self.db.lock:
             rows = self.db.conn.execute(
-                "SELECT j.id, j.company || ' ' || j.title || ' ' || j.location || ' ' || j.pay || ' ' || j.description"
+                "SELECT j.id, j.stage, j.closed_reason, j.company || ' ' || j.title || ' ' || j.location || ' ' || j.pay || ' ' || j.description"
                 " || ' ' || COALESCE((SELECT group_concat(text, ' ') FROM events e WHERE e.job_id = j.id AND e.kind = 'note'), '')"
                 " || ' ' || COALESCE((SELECT group_concat(name || ' ' || role || ' ' || email, ' ') FROM contacts c WHERE c.job_id = j.id), '')"
                 " || ' ' || j.source || ' ' || COALESCE((SELECT group_concat(label || ' ' || place, ' ') FROM interviews i WHERE i.job_id = j.id), '')"
                 " AS hay FROM jobs j ORDER BY j.id"
             ).fetchall()
-        return [r["id"] for r in rows if all(w in _search_fold(r["hay"]) for w in words)]
+        return [r["id"] for r in rows
+                if all(w in _search_fold(r["hay"] + " " + _state_words(r["stage"], r["closed_reason"])) for w in words)]
 
     def update_job(self, job_id: int, patch: dict) -> dict:
         if not isinstance(patch, dict):

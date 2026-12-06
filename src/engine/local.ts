@@ -41,6 +41,10 @@ const CLOSED = ['rejected', 'withdrawn', 'ghosted'];
  *  person, and the key itself is only written to a CSV status cell. The twin of CLOSED_EVENT_TEXT in
  *  jobledger/service.py (Issue #294); change the two together. */
 const CLOSED_TEXT: Record<string, string> = { rejected: 'Rejected.', withdrawn: 'Withdrew the application.', ghosted: 'No response.' };
+/** The word a closed job's card shows for why it closed, added to the search haystack so 'rejected',
+ *  'withdrew' and 'no response' find the jobs in that state (Issue #595). The twin of CLOSED_CARD in
+ *  jobledger/service.py; change the two together. */
+const CLOSED_CARD: Record<string, string> = { rejected: 'Rejected', withdrawn: 'Withdrew', ghosted: 'No response' };
 /** close()'s history line for a reason — exported so tests can compare it with the Python service's. */
 export function closeEventText(reason: string): string { return CLOSED_TEXT[reason]; }
 const LIMITS: Record<string, number> = { company: 120, title: 160, location: 120, pay: 80, url: 500, posted_on: 10, applied_on: 10, description: 60000, source: 80 };
@@ -86,15 +90,24 @@ function searchFold(s: string): string {
   return s.normalize('NFKD').replace(/\p{M}/gu, '').toLocaleLowerCase('en').replace(/ß/g, 'ss');
 }
 
+/** The words a card shows for a job's state, for search (Issue #595): its stage name, and for a closed
+ *  job the card's word for why, plus the stored reason so 'ghosted' and 'withdrawn' find it too. The
+ *  twin of _state_words in jobledger/service.py; change the two together. */
+function stateWords(j: Pick<JobRow, 'stage' | 'closed_reason'>): string {
+  return j.closed_reason === null ? STAGES[j.stage] : `${STAGES[j.stage]} ${CLOSED_CARD[j.closed_reason]} ${j.closed_reason}`;
+}
+
 /** Answers which jobs (open or closed) match every word of the query, in job-id order.
  *
  *  The job's notes, contacts and interviews are grouped by job id once per call, so a big history
  *  costs O(jobs + events + contacts + interviews) per keystroke rather than jobs x events. Each
  *  haystack is assembled from those groups in the same shape the Python service (Tracker.search)
  *  concatenates in SQL, right down to the space between a contact's name, role and email and the
- *  order of the sections inside each job, so the answer is unchanged. Both the query words and the
- *  haystack go through searchFold (Issue #469), so the ids match the Python service's for an accented
- *  or a differently-cased query too. */
+ *  order of the sections inside each job, so the answer is unchanged. The haystack also carries the
+ *  words the card shows for the job's state — its stage name, and for a closed job the card's word
+ *  for why (Issue #595) — so 'interview' finds the jobs in that stage and 'no response' the ghosted
+ *  ones. Both the query words and the haystack go through searchFold (Issue #469), so the ids match
+ *  the Python service's for an accented or a differently-cased query too. */
 export function searchJobs(d: Pick<Data, 'jobs' | 'events' | 'contacts' | 'interviews'>, q: unknown): number[] {
   if (typeof q !== 'string' || q.length > 200) throw new Bad('Search for up to 200 characters');
   const words = searchFold(q).split(/\s+/).filter(Boolean);
@@ -116,7 +129,8 @@ export function searchJobs(d: Pick<Data, 'jobs' | 'events' | 'contacts' | 'inter
     const hay = searchFold([j.company, j.title, j.location, j.pay, j.description, j.source,
       ...(notes.get(j.id) ?? []),
       ...(people.get(j.id) ?? []),
-      ...(meetings.get(j.id) ?? [])].join(' '));
+      ...(meetings.get(j.id) ?? []),
+      stateWords(j)].join(' '));
     return words.every((w) => hay.includes(w));
   }).map((j) => j.id);
 }

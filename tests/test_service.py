@@ -227,6 +227,32 @@ class Search(unittest.TestCase):
         self.assertEqual(t.search("%"), [])
         self.assertEqual(t.search("_"), [])
 
+    def test_state_words_find_the_jobs_in_that_state(self):
+        # Issue #595: people search by state in their own words, so the haystack carries the words the
+        # card shows for a job's state — its stage name, and a closed job's word for why. The phone engine
+        # runs the same case list (STATE_CASES) in tests/test_engine_search.py; change the two together.
+        t, _ = make()
+        saved = t.add_job({"company": "Acme", "title": "Analyst"})
+        applied = t.add_job({"company": "Globex", "title": "Analyst", "stage": 1})
+        screen = t.add_job({"company": "Initech", "title": "Analyst", "stage": 1}); t.move(screen["id"], 2)
+        interview = t.add_job({"company": "Umbra", "title": "Analyst", "stage": 1}); t.move(interview["id"], 3)
+        offer = t.add_job({"company": "Vela", "title": "Analyst", "stage": 1}); t.move(offer["id"], 4)
+        mentions = t.add_job({"company": "Quill", "title": "Analyst", "description": "Ask about the offer timeline"})
+        rejected = t.add_job({"company": "Nadir", "title": "Analyst"}); t.close(rejected["id"], "rejected")
+        withdrew = t.add_job({"company": "Orbis", "title": "Analyst"}); t.close(withdrew["id"], "withdrawn")
+        ghosted = t.add_job({"company": "Pell", "title": "Analyst"}); t.close(ghosted["id"], "ghosted")
+        self.assertEqual(t.search("interview"), [interview["id"]])
+        self.assertEqual(t.search("no response"), [ghosted["id"]])
+        self.assertEqual(t.search("rejected"), [rejected["id"]])
+        self.assertEqual(t.search("withdrew"), [withdrew["id"]])
+        self.assertEqual(t.search("ghosted"), [ghosted["id"]])
+        self.assertEqual(t.search("screen"), [screen["id"]])
+        self.assertEqual(t.search("applied"), [applied["id"]])
+        # a posting that mentions 'offer' is no longer the only hit: the stage-4 job comes back too
+        self.assertEqual(t.search("offer"), [offer["id"], mentions["id"]])
+        # the closed jobs above all sit at Saved, so 'saved' finds them with the two open Saved jobs
+        self.assertEqual(t.search("saved"), [saved["id"], mentions["id"], rejected["id"], withdrew["id"], ghosted["id"]])
+
 
 class Reminders(unittest.TestCase):
     def test_reminder_dates(self):
