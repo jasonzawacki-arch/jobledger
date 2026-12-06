@@ -362,7 +362,7 @@ function boardResults(): string {
   const closedSec = c.length
     ? `<div class="sect"><button class="btn" data-toggle-closed aria-expanded="${open}">${open ? 'Hide' : 'Show'} closed (${c.length})</button>${open ? `<div class="closed-list">${c.map((j) => card(j, false)).join('')}</div>` : ''}</div>` : '';
   const count = searching
-    ? `<p class="hint search-count" role="status">${S.hits!.size ? `${plural(S.hits!.size, 'job')} match \u201c${esc(S.query.trim())}\u201d${c.length ? ', including closed ones' : ''}.` : `Nothing matches \u201c${esc(S.query.trim())}\u201d.`} <button class="linkbtn" data-search-clear>Clear search</button></p>`
+    ? `<p class="hint search-count">${S.hits!.size ? `${plural(S.hits!.size, 'job')} match \u201c${esc(S.query.trim())}\u201d${c.length ? ', including closed ones' : ''}.` : `Nothing matches \u201c${esc(S.query.trim())}\u201d.`} <button class="linkbtn" data-search-clear>Clear search</button></p>`
     : '';
   // Issue #140: a search stacks every stage at phone widths — a match can be in any column.
   return `${count}<div class="board${searching ? ' all' : ''}">${cols}</div>${closedSec}`;
@@ -762,6 +762,7 @@ function render(): void {
     renderStrip();
     viewEl.innerHTML = S.view === 'board' ? board() : S.view === 'job' ? jobView() : S.view === 'pulse' ? pulseView() : dataView();
   }
+  if (S.view !== 'board') announceSearch();
   refocus?.();
 }
 
@@ -1149,9 +1150,32 @@ async function fillFromLink(btn: HTMLButtonElement): Promise<void> {
 /* search: only the results are redrawn, so the box keeps focus and cursor while typing */
 let searchTimer: number | undefined;
 let searchSeq = 0;
+let lastSearchAnnouncement = '';
+function announceSearch(): void {
+  const node = document.getElementById('search-status');
+  if (!node) return;
+  if (!S.query.trim() || S.hits === null) {
+    lastSearchAnnouncement = '';
+    node.textContent = '';
+    return;
+  }
+  const q = S.query.trim();
+  const key = `${q}\u0000${[...S.hits].sort((a, b) => a - b).join(',')}`;
+  if (key === lastSearchAnnouncement) return;
+  lastSearchAnnouncement = key;
+  node.textContent = S.hits.size
+    ? `${plural(S.hits.size, 'job')} match \u201c${q}\u201d.`
+    : `No jobs match \u201c${q}\u201d.`;
+}
 function showResults(): void {
+  if (!S.query.trim() || S.hits === null) {
+    lastSearchAnnouncement = '';
+    const status = document.getElementById('search-status');
+    if (status) status.textContent = '';
+  }
   const el = document.querySelector<HTMLElement>('[data-results]');
   if (el) el.innerHTML = boardResults(); else render();
+  announceSearch();
 }
 async function runSearch(): Promise<void> {
   const q = S.query.trim();
