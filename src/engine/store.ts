@@ -2,6 +2,9 @@
 // The whole data set is one record in backup format, written after every change. Each save also records
 // when it was written, so a load can tell the newer of the two copies apart instead of trusting IndexedDB.
 import { Data, emptyData } from './local';
+// Issue #555: save() refuses to overwrite a record another window wrote later, and fires
+// jobledger:data-stale; this module is the one line the page shows when that happens.
+import './stale-warning';
 
 const DB = 'jobledger', STORE = 'state', KEY = 'data', LS = 'jobledger.data';
 /** When each copy was saved: the record's companion key in IndexedDB, and its own localStorage key. */
@@ -31,6 +34,11 @@ async function withDb<T>(work: (db: IDBDatabase) => Promise<T>): Promise<T> {
   const db = await open();
   try { return await work(db); } finally { close(db); }
 }
+
+/** The saved_at this tab loaded or last wrote. Before writing, save() compares the stored saved_at with
+ * this one: a newer value means another window has written since, so this tab's copy is stale and must
+ * not be written over the newer record. */
+let seenAt = 0;
 
 /** The time a save happened, never repeating or going backwards: a fallback written in the same
  * millisecond as the IndexedDB record before it must still count as the newer of the two. */
@@ -96,6 +104,12 @@ function announce(): void {
   window.dispatchEvent(new CustomEvent('jobledger:data-corrupt'));
 }
 
+/** Tells the page a save was refused because another window wrote a newer record first, so the app can
+ * show its one calm line with a Reload instead of dropping the change quietly. */
+function stale(): void {
+  window.dispatchEvent(new CustomEvent('jobledger:data-stale'));
+}
+
 export async function load(): Promise<Data> {
   let bad = '';
   let fromDb: Data | undefined;
@@ -130,34 +144,51 @@ export async function load(): Promise<Data> {
   lastStamp = Math.max(lastStamp, dbAt, lsAt);
   // A transient IndexedDB failure leaves the fallback holding edits the database record never got:
   // it wins whenever it was saved after that record. An older fallback is not even offered as a copy.
-  if (fromLs && (!fromDb || lsAt > dbAt)) { if (keep(bad)) announce(); return fromLs; }
-  if (fromDb) return fromDb;
+  if (fromLs && (!fromDb || lsAt > dbAt)) { seenAt = lsAt; if (keep(bad)) announce(); return fromLs; }
+  if (fromDb) { seenAt = dbAt; return fromDb; }
+  seenAt = 0;
   if (keep(bad)) announce();
   return emptyData();
 }
 
 let pending: Promise<void> = Promise.resolve();
 /** Saves in order; a failed save is reported once on the page. A successful IndexedDB save retires the
- * localStorage fallback, which is now the older copy. */
+ * localStorage fallback, which is now the older copy. Before writing, the stored saved_at is read and
+ * compared with the one this tab loaded or last wrote: when it is newer, another window has written
+ * since, so the save is refused rather than silently overwriting it, and the page is told. */
 export function save(d: Data): Promise<void> {
   const copy = JSON.parse(JSON.stringify(d)) as Data;
   pending = pending.then(async () => {
     try {
       const at = stamp();
+      let refused = false;
       await withDb((db) => new Promise<void>((resolve, reject) => {
         const tx = db.transaction(STORE, 'readwrite');
         const store = tx.objectStore(STORE);
-        store.put(copy, KEY);
-        store.put(at, AT);
+        const getAt = store.get(AT);
+        // The read and both writes are one transaction, so two tabs saving at the same moment cannot
+        // both pass the check: the second sees the first's saved_at and leaves that record alone.
+        getAt.onsuccess = () => {
+          try {
+            if (timeOf(getAt.result) > seenAt) { refused = true; return; }
+            store.put(copy, KEY);
+            store.put(at, AT);
+          } catch (e) { reject(e); }
+        };
+        getAt.onerror = () => reject(getAt.error);
         tx.oncomplete = () => resolve();
         tx.onerror = () => reject(tx.error);
       }));
+      if (refused) { stale(); return; }
+      seenAt = at;
       try { localStorage.removeItem(LS); localStorage.removeItem(LS_AT); } catch { /* nothing to retire */ }
       keepData();
     } catch {
+      const at = stamp();
       try {
         localStorage.setItem(LS, JSON.stringify(copy));
-        localStorage.setItem(LS_AT, String(stamp()));
+        localStorage.setItem(LS_AT, String(at));
+        seenAt = at;
       } catch { window.dispatchEvent(new CustomEvent('jobledger:save-failed')); }
     }
   });
