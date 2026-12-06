@@ -444,7 +444,7 @@ function interviewsPanel(j: Job): string {
       <label class="f">What<input name="label" maxlength="120" placeholder="Phone screen with Dana"></label>
       <label class="f">Where<input name="place" maxlength="300" placeholder="Video link or address"></label>
       <div class="btns" style="grid-column:1/-1"><button class="btn pri" type="submit">Add interview</button></div></form>
-    <span class="mute" style="font-size:12.5px">While an interview is coming up, this job is not flagged for a follow-up. The Data tab's calendar file includes interviews, with an alert an hour before.</span></section>`;
+    <span class="hint-note">While an interview is coming up, this job is not flagged for a follow-up. The Data tab's calendar file includes interviews, with an alert an hour before.</span></section>`;
 }
 function prepPanel(j: Job): string {
   const items = (j.prep ?? []).map((p) => `<div class="fu"><label class="prep-row" style="display:flex;gap:10px;align-items:center;min-width:0"><input type="checkbox" data-prep="${p.id}" ${p.done ? 'checked' : ''}><span style="${p.done ? 'text-decoration:line-through;color:var(--mute)' : ''}">${esc(p.text)}</span></label><button class="btn danger" data-del-prep="${p.id}" aria-label="Remove item">Remove</button></div>`).join('');
@@ -471,13 +471,13 @@ function draftPanel(j: Job): string {
   const mail = `mailto:${encodeURIComponent(d.to).replace('%40', '@')}?subject=${encodeURIComponent(d.subject)}&body=${encodeURIComponent(d.body)}`;
   return `<div class="sug"><label class="f">Subject<input data-draft-subject value="${esc(d.subject)}"></label><label class="f">Message<textarea data-draft-body rows="8">${esc(d.body)}</textarea></label>
     <div class="btns"><button class="btn pri" data-copy-draft>Copy to clipboard</button><a class="btn job-link" href="${esc(mail)}">Open in email app</a><button class="btn" data-draft-close>Close</button></div>
-    <span class="mute" style="font-size:12.5px">A plain template. Edit it, then copy it or open it in your email app. Nothing is sent from here.</span></div>`;
+    <span class="hint-note">A plain template. Edit it, then copy it or open it in your email app. Nothing is sent from here.</span></div>`;
 }
 function reminderPanel(j: Job): string {
   if (!j.reminder_on) return '';
   const when = `${isoDay(j.reminder_on)}, 9:00 AM`;
   const link = calLink(j.calendar_link);
-  return `<div class="remind"><span class="mute" style="font-size:13px">Get reminded even when JobLedger is closed: put ${j.reminder_is_nudge ? 'the nudge day' : 'this date'} (<b>${esc(when)}</b>) in your calendar. If the date changes, add it again.</span>
+  return `<div class="remind"><span class="hint-note">Get reminded even when JobLedger is closed: put ${j.reminder_is_nudge ? 'the nudge day' : 'this date'} (<b>${esc(when)}</b>) in your calendar. If the date changes, add it again.</span>
     <div class="btns">${link ? `<a class="btn" href="${esc(link)}" target="_blank" rel="noopener noreferrer" data-gcal>Add to Google Calendar</a>` : ''}<button class="btn" data-ics>Download .ics</button></div></div>`;
 }
 /* Issue #294: a close event stored before the copy changed still carries the raw key in its text
@@ -560,7 +560,7 @@ function suggestUi(req: string): string {
   return `<div class="why sug"><div class="src"><span class="mono">Your line</span><br>${esc(rw.source)}</div>
     <div class="new"><span class="mono mute">Suggested, changes highlighted</span><br>${(rw.parts ?? []).map(([t, c]) => (c ? `<mark>${esc(t)}</mark>` : esc(t))).join('')}</div>
     <div class="btns"><button class="btn pri" data-copy-suggestion="${esc(req)}">Copy suggestion</button><button class="btn" ${key}>Another</button></div>
-    <span class="mute" style="font-size:12.5px">Check it says only what is true before you use it.</span></div>`;
+    <span class="hint-note">Check it says only what is true before you use it.</span></div>`;
 }
 function matchPanel(): string {
   const m = S.match;
