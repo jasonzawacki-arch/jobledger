@@ -3,7 +3,7 @@ import { dataKept } from './engine/store';
 import { FREE_JOB_CAP, isPro, restoreGateMessage } from './pro';
 import { CLOSED_LABEL, Job, Match, Pulse, Rewrite, SOURCES, STAGES } from './types';
 import { checkForUpdate, snoozeVersion, ReleaseInfo } from './update';
-import { calLink, contactedAgo, esc, fullDate, haptic, userTimeZone, isoDay, MONTHS_SHORT, plural, safeUrl, shortDate, tile, whenLocal } from './util';
+import { calLink, contactedAgo, esc, followUpDay, fullDate, haptic, userTimeZone, isoDay, MONTHS_SHORT, plural, safeUrl, shortDate, tile, weekdayDate, whenLocal } from './util';
 
 /** Which build this is: served by the Python server, the installable phone app, the demo, or the Play build. */
 const BUILD: 'server' | 'phone' | 'demo' | 'play' = ((window as unknown as { __JL_MODE__?: string }).__JL_MODE__ as 'phone' | 'demo' | 'play') || 'server';
@@ -321,10 +321,12 @@ function card(j: Job, draggable: boolean): string {
     `<button class="menui${i === j.stage ? ' cur' : ''}" role="menuitemradio" aria-checked="${i === j.stage}" data-move-to="${i}" data-open="${j.id}"><i style="--c:${stColor(i)}"></i>${n}</button>`).join('')}</div>` : '';
   // Issue #46 (A-6): the two most frequent board maintenance taps as in-card buttons. The contact
   // stamp is hidden unless the job has someone to stamp; the follow-up button always shows for an
-  // open job and sets follow_up_on to today + 7. Both buttons stop the click from opening the job.
+  // open job and sets follow_up_on to today + 7 — or to the Monday after, when a week lands on a
+  // weekend, so the reminder never fires on a rest day (Issue #969). A date typed by hand never
+  // goes through that rule. Both buttons stop the click from opening the job.
   const first = (j.contacts ?? [])[0];
   const acts = `<div class="cardacts">`
-    + `<button class="cardact" data-card-fu="${j.id}" title="Set a follow-up for 7 days from today" aria-label="Set a follow-up for ${esc(j.company)} to 7 days from today">Follow up</button>`
+    + `<button class="cardact" data-card-fu="${j.id}" title="Set a follow-up for 7 days from today, or the Monday after if that is a weekend" aria-label="Set a follow-up for ${esc(j.company)} to 7 days from today, or the Monday after if that is a weekend">Follow up</button>`
     + (first ? `<button class="cardact" data-card-contacted="${j.id}" data-contact-id="${first.id}" title="Mark ${esc(first.name)} contacted today" aria-label="Mark ${esc(first.name)} at ${esc(j.company)} contacted today">Contacted</button>` : '')
     + `</div>`;
   return `<div class="card" draggable="true" data-open="${j.id}">${body}<button class="movebtn" data-move="${j.id}" aria-haspopup="menu" aria-expanded="${open}" title="Move to another stage" aria-label="Move ${esc(j.company)} to another stage">⇄</button>${menu}${acts}</div>`;
@@ -418,8 +420,8 @@ function contactsPanel(j: Job): string {
     // name, so a screen reader gets it too. A day still ahead (it should not exist after #542)
     // reads as that day, never a negative count; a blank day shows nothing about contact.
     const age = contactedAgo(c.last_contacted_on, today);
-    const when = age ? ` · <span class="contact-when" title="${esc(age.exact)}" data-contact-when style="font-size:13px">${esc(age.text)} <span class="sr">(${esc(age.exact)})</span></span>` : '';
-    return `<div class="fu" data-contact-row="${c.id}" tabindex="-1"><span><b>${esc(c.name)}</b>${c.role ? ` <span class="mute">· ${esc(c.role)}</span>` : ''}<br><small class="mute">${c.email ? `<a class="job-link" href="mailto:${esc(c.email)}">${esc(c.email)}</a>` : 'no email'}${when}</small></span>
+    const when = age ? ` \u00b7 <span class="contact-when" title="${esc(age.exact)}" data-contact-when style="font-size:13px">${esc(age.text)} <span class="sr">(${esc(age.exact)})</span></span>` : '';
+    return `<div class="fu" data-contact-row="${c.id}" tabindex="-1"><span><b>${esc(c.name)}</b>${c.role ? ` <span class="mute">\u00b7 ${esc(c.role)}</span>` : ''}<br><small class="mute">${c.email ? `<a class="job-link" href="mailto:${esc(c.email)}">${esc(c.email)}</a>` : 'no email'}${when}</small></span>
     <span class="btns"><button class="btn" data-contacted="${c.id}">Contacted today</button><button class="btn danger" data-del-contact="${c.id}" aria-label="Remove ${esc(c.name)}">Remove</button></span></div>`;
   }).join('');
   return `<section class="panel"><h3>People</h3>${list || '<div class="empty">Add the recruiter or hiring manager so you can find them later.</div>'}
@@ -840,11 +842,11 @@ document.addEventListener('click', async (ev) => {
     focusMoveButton(id);
     return;
   }
-  if (d.cardFu !== undefined) { // Issue #46 (A-6): board shortcut — follow_up_on = today + 7
+  if (d.cardFu !== undefined) { // Issue #46 (A-6): board shortcut — follow_up_on = today + 7, or the Monday after a weekend (Issue #969)
     const id = Number(d.cardFu);
-    const when = plusDaysIso(7);
+    const when = followUpDay(todayIso());
     const j = await guard(() => api.update(id, { follow_up_on: when }));
-    if (j) { toast(`Follow-up set for ${isoDay(when)}.`); haptic('tick'); } // H-3: the "+1 week follow-up" is a stepper
+    if (j) { toast(`Follow-up set for ${weekdayDate(when)}.`); haptic('tick'); } // H-3: the "+1 week follow-up" is a stepper
     await reload(); return;
   }
   if (d.cardContacted !== undefined) { // Issue #46 (A-6): board shortcut — stamp the first contact
