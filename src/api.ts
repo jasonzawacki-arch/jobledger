@@ -52,6 +52,7 @@ export const api = {
   updateContact: (id: number, cid: number, d: Record<string, unknown>) => json<Job>('PATCH', `/api/jobs/${id}/contacts/${cid}`, d),
   delContact: (id: number, cid: number) => json<Job>('DELETE', `/api/jobs/${id}/contacts/${cid}`),
   addInterview: (id: number, d: Record<string, unknown>) => json<Job>('POST', `/api/jobs/${id}/interviews`, d),
+  updateInterview: (id: number, iid: number, d: Record<string, unknown>) => json<Job>('PATCH', `/api/jobs/${id}/interviews/${iid}`, d),
   delInterview: (id: number, iid: number) => json<Job>('DELETE', `/api/jobs/${id}/interviews/${iid}`),
   addPrep: (id: number, text: string) => json<Job>('POST', `/api/jobs/${id}/prep`, { text }),
   defaultPrep: (id: number) => json<Job>('POST', `/api/jobs/${id}/prep/defaults`),
