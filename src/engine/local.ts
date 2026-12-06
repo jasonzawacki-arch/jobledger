@@ -483,12 +483,16 @@ export class Engine {
     const next: Partial<Record<Editable, string>> = {};
     let changed = false;
     for (const f of EDITABLE) if (f in o) { next[f] = this.clean(f, o[f]); changed = true; }
-    let fu: string | null = null;
-    if ('follow_up_on' in o) { fu = this.follow(o.follow_up_on); changed = true; }
+    // A follow-up date only counts as a change when it differs from the stored one. Re-saving the same
+    // date, or clearing a date that is already empty, must not add a timeline event or reset updated_at
+    // (events count as job activity in view(), so they would reset idle_days).
+    let fu: string | null = null, followChanged = false;
+    if ('follow_up_on' in o) { fu = this.follow(o.follow_up_on); followChanged = fu !== r.follow_up_on; }
     const stage = 'stage' in o ? Engine.stage(o.stage) : null;
     Object.assign(r, next);
-    if ('follow_up_on' in o) r.follow_up_on = fu;
-    if (changed) { this.touch(r); if ('follow_up_on' in o) this.event(id, 'follow_up', fu ? `Follow-up set for ${fu}.` : 'Follow-up date cleared.'); }
+    if (followChanged) r.follow_up_on = fu;
+    if (changed || followChanged) this.touch(r);
+    if (followChanged) this.event(id, 'follow_up', fu ? `Follow-up set for ${fu}.` : 'Follow-up date cleared.');
     if (stage !== null) this.move(id, stage);
     return this.getJob(id);
   }
