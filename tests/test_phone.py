@@ -616,6 +616,27 @@ class Phone(unittest.TestCase):
         self.assertRegex(ics, r"DTSTART:\d{8}T\d{6}Z")  # an exact moment, so any calendar app places it right
         self.assertEqual((self.errors, self.api_calls), ([], []))
 
+    def test_calendar_download_with_interview_and_no_follow_up(self):
+        pg = self.open()
+        pg.click("[data-add]")
+        pg.fill("input[name=company]", "Acme")
+        pg.fill("input[name=title]", "Analyst")
+        pg.click('form[data-form="add"] button[type=submit]')
+        pg.wait_for_selector(".card >> text=Acme")
+        pg.click(".card >> text=Acme")
+        pg.fill("[data-interview-form] input[name=starts_at]", "2031-05-06T14:30")
+        pg.fill("[data-interview-form] input[name=label]", "Panel")
+        pg.click("[data-interview-form] button[type=submit]")
+        pg.wait_for_selector("text=Panel")
+        pg.click("[data-view=data]")
+        self.assertIn("upcoming interviews", pg.inner_text("#view"))
+        with pg.expect_download() as dl:
+            pg.click("[data-ics-all]")
+        ics = Path(dl.value.path()).read_text()
+        self.assertEqual(ics.count("BEGIN:VEVENT"), 1)
+        self.assertIn("SUMMARY:Panel: Analyst at Acme", ics)
+        self.assertEqual((self.errors, self.api_calls), ([], []))
+
     def test_wording_suggestion_goes_straight_to_anthropic(self):
         seen = {}
 
