@@ -481,6 +481,41 @@ class Phone(unittest.TestCase):
         self.assertEqual(pg.locator(".board .card").count(), 3)
         self.assertEqual((self.errors, self.api_calls), ([], []))
 
+    def test_saves_coalesce_while_a_write_is_running(self):
+        # Item #558: every save cloned the whole history and queued its own IndexedDB write, so a burst
+        # of changes rewrote the full record once per change. The writes now coalesce: the one running
+        # finishes with the copy it started with, and the saves that arrive meanwhile share the next
+        # write, which carries the newest of them. Five saves fired in one page tick cost at most two
+        # writes, and the record stored is the fifth call's data — nothing dropped, nothing reordered.
+        self.ctx.add_init_script(script="""
+            window.__dataWrites = 0;
+            const put = IDBObjectStore.prototype.put;
+            IDBObjectStore.prototype.put = function (value, key) {
+                if (key === 'data') window.__dataWrites++;
+                return put.call(this, value, key);
+            };
+        """)
+        pg = self.open()
+        self.add(pg, "Initech", "Analyst")
+        pg.wait_for_timeout(300)  # let that save finish before counting
+        pg.evaluate("window.__dataWrites = 0")
+        # five changes, all requested before the first of them can finish writing
+        statuses = pg.evaluate("""() => Promise.all([1, 2, 3, 4, 5].map((i) => fetch('/api/jobs', {
+            method: 'POST', body: JSON.stringify({company: `Co${i}`, title: `Job${i}`}),
+        }).then((r) => r.status)))""")
+        self.assertEqual(statuses, [201] * 5)
+        pg.wait_for_function("window.__dataWrites > 0")
+        pg.wait_for_timeout(300)  # let the last write of the burst finish
+        self.assertLessEqual(pg.evaluate("window.__dataWrites"), 2)
+        self.assertEqual([j["company"] for j in self.saved_record(pg)["jobs"]],
+                         ["Initech", "Co1", "Co2", "Co3", "Co4", "Co5"])
+        # the last change is never dropped: the next save still lands after the coalesced writes
+        self.add(pg, "Globex", "QA")
+        pg.wait_for_timeout(300)
+        self.assertEqual([j["company"] for j in self.saved_record(pg)["jobs"]][-1], "Globex")
+        self.assertEqual(pg.locator(".board .card").count(), 2)  # Initech and Globex, not the burst's jobs
+        self.assertEqual((self.errors, self.api_calls), ([], []))
+
     def test_rejected_patch_changes_nothing_in_the_phone_engine(self):
         # Item #37: the engine used to assign the fields onto the row before move() rejected the stage,
         # so PATCH {company: 'Changed', stage: 9} answered 400 with company already changed.

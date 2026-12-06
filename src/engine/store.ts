@@ -136,32 +136,68 @@ export async function load(): Promise<Data> {
   return emptyData();
 }
 
-let pending: Promise<void> = Promise.resolve();
-/** Saves in order; a failed save is reported once on the page. A successful IndexedDB save retires the
- * localStorage fallback, which is now the older copy. */
-export function save(d: Data): Promise<void> {
-  const copy = JSON.parse(JSON.stringify(d)) as Data;
-  pending = pending.then(async () => {
+/** The batch waiting behind the write that is running: the newest copy asked for, and the resolve of
+ * every save waiting on it. Null while no write is running, so the next save starts one. */
+let queued: { data: Data; waiting: (() => void)[] } | null = null;
+let writing = false;
+
+/** Writes one copy to IndexedDB, retiring the localStorage fallback it makes older. A failed database
+ * write falls back to localStorage; one that cannot be written out at all only tells the page. Never
+ * throws, so the saves waiting on this write always settle. */
+async function write(data: Data): Promise<void> {
+  let copy: Data;
+  try { copy = JSON.parse(JSON.stringify(data)) as Data; }
+  catch {
+    // The engine's data is plain JSON; anything that cannot be copied would fail both stores the same way.
+    window.dispatchEvent(new CustomEvent('jobledger:save-failed'));
+    return;
+  }
+  try {
+    const at = stamp();
+    await withDb((db) => new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE, 'readwrite');
+      const store = tx.objectStore(STORE);
+      store.put(copy, KEY);
+      store.put(at, AT);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    }));
+    try { localStorage.removeItem(LS); localStorage.removeItem(LS_AT); } catch { /* nothing to retire */ }
+    keepData();
+  } catch {
     try {
-      const at = stamp();
-      await withDb((db) => new Promise<void>((resolve, reject) => {
-        const tx = db.transaction(STORE, 'readwrite');
-        const store = tx.objectStore(STORE);
-        store.put(copy, KEY);
-        store.put(at, AT);
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
-      }));
-      try { localStorage.removeItem(LS); localStorage.removeItem(LS_AT); } catch { /* nothing to retire */ }
-      keepData();
-    } catch {
-      try {
-        localStorage.setItem(LS, JSON.stringify(copy));
-        localStorage.setItem(LS_AT, String(stamp()));
-      } catch { window.dispatchEvent(new CustomEvent('jobledger:save-failed')); }
+      localStorage.setItem(LS, JSON.stringify(copy));
+      localStorage.setItem(LS_AT, String(stamp()));
+    } catch { window.dispatchEvent(new CustomEvent('jobledger:save-failed')); }
+  }
+}
+
+/** Writes the queued batches one after another, each from the newest copy left when its write starts:
+ * saves that arrive while one is running share the next write instead of queueing one each, and every
+ * caller settles after the write that carries its data — so the last change is never dropped. */
+async function run(): Promise<void> {
+  try {
+    while (queued) {
+      const batch = queued;
+      queued = null; // saves from here on wait for the write after this one
+      try { await write(batch.data); }
+      catch { /* write() reports its own failure; one bad batch must not strand the ones behind it */ }
+      for (const settle of batch.waiting) settle();
     }
+  } finally { writing = false; }
+}
+
+/** Saves in order, coalescing the saves that arrive while one is running: only the newest of those is
+ * written after it, and every returned promise resolves after the write that includes its data. A
+ * successful IndexedDB save retires the localStorage fallback, which is now the older copy; a failed
+ * one still falls back to localStorage. */
+export function save(d: Data): Promise<void> {
+  return new Promise<void>((resolve) => {
+    if (queued) { queued.data = d; queued.waiting.push(() => resolve()); return; }
+    queued = { data: d, waiting: [() => resolve()] };
+    // A save that arrives while run() is writing leaves its batch for that loop to pick up.
+    if (!writing) { writing = true; void run(); }
   });
-  return pending;
 }
 
 /** Change times per record, for Google Drive sync (a second record next to the data). */
