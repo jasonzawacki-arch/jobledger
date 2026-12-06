@@ -269,10 +269,14 @@ a.btn:not(.job-link) { color: var(--ink); } a.btn { display: inline-flex; align-
 .wk span { width: 100%; max-width: 34px; min-height: 2px; background: var(--accent); border-radius: 6px 6px 2px 2px; opacity: 0.85; }
 .wk b { font-size: 12px; }
 .wk small { font-size: 10.5px; color: var(--mute); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
-.srct { width: 100%; border-collapse: collapse; font-size: 13.5px; }
-.srct th { text-align: left; font-weight: 600; color: var(--mute); font-size: 12px; padding: 4px 6px; border-bottom: 1px solid var(--rule); }
-.srct td { padding: 6px; border-bottom: 1px solid var(--rule); }
-.srct .num { text-align: right; font-variant-numeric: tabular-nums; }
+/* Issue #585 (DESIGN checklist 6): the source breakdown reads as sentences in a list — "LinkedIn:
+   5 applied, 2 heard back (40%)" — so the numbers and the rate mean something without a header
+   row, and a job filed with no source says "No source recorded". The bar beside the words is
+   decoration only (aria-hidden in the markup), painted from the same tokens as the stage bars. */
+.srcl { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 9px; font-size: 13.5px; }
+.srcl li { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 10px; align-items: center; }
+.srcl-bar { height: 10px; background: var(--rule); border: 1px solid var(--line); border-radius: 5px; overflow: hidden; }
+.srcl-bar i { display: block; height: 100%; background: var(--accent); border-radius: 4px; }
 .pill.good { background: var(--good-soft, var(--accent-soft)); color: var(--good); }
 .fu .btns a.btn { white-space: nowrap; }
 
@@ -355,7 +359,7 @@ a.btn:not(.job-link) { color: var(--ink); } a.btn { display: inline-flex; align-
   input, select, textarea { border: 1px solid CanvasText; background: Canvas; color: CanvasText; }
   .btn.pri { background: Highlight; color: HighlightText; border-color: CanvasText; }
   .tab[aria-selected="true"] { background: Highlight; color: HighlightText; }
-  .dot, .menui i, .step i, .wk span, .bar .trk i, .logo { background: Highlight; }
+  .dot, .menui i, .step i, .wk span, .bar .trk i, .srcl-bar i, .logo { background: Highlight; }
   .card.sel, .col.over, .strip div[aria-pressed="true"] { border-color: Highlight; }
   .cardbody:focus-visible, .card:focus-visible, .step:focus-visible, .menui:focus-visible,
   .movebtn:focus-visible, .tab:focus-visible, .strip div:focus-visible, .linkbtn:focus-visible,

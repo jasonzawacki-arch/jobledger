@@ -605,7 +605,19 @@ function pulseView(): string {
   const weekLabel = weekNames.length
     ? `Applications per week, ${isoDay(p.weekly_applied[0].week_of)} to ${isoDay(p.weekly_applied[p.weekly_applied.length - 1].week_of)}: ${weekNames.join('; ')}`
     : 'Applications per week';
-  const src = p.by_source.map((r) => `<tr><td>${esc(r.source)}</td><td class="num">${r.applied}</td><td class="num">${r.heard_back}</td><td class="num">${Math.round((r.heard_back / r.applied) * 100)}%</td></tr>`).join('');
+  // Issue #585 (DESIGN checklist 6): the source breakdown used to be bare columns, so nothing said
+  // what the rate meant. Each source is now a list item that reads as a sentence — "LinkedIn: 5
+  // applied, 2 heard back (40%)" — with the rate left out below three applications, where a single
+  // reply swings it too far to mean anything. A job filed with no source reads "No source recorded"
+  // rather than the engine's "Not set" key. The bar beside the words is decoration only: aria-hidden,
+  // painted from existing tokens, and every number it draws is spoken in the text.
+  const srcMax = Math.max(...p.by_source.map((r) => r.applied), 1);
+  const src = p.by_source.map((r) => {
+    const name = r.source && r.source !== 'Not set' ? esc(r.source) : 'No source recorded';
+    const pct = r.applied >= 3 ? ` (${Math.round((r.heard_back / r.applied) * 100)}%)` : '';
+    return `<li><span class="srcl-bar" aria-hidden="true"><i style="width:${(r.applied / srcMax) * 100}%"></i></span>`
+      + `<span>${name}: ${r.applied} applied, ${r.heard_back} heard back${pct}</span></li>`;
+  }).join('');
   return `<div class="tiles">
     <div class="tile"><div class="mono mute">Active</div><div class="v">${p.active}</div><small>${plural(p.in_flight, 'application')} in flight</small></div>
     <div class="tile"><div class="mono mute">Heard back</div><div class="v">${p.response_rate_pct === null ? '–' : p.response_rate_pct + '%'}</div><small>${p.heard_back} of ${plural(p.applied_total, 'application')}</small></div>
@@ -619,7 +631,7 @@ function pulseView(): string {
       ${STAGES.map((n, i) => `<div class="bar"><span>${n}</span><span class="trk"><i style="--c:${stColor(i)};width:${(p.reached[i] / max) * 100}%"></i></span><b>${p.reached[i]}</b></div>`).join('')}
       <p class="hint" style="margin:0">${closedTotal ? `Closed: ${p.closed.rejected} rejected, ${p.closed.ghosted} no response, ${p.closed.withdrawn} withdrawn.` : 'Nothing closed yet.'}</p>
     </section>
-    <section class="panel"><h3>Where your applications came from</h3>${src ? `<table class="srct"><thead><tr><th>Source</th><th class="num">Applied</th><th class="num">Heard back</th><th class="num">Rate</th></tr></thead><tbody>${src}</tbody></table>
+    <section class="panel"><h3>Where your applications came from</h3>${src ? `<ul class="srcl">${src}</ul>
       <p class="hint" style="margin:0">"Heard back" means it reached a screen or later, or was rejected. Set the source with Edit details.</p>` : '<div class="empty">Apply to a few jobs to see this.</div>'}</section>
   </div>`;
 }
