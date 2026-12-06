@@ -39,13 +39,13 @@ interface State {
   showClosed: boolean; form: 'add' | 'edit' | null; confirmDelete: boolean; pendingRestore: any | null; confirmErase: boolean;
   needToken: boolean; error: string; importError: string; loaded: boolean; moveMenu: number | null; boardStage: number | null;
   rewrites: Record<string, Rewrite | 'busy'>; draft: boolean;
-  query: string; hits: Set<number> | null; whereError: boolean;
+  query: string; hits: Set<number> | null; whereError: boolean; searchLimitHint: boolean;
   duplicateContact: { id: number; name: string } | null;
 }
 const S: State = {
   view: 'board', jobs: [], sel: null, detail: null, pulse: null, match: null, resume: '', resumeDraft: false, showClosed: false, form: null,
   confirmDelete: false, pendingRestore: null, confirmErase: false, needToken: false, error: '', importError: '', loaded: false, moveMenu: null, boardStage: null, rewrites: {}, draft: false,
-  query: '', hits: null, whereError: false, duplicateContact: null,
+  query: '', hits: null, whereError: false, searchLimitHint: false, duplicateContact: null,
 };
 /* ---------- Issue #76: the board's how-to hint collapses after the first card open or move ---------- */
 // The user learns the board once. After they open or move a card, hide the how-to paragraph
@@ -365,7 +365,8 @@ function boardResults(): string {
     ? `<p class="hint search-count" role="status">${S.hits!.size ? `${plural(S.hits!.size, 'job')} match \u201c${esc(S.query.trim())}\u201d${c.length ? ', including closed ones' : ''}.` : `Nothing matches \u201c${esc(S.query.trim())}\u201d.`} <button class="linkbtn" data-search-clear>Clear search</button></p>`
     : '';
   // Issue #140: a search stacks every stage at phone widths — a match can be in any column.
-  return `${count}<div class="board${searching ? ' all' : ''}">${cols}</div>${closedSec}`;
+  const limitHint = S.searchLimitHint ? '<p class="hint" data-search-limit role="status">Search is limited to 200 characters</p>' : '';
+  return `${limitHint}${count}<div class="board${searching ? ' all' : ''}">${cols}</div>${closedSec}`;
 }
 /** Where a job's data is kept, in one line — true for the build the reader is in. */
 function dataWhere(): string {
@@ -382,7 +383,7 @@ function firstRun(): string {
 }
 function board(): string {
   const search = S.jobs.length
-    ? `<label class="search"><span class="sr">Search jobs</span><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="m20 20-4-4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><input type="search" data-search placeholder="Search company, title, notes, people" value="${esc(S.query)}" autocomplete="off" enterkeyhint="search"></label>` : '';
+    ? `<label class="search"><span class="sr">Search jobs</span><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="m20 20-4-4" stroke="currentColor" stroke-linecap="round" stroke-width="2"/></svg><input type="search" data-search maxlength="200" placeholder="Search company, title, notes, people" value="${esc(S.query)}" autocomplete="off" enterkeyhint="search"></label>` : '';
   const proHint = BUILD === 'play' && !isPro() ? `<span class="hint mono pro-hint" role="status">Free tier: ${S.jobs.length}/${FREE_JOB_CAP} applications</span>` : '';
   // Issue #76: hide the how-to paragraph once the user has opened or moved a card at least once.
   const howTo = hintSeen() ? '' : `<p class="hint board-hint">${TOUCH ? 'Tap a stage above to switch to it, tap a card to open it, or use its Move button to change stage.' : 'Drag a card to another column to move it, or tap it to open.'}</p>`;
@@ -1175,10 +1176,33 @@ document.addEventListener('input', (ev) => {
     return;
   }
   if (!t.matches('[data-search]')) return;
+  if (t.value.length > 200) {
+    t.value = t.value.slice(0, 200);
+  }
+  S.searchLimitHint = t.value.length === 200;
+  document.querySelector('[data-search-limit]')?.remove();
+  if (S.searchLimitHint) showSearchLimitHint();
   S.query = t.value;
   clearTimeout(searchTimer);
   searchTimer = window.setTimeout(runSearch, 150);
 });
+document.addEventListener('keydown', (ev) => {
+  const t = ev.target as HTMLInputElement;
+  if (!t.matches('[data-search]') || t.value.length < 200 || ev.key.length !== 1 || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+  showSearchLimitHint();
+});
+document.addEventListener('paste', (ev) => {
+  const t = ev.target as HTMLInputElement;
+  const pasted = ev.clipboardData?.getData('text') ?? '';
+  if (t.matches('[data-search]') && pasted.length + t.value.length > 200) showSearchLimitHint();
+});
+function showSearchLimitHint(): void {
+  if (S.searchLimitHint) return;
+  S.searchLimitHint = true;
+  const results = document.querySelector<HTMLElement>('[data-results]');
+  if (results) results.insertAdjacentHTML('afterbegin', '<p class="hint" data-search-limit role="status">Search is limited to 200 characters</p>');
+  else render();
+}
 window.addEventListener('popstate', () => {
   closeFormFromBack();
 });

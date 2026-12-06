@@ -551,6 +551,27 @@ class UI(unittest.TestCase):
         pg.wait_for_function("!document.querySelector('.search-count')")
         self.assertEqual(self.errors, [])
 
+    def test_search_truncates_queries_over_200_characters_quietly(self):
+        pg = self.page()
+        self.add(pg, "Acme Corp", "Data Analyst")
+        box = pg.locator("[data-search]")
+        box.press_sequentially("x" * 250)
+        self.assertEqual(len(box.input_value()), 200)
+        hint = pg.locator('[data-search-limit][role="status"]')
+        self.assertEqual(hint.inner_text(), "Search is limited to 200 characters")
+        self.assertEqual(pg.inner_text("#toast"), "")
+        pg.wait_for_timeout(250)
+        self.assertEqual(len(box.input_value()), 200)
+        self.assertEqual(pg.locator('[data-search-limit][role="status"]').count(), 1)
+        self.assertEqual(pg.inner_text("#toast"), "")
+        box.fill("short")
+        self.assertEqual(pg.locator('[data-search-limit][role="status"]').count(), 0)
+        box.fill("x" * 200)
+        self.assertEqual(pg.locator('[data-search-limit][role="status"]').count(), 1)
+        pg.click("[data-search-clear]")
+        self.assertEqual(pg.locator('[data-search-limit][role="status"]').count(), 0)
+        self.assertEqual(self.errors, [])
+
     def test_reminder_links_and_calendar_download(self):
         pg = self.page()
         self.add(pg, "Initech", "Analyst")
