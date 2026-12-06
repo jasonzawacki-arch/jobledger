@@ -47,6 +47,30 @@ export const contactedAgo = (iso: string, today: string): ContactAge | null => {
   const day = `${then.getDate()} ${MONTHS_SHORT[then.getMonth()]}${then.getFullYear() === now.getFullYear() ? '' : ' ' + then.getFullYear()}`;
   return { text: `Last contacted ${day}`, exact };
 };
+const WEEKDAYS_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+/** Two digits, the shape a stored day is written in ("2026-12-07"). */
+const pad2 = (n: number): string => (n < 10 ? '0' : '') + n;
+/** Issue #969: the day the board card's 'Follow up' shortcut sets — one week after `today`, moved
+ *  forward to the Monday when that week lands on a Saturday or Sunday, so the reminder never fires
+ *  on a rest day. `today` is passed in, so the answer is a pure function of it, and a date the
+ *  person types by hand never comes through here: it is saved exactly as typed. A value that is
+ *  not a real day is handed back unchanged rather than guessed at; the engine refuses it either
+ *  way. */
+export const followUpDay = (today: string): string => {
+  const start = asDay(today);
+  if (!start) return today;
+  const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 7);
+  while (d.getDay() === 0 || d.getDay() === 6) d.setDate(d.getDate() + 1);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+};
+/** A stored day with its weekday, as the board's follow-up toast words it: "Mon, 21 Dec 2026". The
+ *  weekday is fixed English like MONTHS_SHORT, so the day reads the same whatever the viewer's
+ *  locale and a test can assert the exact words. A day that is not a real one comes back as it
+ *  came in, so the line never names a weekday the calendar did not confirm. */
+export const weekdayDate = (iso: string): string => {
+  const d = asDay(iso);
+  return d ? `${WEEKDAYS_SHORT[d.getDay()]}, ${d.getDate()} ${MONTHS_SHORT[d.getMonth()]} ${d.getFullYear()}` : iso;
+};
 export const safeUrl = (u: string): string => (/^https?:\/\//i.test(u) ? u : '');
 /** A tile's initial: the first letter or digit of the trimmed name as one whole code point, so a name
  *  starting with an emoji or a rare-script character is never split into half a glyph ('🚀 Rocketry' ->
