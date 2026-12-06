@@ -1248,6 +1248,46 @@ class UI(unittest.TestCase):
         self.assertEqual(self.errors, [])
         pg.context.close()
 
+    def test_job_view_posting_link_reads_as_site(self):
+        # Issue #546: a tracking-free URL wraps into four lines at 390px and pushes the stage track
+        # down. The link text is 'Posting on <host without www.>', the full URL lives on title and
+        # aria-label, the href is unchanged, and the target/rel open the page safely. A URL the
+        # browser refuses to parse falls back to the full-address text, never a guessed site.
+        full = "https://www.linkedin.com/jobs/view/3748291093?refId=abc&trackingId=xyz"
+        for w in (390, 560):
+            pg = self.page(w=w, h=800)
+            pg.click("[data-add]")
+            pg.fill("input[name=company]", "Posting Co")
+            pg.fill("input[name=title]", "Analyst")
+            pg.fill("input[name=url]", full)
+            pg.click("form[data-form=add] button[type=submit]")
+            pg.wait_for_selector(".hero h2")
+            link = pg.locator(".hero a.job-link")
+            self.assertEqual(link.inner_text(), "Posting on linkedin.com", w)
+            self.assertEqual(link.get_attribute("href"), full, w)
+            self.assertEqual(link.get_attribute("title"), full, w)
+            self.assertEqual(link.get_attribute("aria-label"), full, w)
+            self.assertEqual(link.get_attribute("target"), "_blank", w)
+            self.assertEqual(link.get_attribute("rel"), "noopener noreferrer", w)
+            box = link.bounding_box()
+            self.assertGreaterEqual(box["height"], 48, "posting link height at %dpx" % w)
+            self.assertEqual(self.errors, [])
+            pg.context.close()
+        # a URL that fails to parse falls back to the full-address text (no guessed site)
+        pg = self.page(w=390, h=800)
+        broken = "http://exa[mple.com/broken"
+        self.assertEqual(self.s.call("POST", "/api/jobs", {"company": "Fallback Co", "title": "Analyst", "url": broken})[0], 201)
+        pg.reload(); pg.wait_for_selector(".board")
+        pg.click(".card >> text=Fallback Co")
+        pg.wait_for_selector(".hero h2")
+        fb = pg.locator(".hero a.job-link")
+        self.assertEqual(fb.inner_text(), broken)
+        self.assertEqual(fb.get_attribute("aria-label"), broken)
+        self.assertEqual(fb.get_attribute("href"), broken)
+        self.assertGreaterEqual(fb.bounding_box()["height"], 48, "fallback link height")
+        self.assertEqual(self.errors, [])
+        pg.context.close()
+
     def test_board_move_menu_keyboard_focus(self):
         # Issue #19: render() replaces the board DOM; opening/closing the Move
         # menu must not drop keyboard focus to <body>.

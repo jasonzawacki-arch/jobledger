@@ -498,10 +498,22 @@ function nextLine(j: Job): string {
   else return '';
   return `<p class="next" data-next><span class="mono mute">Next</span> <b>${what}</b></p>`;
 }
+/* Issue #546: the posting link reads as the site, not a long tracking-free URL that wrapped into
+   four lines at 390 px and pushed the stage track down. The host without a leading "www." is the
+   text; the anchor keeps the full URL on its title and aria-label and its href unchanged. A URL
+   the browser refuses to parse falls back to the full address as the text, never a guessed site. */
+function postingLabel(url: string): { text: string; full: string } {
+  try {
+    const host = new URL(url).hostname.replace(/^www\./i, '');
+    if (host) return { text: `Posting on ${host}`, full: url };
+  } catch { /* fall through to the full address */ }
+  return { text: url, full: url };
+}
 function jobView(): string {
   const j = S.detail;
   if (!j) return `<div class="empty">Pick a job from the board to see its details.</div>`;
   const url = safeUrl(j.url);
+  const posting = url ? postingLabel(url) : null;
   const reopenBar = j.closed_reason
     ? `<div class="banner"><span>${CLOSED_LABEL[j.closed_reason]}. This job is off your board.</span><button class="btn" data-reopen>Reopen</button></div>` : '';
   const closeBtns = j.closed_reason ? '' : `<div class="btns"><span class="mute" style="font-size:13px">Close as:</span>${['rejected', 'withdrawn', 'ghosted'].map((r) => `<button class="btn" data-close="${r}">${CLOSED_LABEL[r]}</button>`).join('')}</div>`;
@@ -524,7 +536,7 @@ function jobView(): string {
     ${reopenBar}
     <div class="track" role="group" aria-label="Stage">${STAGES.map((n, i) => `<button class="step ${i < j.stage ? 'done' : ''}" style="--c:${stColor(i)}" data-stage="${i}" aria-pressed="${j.stage === i}"><i></i>${n}</button>`).join('')}</div>
     ${advance}
-    <div class="btns"><button class="btn" data-edit>Edit details</button>${url ? `<a class="btn job-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer">Open posting</a>` : ''}</div>
+    <div class="btns"><button class="btn" data-edit>Edit details</button>${posting ? `<a class="btn job-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer" title="${esc(posting.full)}" aria-label="${esc(posting.full)}">${esc(posting.text)}</a>` : ''}</div>
   </section>
   ${matchPanel()}
   <div class="bench">
