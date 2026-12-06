@@ -24,6 +24,11 @@ export interface Pulse {
 export const SOURCES = ['LinkedIn', 'Indeed', 'Company site', 'Referral', 'Recruiter', 'Job board', 'Other'];
 export const STAGES = ['Saved', 'Applied', 'Screen', 'Interview', 'Offer'];
 export const CLOSED_LABEL: Record<string, string> = { rejected: 'Rejected', withdrawn: 'Withdrawn', ghosted: 'No response' };
+/** Issue #335 (DESIGN section 2, copy): the words an offer's outcome reads as. At the Offer stage
+ *  "Rejected" hides that the offer fell through and "Withdrawn" hides that the person turned it
+ *  down. Display only — the stored reasons stay rejected/withdrawn/ghosted, and every engine reads
+ *  those keys exactly as before. */
+export const OFFER_CLOSED_LABEL: Record<string, string> = { rejected: 'Offer fell through', withdrawn: 'Turned it down' };
 export interface MatchItem {
   requirement: string; status: 'match' | 'partial' | 'gap'; score: number; missing: string[];
   evidence?: { line: string; parts: [string, boolean][] };
