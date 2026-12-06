@@ -84,16 +84,33 @@ class PhoneToolbar(unittest.TestCase):
         self.assertIsNotNone(d, "the Play build's Free tier counter has no phone rule")
         self.assertEqual(d.get("flex"), "1 1 100%")
 
-    def test_app_renders_the_three_controls_in_the_toolbar_row(self):
-        # The search, Add job, and the Play build's Free tier counter all live in one row;
-        # the counter carries .hint so the phone rule above puts it on its own line.
+    def test_app_renders_the_toolbar_controls_in_one_row(self):
+        # The search, the due chip, Add job, and the Play build's Free tier counter all live in
+        # one row; the counter carries .hint so the phone rule above puts it on its own line.
         self.assertIn(
-            '<div class="row toolbar">${search}<button class="btn pri" data-add>Add job</button>${proHint}</div>',
+            '<div class="row toolbar">${search}${dueChip}<button class="btn pri" data-add>Add job</button>${proHint}</div>',
             self.app,
-            "the board toolbar must render search, Add job, and the pro hint in one row",
+            "the board toolbar must render search, the due chip, Add job, and the pro hint in one row",
         )
         self.assertIn('class="hint mono pro-hint"', self.app, "the Free tier counter must carry .hint")
         self.assertIn("Free tier:", self.app)
+
+    def test_due_chip_sits_between_search_and_add_and_paints_only_tokens(self):
+        # Issue #410 (DESIGN W5): the due chip is rendered beside the search, carries its own
+        # count and hides when nothing is due; it is a toggle whose state is aria-pressed. Its
+        # pressed fill comes from the :root tokens — the stylesheet invents no colour of its own.
+        self.assertIn('data-due aria-pressed="${S.dueOnly}"', self.app)
+        self.assertIn("const dueChip = due > 0", self.app)
+        self.assertIn(">Due ${due}</button>", self.app)
+        bodies = re.findall(r"\.duechip[^{]*\{([^}]*)\}", self.css)
+        self.assertTrue(bodies, "src/style.css has no .duechip rule")
+        for body in bodies:
+            self.assertNotRegex(body, r"#[0-9a-fA-F]{3,8}\b", "the due chip must not invent a colour")
+        pressed = decls(self.css, '.duechip[aria-pressed="true"]')
+        self.assertIsNotNone(pressed, "the pressed due chip has no rule")
+        self.assertEqual(pressed.get("background"), "var(--accent-soft)")
+        # the chip is a .btn, so the 48px phone floor covers it (above the 44px bar)
+        self.assertEqual(decls(self.phone, ".btn").get("min-height"), "48px")
 
     def test_how_to_hint_is_gated_on_the_seen_flag(self):
         # Hidden once a card has been opened or moved, with the flag read through try/catch.

@@ -255,6 +255,11 @@ textarea { resize: vertical; min-height: 84px; }
 .search svg { position: absolute; left: 11px; top: 50%; width: 16px; height: 16px; transform: translateY(-50%); color: var(--mute); pointer-events: none; }
 .search input { padding-left: 34px; }
 .search input::-webkit-search-cancel-button { cursor: pointer; }
+/* Issue #410 (DESIGN W5): the board's due filter — a flat token toggle beside the search.
+   Its word and aria-pressed carry the state; the pressed fill is the accent pair the
+   "Follow-up due" pill and the pressed stage tile already use, so no new colour appears. */
+.duechip { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.duechip[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600; }
 .search-count { margin: 0 0 10px; }
 .linkbtn { background: none; border: 0; padding: 0; color: var(--accent); font: inherit; font-weight: 500; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
 .remind { display: flex; flex-direction: column; gap: 8px; }
@@ -354,6 +359,7 @@ a.btn:not(.job-link) { color: var(--ink); } a.btn { display: inline-flex; align-
   .step, .pill, .tabcount { border: 1px solid CanvasText; }
   input, select, textarea { border: 1px solid CanvasText; background: Canvas; color: CanvasText; }
   .btn.pri { background: Highlight; color: HighlightText; border-color: CanvasText; }
+  .duechip[aria-pressed="true"] { background: Highlight; color: HighlightText; border-color: CanvasText; }
   .tab[aria-selected="true"] { background: Highlight; color: HighlightText; }
   .dot, .menui i, .step i, .wk span, .bar .trk i, .logo { background: Highlight; }
   .card.sel, .col.over, .strip div[aria-pressed="true"] { border-color: Highlight; }
