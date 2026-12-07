@@ -632,7 +632,7 @@ class UI(unittest.TestCase):
         self.assertEqual(pg.get_attribute(".closed-chip[data-closed-filter=all]", "aria-pressed"), "false")
         self.assertEqual(pg.eval_on_selector_all(".closed-list .card .pill", "els => els.map((e) => e.textContent)"),
                          ["Rejected", "Rejected", "Rejected"])
-        self.assertIn("Rejected 3", pg.inner_text(".closed-chip[data-closed-filter=rejected]"))
+        self.assertEqual(" ".join(pg.inner_text(".closed-chip[data-closed-filter=rejected]").split()), "Rejected 3")
         # tapping the same chip again returns to All
         pg.click(".closed-chip[data-closed-filter=rejected]")
         pg.wait_for_function("document.querySelectorAll('.closed-list .card').length === 5")
