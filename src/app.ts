@@ -1060,7 +1060,7 @@ document.addEventListener('submit', async (ev) => {
     if (!j) return; // guard() re-rendered with the error in the panel; the form stays open
     setDetail(j);
     if (editing === null) { toast('Interview added.'); haptic('confirm'); } // H-2: add interview
-    else { S.editInterview = null; toast('Interview updated.'); focusSelector(`[data-edit-interview="${editing}"]`); }
+    else { S.editInterview = null; toast('Interview updated.'); haptic('confirm'); focusSelector(`[data-edit-interview="${editing}"]`); }
     await reload(); return;
   }
   if (f.matches('[data-prep-form]') && S.sel !== null) {
