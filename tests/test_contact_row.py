@@ -11,23 +11,23 @@ from pathlib import Path
 # `from tests.test_ui import ...` resolves the same way it does under unittest discover.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from tests.test_ui import UI, DIST, sync_playwright
+from tests import test_ui as ui
+from tests.test_ui import DIST, sync_playwright, day_label  # the module, not UI, so unittest does not collect UI twice
 
 ROOT = Path(__file__).resolve().parent.parent
 NODE = shutil.which("node")
-MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
 
 def exact_day(d):
-    """The exact day as the row's title spells it: '4 Dec 2026'. Fixed month names, so the words
-    do not drift with the browser's locale."""
-    return "%d %s %d" % (d.day, MONTHS[d.month - 1], d.year)
+    """The exact day as the row's title spells it: 'Fri 4 Dec 2026' (Issue #1081's one date style,
+    year always named)."""
+    return day_label(d, d, always_year=True)
 
 
 def day_words(d, today):
     """The day itself as the row writes it past 30 days, its year named only outside this one — the
-    same rule the timeline follows (Issue #331)."""
-    return "%d %s%s" % (d.day, MONTHS[d.month - 1], "" if d.year == today.year else " %d" % d.year)
+    same rule the timeline follows (Issue #331) and the one date style (Issue #1081)."""
+    return day_label(d, today)
 
 
 @unittest.skipUnless(NODE, "needs node")
@@ -57,18 +57,18 @@ class ContactAge(unittest.TestCase):
             ("", today),            # blank shows nothing
         )
         self.assertEqual(got, [
-            {"text": "Contacted today", "exact": "4 Dec 2026"},
-            {"text": "Contacted yesterday", "exact": "3 Dec 2026"},
-            {"text": "Contacted 2 days ago", "exact": "2 Dec 2026"},
-            {"text": "Contacted 30 days ago", "exact": "4 Nov 2026"},
-            {"text": "Last contacted 3 Nov", "exact": "3 Nov 2026"},
-            {"text": "Last contacted 12 Oct 2025", "exact": "12 Oct 2025"},
+            {"text": "Contacted today", "exact": "Fri 4 Dec 2026"},
+            {"text": "Contacted yesterday", "exact": "Thu 3 Dec 2026"},
+            {"text": "Contacted 2 days ago", "exact": "Wed 2 Dec 2026"},
+            {"text": "Contacted 30 days ago", "exact": "Wed 4 Nov 2026"},
+            {"text": "Last contacted Tue 3 Nov", "exact": "Tue 3 Nov 2026"},
+            {"text": "Last contacted Sun 12 Oct 2025", "exact": "Sun 12 Oct 2025"},
             None,
         ])
 
     def test_a_day_still_ahead_reads_as_that_day_never_a_negative_count(self):
         got = self.rows(("2026-12-10", "2026-12-04"))
-        self.assertEqual(got, [{"text": "Last contacted 10 Dec", "exact": "10 Dec 2026"}])
+        self.assertEqual(got, [{"text": "Last contacted Thu 10 Dec", "exact": "Thu 10 Dec 2026"}])
 
     def test_a_day_that_is_not_a_real_date_shows_nothing(self):
         # the calendar rolls 2026-02-30 over to 2 March; the row must not be handed a day it never was
@@ -80,12 +80,19 @@ class ContactRow(unittest.TestCase):
     """The row as the job view actually draws it. It reuses tests/test_ui.py's browser harness (one
     Playwright setup for the run, not a second one) without inheriting its test methods."""
 
-    setUpClass = UI.setUpClass
-    tearDownClass = UI.tearDownClass
-    setUp = UI.setUp
-    tearDown = UI.tearDown
-    page = UI.page
-    add = UI.add
+    @classmethod
+    def setUpClass(cls):
+        # ui.UI.setUpClass is bound to UI, so run its function on this class: it sets cls.browser here
+        ui.UI.setUpClass.__func__(cls)
+
+    @classmethod
+    def tearDownClass(cls):
+        ui.UI.tearDownClass.__func__(cls)
+
+    setUp = ui.UI.setUp
+    tearDown = ui.UI.tearDown
+    page = ui.UI.page
+    add = ui.UI.add
 
     def test_the_row_says_how_long_ago_and_keeps_the_exact_day(self):
         pg = self.page()
@@ -130,7 +137,7 @@ class ContactRow(unittest.TestCase):
         self.assertEqual(rows["Thirty"]["when"], "Contacted 30 days ago (%s)" % exact_day(today - dt.timedelta(days=30)))
         thirty_one = today - dt.timedelta(days=31)
         self.assertEqual(rows["ThirtyOne"]["when"], "Last contacted %s (%s)" % (day_words(thirty_one, today), exact_day(thirty_one)))
-        self.assertEqual(rows["LastYear"]["when"], "Last contacted 12 Oct %d (12 Oct %d)" % (today.year - 1, today.year - 1))
+        self.assertEqual(rows["LastYear"]["when"], "Last contacted %s (%s)" % (day_label(dt.date(today.year - 1, 10, 12), today), exact_day(dt.date(today.year - 1, 10, 12))))
         # a day still ahead (it should not exist after #542) reads as that day, never a negative count
         self.assertEqual(rows["Ahead"]["when"], "Last contacted %s (%s)" % (day_words(ahead, today), exact_day(ahead)))
         self.assertNotIn("-", rows["Ahead"]["when"])

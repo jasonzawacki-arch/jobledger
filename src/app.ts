@@ -3,7 +3,7 @@ import { dataKept } from './engine/store';
 import { FREE_JOB_CAP, isPro, restoreGateMessage } from './pro';
 import { CLOSED_LABEL, Job, Match, Pulse, Rewrite, SOURCES, STAGES } from './types';
 import { checkForUpdate, snoozeVersion, ReleaseInfo } from './update';
-import { calLink, contactedAgo, esc, fullDate, haptic, userTimeZone, isoDay, MONTHS_SHORT, plural, safeUrl, shortDate, tile, whenLocal } from './util';
+import { calLink, contactedAgo, dayAndTime, dayLabel, esc, fullDate, haptic, userTimeZone, isoDay, plural, safeUrl, shortDate, tile, whenLocal } from './util';
 
 /** Which build this is: served by the Python server, the installable phone app, the demo, or the Play build. */
 const BUILD: 'server' | 'phone' | 'demo' | 'play' = ((window as unknown as { __JL_MODE__?: string }).__JL_MODE__ as 'phone' | 'demo' | 'play') || 'server';
@@ -148,7 +148,7 @@ function backupSavedOn(exportedAt: unknown): string | null {
   if (typeof exportedAt !== 'number' || !Number.isFinite(exportedAt) || exportedAt <= 0) return null;
   const d = new Date(exportedAt * 1000);
   if (Number.isNaN(d.getTime())) return null;
-  return `${d.getDate()} ${MONTHS_SHORT[d.getMonth()]} ${d.getFullYear()}`;
+  return dayLabel(d, { year: 'always' });
 }
 function restoreSummary(backup: { jobs: unknown[]; contacts?: unknown[]; exported_at?: unknown }, currentJobs: number): string {
   const on = backupSavedOn(backup.exported_at);
@@ -642,7 +642,7 @@ const gsync = (): GSync | undefined => (window as unknown as { __JL_SYNC__?: GSy
 function syncPanel(): string {
   const G = gsync();
   if (!G || MODE !== 'phone' || BUILD === 'play') return '';
-  const s = G.state, when = s.last ? new Date(s.last).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'not yet';
+  const s = G.state, when = s.last ? dayAndTime(new Date(s.last)) : 'not yet';
   const body = !s.on
     ? `<p class="hint" style="margin:0">Optional. Keep JobLedger the same on your phone and computer: sign in with a Google account and JobLedger keeps a copy in a private app folder in your Google Drive. The app works fully without it.</p>
       <div class="btns"><button class="btn pri" data-gs-on ${s.busy ? 'disabled' : ''}>Turn on sync</button></div>`

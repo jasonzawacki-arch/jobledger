@@ -1,5 +1,5 @@
 """Browser tests: drive the real UI against a real server. Skipped when Playwright or the built UI is missing."""
-import json, os, re, shutil, subprocess, sys, tempfile, unittest
+import datetime as dt, json, os, re, shutil, subprocess, sys, tempfile, unittest
 from pathlib import Path
 
 # `python3 tests/test_ui.py` puts tests/ (not the repo root) on sys.path; add the root so
@@ -19,6 +19,16 @@ except ImportError:  # pragma: no cover
     sync_playwright = None
 
 from tests.test_api import Server
+
+WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+
+def day_label(d, today, always_year=False):
+    """Issue #1081: a calendar day as every screen writes it, in fixed English whatever the browser's
+    locale: 'Fri 4 Dec', naming the year only outside `today`'s year ('Fri 4 Dec 2025') or always."""
+    named = always_year or d.year != today.year
+    return "%s %d %s%s" % (WEEKDAYS[d.weekday()], d.day, MONTHS[d.month - 1], " %d" % d.year if named else "")
 
 
 # Issue #75: the controls the shared :focus-visible rule must cover, as the selectors the
@@ -86,15 +96,15 @@ class ContactedAgoHelper(unittest.TestCase):
 
     def test_word_changes_at_every_boundary(self):
         got = self._call(self.CASES)
-        self.assertEqual(got[0], {"text": "Contacted today", "exact": "4 Dec 2026"})
-        self.assertEqual(got[1], {"text": "Contacted yesterday", "exact": "3 Dec 2026"})
-        self.assertEqual(got[2], {"text": "Contacted 2 days ago", "exact": "2 Dec 2026"})
-        self.assertEqual(got[3], {"text": "Contacted 30 days ago", "exact": "4 Nov 2026"})
+        self.assertEqual(got[0], {"text": "Contacted today", "exact": "Fri 4 Dec 2026"})
+        self.assertEqual(got[1], {"text": "Contacted yesterday", "exact": "Thu 3 Dec 2026"})
+        self.assertEqual(got[2], {"text": "Contacted 2 days ago", "exact": "Wed 2 Dec 2026"})
+        self.assertEqual(got[3], {"text": "Contacted 30 days ago", "exact": "Wed 4 Nov 2026"})
         # past 30 days the row shows the day itself, naming a previous year (like Issue #331)
-        self.assertEqual(got[4], {"text": "Last contacted 3 Nov", "exact": "3 Nov 2026"})
-        self.assertEqual(got[5], {"text": "Last contacted 12 Oct 2025", "exact": "12 Oct 2025"})
+        self.assertEqual(got[4], {"text": "Last contacted Tue 3 Nov", "exact": "Tue 3 Nov 2026"})
+        self.assertEqual(got[5], {"text": "Last contacted Sun 12 Oct 2025", "exact": "Sun 12 Oct 2025"})
         # a day still ahead reads as that day, never as a negative count
-        self.assertEqual(got[6], {"text": "Last contacted 10 Dec", "exact": "10 Dec 2026"})
+        self.assertEqual(got[6], {"text": "Last contacted Thu 10 Dec", "exact": "Thu 10 Dec 2026"})
         # a blank or unreadable day gives null, and the row then says nothing about contact
         self.assertIsNone(got[7])
 
@@ -138,11 +148,8 @@ class UI(unittest.TestCase):
         return next(x for x in json.loads(raw) if x["company"] == company)
 
     def week_name(self, pg, day):
-        """A week's own date as the chart's label writes it: isoDay, in the browser's own locale."""
-        return pg.evaluate("""(iso) => {
-          const [y, m, d] = iso.split('-').map(Number);
-          return new Date(y, m - 1, d).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
-        }""", day.isoformat())
+        """A week's own date as the chart's label writes it: isoDay's one style (Issue #1081), whatever the locale."""
+        return day_label(day, dt.date.today())
 
     def week_pairs(self, label):
         """Issue #346: the chart label split into (week, count) pairs, after its 'first to last' span."""
@@ -319,9 +326,9 @@ class UI(unittest.TestCase):
         old = next(r for r in rows if "Applied last year." in r["text"])
         new = next(r for r in rows if "Checked in this year." in r["text"])
         # the prior year is named in the text; this year's text stays month and day
-        self.assertIn("Dec 3", old["date"])
+        self.assertIn("3 Dec", old["date"])
         self.assertIn(str(year - 1), old["date"])
-        self.assertIn("Jan 5", new["date"])
+        self.assertIn("5 Jan", new["date"])
         self.assertNotIn(str(year), new["date"])
         # both carry the full date on the title, year included
         self.assertIn(str(year - 1), old["title"])
@@ -448,9 +455,9 @@ class UI(unittest.TestCase):
         # 2 days ago
         self.assertIn("Contacted 2 days ago", by["Two Days Person"]["text"])
         # past 30 days: the day itself, naming a previous year (as Issue #331 does)
-        self.assertIn("Last contacted 12 Oct %d" % prior.year, by["Prior Year Person"]["text"])
-        self.assertEqual(by["Prior Year Person"]["title"], "12 Oct %d" % prior.year)
-        self.assertIn("(12 Oct %d)" % prior.year, by["Prior Year Person"]["text"])
+        self.assertIn("Last contacted %s" % day_label(prior, today), by["Prior Year Person"]["text"])
+        self.assertEqual(by["Prior Year Person"]["title"], day_label(prior, today, True))
+        self.assertIn("(%s)" % day_label(prior, today, True), by["Prior Year Person"]["text"])
         # a blank day shows nothing about contact
         self.assertEqual(by["Blank Person"]["text"], "")
         self.assertIsNone(by["Blank Person"]["title"])
@@ -1018,7 +1025,7 @@ class UI(unittest.TestCase):
         jobs = [{"id": i + 1, "company": "C%d" % (i + 1), "title": "Analyst"} for i in range(12)]
         contacts = [{"name": "Person %d" % i} for i in range(4)]
         summary = pick({"app": "jobledger", "version": 1, "exported_at": stamp, "jobs": jobs, "contacts": contacts})
-        self.assertIn("Backup saved 3 Dec 2026: 12 jobs, 4 contacts. This replaces your current 1 job.", summary)
+        self.assertIn("Backup saved Thu 3 Dec 2026: 12 jobs, 4 contacts. This replaces your current 1 job.", summary)
         # Cancel is the default focus, and nothing is replaced until the second tap
         self.assertTrue(pg.evaluate("document.activeElement.matches('[data-restore-no]')"))
         self.assertEqual([j["company"] for j in json.loads(self.s.call("GET", "/api/jobs")[1])], ["Current Co"])

@@ -1,22 +1,33 @@
 const ENT: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 export const esc = (s: unknown): string => String(s ?? '').replace(/[&<>"']/g, (c) => ENT[c]);
-/** A history entry's date: "Dec 3" in the current year, "Dec 3, 2025" in any other, so a search
- *  that spans New Year reads unambiguously. */
-export const shortDate = (epochSeconds: number): string => {
-  const d = new Date(epochSeconds * 1000);
-  const sameYear = d.getFullYear() === new Date().getFullYear();
-  return d.toLocaleDateString(undefined, sameYear ? { month: 'short', day: 'numeric' } : { month: 'short', day: 'numeric', year: 'numeric' });
+/** Month names as the app writes a day, fixed English so a day reads the same whatever the viewer's
+ *  locale, and a test can assert the exact words. */
+export const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const WEEKDAYS_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+/** How a calendar day reads: the weekday (on unless `weekday: false`), the year named only outside
+ *  `now`'s year unless `year: 'always'`, and the day `now` is read on (passed in so the words are a pure function). */
+export interface DayStyle { weekday?: boolean; year?: 'always' | 'elsewhere'; now?: Date }
+/** Issue #1081: the one date style every screen shows, whatever the phone's locale: "Fri 4 Dec", with
+ *  the year named outside this one ("Fri 4 Dec 2025"). Fixed English words, so en-US and de-DE read the
+ *  same. This is the day-first form contactedAgo already used; Issue #1045 (timeline wording) may
+ *  refine it, and every date on a screen goes through here so that change lands in one place. */
+export const dayLabel = (d: Date, { weekday = true, year = 'elsewhere', now = new Date() }: DayStyle = {}): string => {
+  const named = year === 'always' || d.getFullYear() !== now.getFullYear();
+  const words = `${d.getDate()} ${MONTHS_SHORT[d.getMonth()]}${named ? ' ' + d.getFullYear() : ''}`;
+  return weekday ? `${WEEKDAYS_SHORT[d.getDay()]} ${words}` : words;
 };
+/** A day and a clock time, e.g. "Fri 4 Dec, 2:30 PM". The time still follows the viewer's clock format. */
+export const dayAndTime = (d: Date, weekday = true): string =>
+  `${dayLabel(d, { weekday })}, ${d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}`;
+/** A history entry's date: "Fri 4 Dec" in the current year, "Fri 4 Dec 2025" in any other, so a search
+ *  that spans New Year reads unambiguously. */
+export const shortDate = (epochSeconds: number): string => dayLabel(new Date(epochSeconds * 1000));
 /** The same instant with its year always named — the full date behind a short one (its title). */
-export const fullDate = (epochSeconds: number): string =>
-  new Date(epochSeconds * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+export const fullDate = (epochSeconds: number): string => dayLabel(new Date(epochSeconds * 1000), { year: 'always' });
 export const isoDay = (iso: string): string => {
   const [y, m, d] = iso.split('-').map(Number);
-  return new Date(y, m - 1, d).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+  return dayLabel(new Date(y, m - 1, d));
 };
-/** Month names as the app writes a stored day ("12 Oct 2026"), fixed so a day reads the same
- *  whatever the viewer's locale — and a test can assert the exact words. */
-export const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const ISO_DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
 /** A stored day ("YYYY-MM-DD") as midnight in the viewer's own calendar, or null when it is not a
  *  real day (blank, a word, or a day the calendar rolls over like 2026-02-30). */
@@ -40,12 +51,11 @@ export const contactedAgo = (iso: string, today: string): ContactAge | null => {
   const then = asDay(iso), now = asDay(today);
   if (!then || !now) return null;
   const days = Math.round((now.getTime() - then.getTime()) / 86400000);
-  const exact = `${then.getDate()} ${MONTHS_SHORT[then.getMonth()]} ${then.getFullYear()}`;
+  const exact = dayLabel(then, { year: 'always' });
   if (days === 0) return { text: 'Contacted today', exact };
   if (days === 1) return { text: 'Contacted yesterday', exact };
   if (days > 1 && days <= 30) return { text: `Contacted ${days} days ago`, exact };
-  const day = `${then.getDate()} ${MONTHS_SHORT[then.getMonth()]}${then.getFullYear() === now.getFullYear() ? '' : ' ' + then.getFullYear()}`;
-  return { text: `Last contacted ${day}`, exact };
+  return { text: `Last contacted ${dayLabel(then, { now })}`, exact };
 };
 export const safeUrl = (u: string): string => (/^https?:\/\//i.test(u) ? u : '');
 /** A tile's initial: the first letter or digit of the trimmed name as one whole code point, so a name
@@ -67,7 +77,8 @@ export const whenLocal = (iso: string, withWeekday = true): string => {
   const [d, t] = iso.split('T');
   const [y, m, day] = d.split('-').map(Number);
   const [hh, mm] = (t || '00:00').split(':').map(Number);
-  return new Date(y, m - 1, day, hh, mm).toLocaleString(undefined, { ...(withWeekday ? { weekday: 'short' } : {}), month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  const at = new Date(y, m - 1, day, hh, mm);
+  return dayAndTime(at, withWeekday);
 };
 /** The viewer's own time zone, e.g. "America/New_York"; empty if the browser does not say. */
 export const userTimeZone = (): string => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch { return ''; } };
