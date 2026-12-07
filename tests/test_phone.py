@@ -543,6 +543,36 @@ class Phone(unittest.TestCase):
         self.assertEqual(pg.locator("#corrupt-banner").count(), 0)  # a good record loads quietly
         self.assertEqual((self.errors, self.api_calls), ([], []))
 
+    def test_unreadable_banner_dismiss_meets_the_touch_floor_on_the_phone(self):
+        # Item #1033: .update-dismiss gets a 48px floor at 560px and below; the unreadable-data
+        # banner's dismiss (.corrupt-dismiss) must match it, and look the same on desktop.
+        pg = self.open()
+        self.add(pg, "Initech", "Analyst")
+        pg.wait_for_timeout(300)
+        bad = {"app": "jobledger", "version": 1}  # the same partial record the test above seeds
+        pg.evaluate("""(bad) => new Promise((resolve, reject) => {
+            const req = indexedDB.open('jobledger', 1);
+            req.onupgradeneeded = () => req.result.createObjectStore('state');
+            req.onsuccess = () => {
+                const db = req.result, tx = db.transaction('state', 'readwrite');
+                tx.objectStore('state').put(bad, 'data');
+                tx.oncomplete = () => { db.close(); resolve(true); };
+                tx.onerror = () => reject(tx.error);
+            };
+            req.onerror = () => reject(req.error);
+        })""", bad)
+        pg.reload()
+        pg.wait_for_selector("#corrupt-banner")
+        box = pg.locator(".corrupt-dismiss").bounding_box()
+        self.assertGreaterEqual(box["width"], 48, "unreadable-data dismiss width at 390px")
+        self.assertGreaterEqual(box["height"], 48, "unreadable-data dismiss height at 390px")
+        # desktop keeps its look: the 48px floor is phone-only, so the padding and minimums stay as they were
+        pg.set_viewport_size({"width": 1280, "height": 800})
+        desk = pg.locator(".corrupt-dismiss").evaluate("""el => { const s = getComputedStyle(el);
+            return [s.paddingTop, s.paddingRight, s.paddingBottom, s.paddingLeft, s.minWidth, s.minHeight]; }""")
+        self.assertEqual(desk, ["4px", "6px", "4px", "6px", "auto", "auto"])
+        self.assertEqual((self.errors, self.api_calls), ([], []))
+
     def test_a_good_local_storage_copy_is_used_when_the_phone_record_is_bad(self):
         # load() tries the other store before giving up: a partial IndexedDB record must not hide a
         # readable localStorage one, and the partial record is still kept and reported.
