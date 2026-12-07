@@ -684,6 +684,55 @@ class Phone(unittest.TestCase):
         finally:
             srv.stop()
 
+    def test_job_deleted_on_the_server_says_so_on_the_phone(self):
+        # Issue #1192: the phone talks to a real server here, so a delete made through the API behind
+        # the page's back is the same stale-view case the server build has.
+        from tests.test_api import Server
+        site = self.site.base.rstrip("/")
+        srv = Server(token="pw", origins=[site])
+        try:
+            pg = self.open()
+            pg.evaluate("([url]) => { localStorage.setItem('jobledger.server', url); localStorage.setItem('jobledger.token', 'pw'); }", [srv.base])
+            self.ctx.unroute("**/api/**")  # this test talks to a real server on purpose
+            pg.reload()
+            pg.wait_for_selector(".board")
+            self.add(pg, "Gone Co", "Analyst")
+            pg.click(".card >> text=Gone Co")
+            pg.wait_for_selector(".hero h2")
+            job_id = next(x["id"] for x in json.loads(srv.call("GET", "/api/jobs", token="pw")[1]) if x["company"] == "Gone Co")
+            self.assertEqual(srv.call("DELETE", "/api/jobs/%d" % job_id, token="pw")[0], 204)
+            pg.evaluate("window.dispatchEvent(new Event('jobledger:data'))")
+            pg.wait_for_selector(".board")
+            pg.wait_for_selector("#toast >> text=That job is gone.")
+            self.assertEqual(pg.locator(".hero h2").count(), 0)
+            self.assertEqual(self.errors, [])
+        finally:
+            srv.stop()
+
+    def test_note_on_a_job_deleted_on_the_server_says_it_is_gone(self):
+        # Issue #1192: the stale phone view answers a save with the plain sentence, not a raw 404.
+        from tests.test_api import Server
+        site = self.site.base.rstrip("/")
+        srv = Server(token="pw", origins=[site])
+        try:
+            pg = self.open()
+            pg.evaluate("([url]) => { localStorage.setItem('jobledger.server', url); localStorage.setItem('jobledger.token', 'pw'); }", [srv.base])
+            self.ctx.unroute("**/api/**")  # this test talks to a real server on purpose
+            pg.reload()
+            pg.wait_for_selector(".board")
+            self.add(pg, "Gone Co", "Analyst")
+            pg.click(".card >> text=Gone Co")
+            pg.wait_for_selector(".hero h2")
+            job_id = next(x["id"] for x in json.loads(srv.call("GET", "/api/jobs", token="pw")[1]) if x["company"] == "Gone Co")
+            self.assertEqual(srv.call("DELETE", "/api/jobs/%d" % job_id, token="pw")[0], 204)
+            pg.fill("[data-note-form] textarea[name=text]", "Called them")
+            pg.click("[data-note-form] button")
+            pg.wait_for_selector("#toast >> text=That job is gone.")
+            self.assertNotIn("Not found", pg.inner_text("#toast"))
+            self.assertEqual(self.errors, [])
+        finally:
+            srv.stop()
+
     def test_hosted_demo_leaves_the_app_alone(self):
         if not (APP / "demo" / "index.html").exists():
             self.skipTest("run python preview/build_preview.py")

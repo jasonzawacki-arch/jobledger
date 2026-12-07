@@ -232,6 +232,35 @@ class UI(unittest.TestCase):
         self.assertEqual(pg.locator(".card").count(), 0)
         self.assertEqual(self.errors, [])
 
+    def test_job_deleted_behind_the_page_clears_the_view(self):
+        # Issue #1192: the job view is open, the job is deleted through the API, then a reload runs.
+        pg = self.page()
+        self.add(pg, "Gone Co", "Analyst")
+        pg.click(".card >> text=Gone Co")
+        pg.wait_for_selector(".hero h2")
+        self.assertEqual(self.s.call("DELETE", "/api/jobs/%d" % self.listed("Gone Co")["id"])[0], 204)
+        pg.evaluate("window.dispatchEvent(new Event('jobledger:data'))")
+        pg.wait_for_selector(".board")
+        pg.wait_for_selector("#toast >> text=That job is gone.")
+        self.assertEqual(pg.locator(".hero h2").count(), 0)
+        self.assertNotIn("Gone Co", pg.inner_text(".board"))
+        self.assertEqual(self.errors, [])
+
+    def test_note_on_a_deleted_job_says_it_is_gone(self):
+        # Issue #1192: a save on a stale job view answers a plain sentence, never a raw 404 error.
+        pg = self.page()
+        self.add(pg, "Gone Co", "Analyst")
+        pg.click(".card >> text=Gone Co")
+        pg.wait_for_selector(".hero h2")
+        self.assertEqual(self.s.call("DELETE", "/api/jobs/%d" % self.listed("Gone Co")["id"])[0], 204)
+        pg.fill("[data-note-form] textarea[name=text]", "Called them")
+        pg.click("[data-note-form] button")
+        pg.wait_for_selector("#toast >> text=That job is gone.")
+        self.assertNotIn("Not found", pg.inner_text("#toast"))
+        self.assertEqual(pg.locator(".hero h2").count(), 0)
+        pg.wait_for_selector(".board")
+        self.assertEqual(self.errors, [])
+
     def test_closed_job_reads_as_no_response_everywhere(self):
         # Issue #294: the stored key stays 'ghosted' (the data, and the one CSV status cell it is
         # written to), but every word the person reads — the close button, the card pill, the banner,
