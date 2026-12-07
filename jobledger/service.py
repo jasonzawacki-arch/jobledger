@@ -558,15 +558,16 @@ class Tracker:
             mid = len(waits) // 2
             median = round(waits[mid] if len(waits) % 2 else (waits[mid - 1] + waits[mid]) / 2)
 
-        # applications per week for the last 8 weeks, weeks starting on Monday in the user's time zone
-        # Issue #1067: the chart is a window ending this week; the totals above count every application, so one
-        # dated after today (or before the window) is counted there but left off the chart. Same rule in local.ts.
+        # applications per week for the last 8 weeks, weeks starting on Monday in the user's time zone.
+        # Issue #1067: one dated in the future (a restored backup, a clock set ahead) counts in the
+        # "Now" week, as it does in applied_total, rather than vanishing from the chart. The twin of
+        # the same clamp in pulse() in src/engine/local.ts; change the two together.
         today = self._today()
         start = today - dt.timedelta(days=today.weekday() + 7 * 7)
         weeks = [{"week_of": (start + dt.timedelta(weeks=i)).isoformat(), "applied": 0} for i in range(8)]
         for t in applied.values():
             d = dt.datetime.fromtimestamp(t, self.tz).date()
-            i = (d - start).days // 7
+            i = min((d - start).days // 7, 7)
             if 0 <= i < 8:
                 weeks[i]["applied"] += 1
 

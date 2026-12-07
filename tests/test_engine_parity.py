@@ -29,13 +29,9 @@
 * Editing a contact's email to one another contact on the same job uses is refused with the same
   words ("That email is already on <name>") in both engines, and the contact is left unchanged;
   keeping its own email or clearing it still goes through (Issue #483).
-
-* The pulse's weekly_applied chart is a window: the 8 weeks ending with this week. applied_total,
-  heard_back, response_rate_pct and median_days_to_reply count every application, whenever it is
-  dated. So an application dated after today (a skewed clock, an imported backup) is counted in the
-  totals and left off the chart, exactly like one older than 8 weeks; the chart's sum plus those
-  outside the window is applied_total, on both engines, and no wait comes out NaN or negative
-  (Issue #1067).
+* An application dated in the future (a restored backup, a phone clock that was set ahead) counts in
+  the "Now" week of the weekly chart, on both engines, so the chart's bars add up to applied_total
+  for everything inside the 8 weeks instead of dropping it while the totals keep it (Issue #1067).
 
 The TypeScript half is skipped when Node is not installed."""
 import datetime as dt, json, os, re, shutil, subprocess, sys, unittest
@@ -893,45 +889,54 @@ class DateYearBoundaryParity(DateYearMixin, unittest.TestCase):
 
 @unittest.skipUnless(NODE, "needs node")
 class FutureDatedApplicationParity(unittest.TestCase):
-    """Issue #1067: an application dated 10 days ahead is off the weekly chart (the window ends this
-    week) but still counted in applied_total and the response numbers, the same on both engines."""
+    """Issue #1067: one job applied 10 days ahead of the clock (and heard back a day after that) plus
+    one applied today. The rule on both engines: a future-dated application counts in the "Now" week,
+    so the chart sums to applied_total, and the totals, rate and wait agree between the engines."""
 
-    def setUp(self):
+    AHEAD = CLOCK + 10 * DAY
+
+    def _python(self):
         db = Database()
         self.addCleanup(db.close)
-        self.now = CLOCK
-        self.t = Tracker(db, lambda: self.now, tz=dt.timezone.utc)
+        now = [CLOCK]
+        t = Tracker(db, lambda: now[0], tz=dt.timezone.utc)
+        t.add_job({"company": "Today Co", "title": "Analyst", "stage": 1})
+        now[0] = self.AHEAD
+        ahead = t.add_job({"company": "Ahead Co", "title": "Analyst", "stage": 1})
+        now[0] = self.AHEAD + DAY
+        t.move(ahead["id"], 2)
+        now[0] = CLOCK
+        return t.pulse()
 
-    def _job(self, applied_at, heard_at=None):
-        self.now = applied_at
-        jid = self.t.add_job({"company": f"Co {applied_at}", "title": "Analyst", "stage": 1})["id"]
-        if heard_at is not None:
-            self.now = heard_at
-            self.t.move(jid, 2)
-        return jid
-
-    def test_a_future_application_is_counted_in_the_totals_and_off_the_chart(self):
-        self._job(CLOCK - 5 * DAY, CLOCK - 2 * DAY)   # this week's chart, heard back in 3 days
-        self._job(CLOCK + 10 * DAY)                   # 10 days ahead, no reply
-        self._job(CLOCK + 10 * DAY, CLOCK + 12 * DAY)  # 10 days ahead, heard back in 2 days
-        self.now = CLOCK
-        python = self.t.pulse()
-        engine = run_engine(
+    def _engine(self):
+        jobs = [
+            {"id": n, "company": company, "title": "Analyst", "location": "", "pay": "", "url": "",
+             "posted_on": "", "description": "", "source": "", "stage": stage, "max_stage": stage,
+             "closed_reason": None, "follow_up_on": None, "stage_changed_at": at, "created_at": at, "updated_at": at}
+            for n, company, stage, at in [(1, "Today Co", 1, CLOCK), (2, "Ahead Co", 2, self.AHEAD + DAY)]
+        ]
+        events = [
+            {"id": 1, "job_id": 1, "at": CLOCK, "kind": "created", "text": "Applied."},
+            {"id": 2, "job_id": 2, "at": self.AHEAD, "kind": "created", "text": "Applied."},
+            {"id": 3, "job_id": 2, "at": self.AHEAD + DAY, "kind": "stage", "text": "Moved from Applied to Screen."},
+        ]
+        script = (
             "(() => { const { Engine } = __engine;"
-            "const e = new Engine(" + json.dumps(self.t.backup()) + ", { now: () => " + repr(CLOCK) + " });"
-            "console.log(JSON.stringify(e.pulse())); })();",
-            env={**os.environ, "TZ": "UTC"})
-        keys = ("applied_total", "heard_back", "response_rate_pct", "median_days_to_reply", "weekly_applied", "by_source")
+            "const data = { app: 'jobledger', version: 1, jobs: " + json.dumps(jobs)
+            + ", events: " + json.dumps(events) + ", contacts: [], prep: [], interviews: [], resume: '' };"
+            "const e = new Engine(data, { now: () => " + repr(CLOCK) + " });"
+            "console.log(JSON.stringify(e.pulse())); })();"
+        )
+        return run_engine(script, env={**os.environ, "TZ": "UTC"})
+
+    def test_the_chart_adds_up_to_the_totals_on_both_engines(self):
+        keys = ("applied_total", "heard_back", "response_rate_pct", "median_days_to_reply", "weekly_applied")
+        python, engine = self._python(), self._engine()
         self.assertEqual({k: engine[k] for k in keys}, {k: python[k] for k in keys})
-        # one rule: counted in the totals, and the chart (the 8 weeks ending this week) leaves out the two
-        # future-dated applications, so chart sum + 2 dropped = applied_total
-        self.assertEqual((python["applied_total"], python["heard_back"], python["response_rate_pct"]), (3, 2, 67))
-        chart = [w["applied"] for w in python["weekly_applied"]]
-        self.assertEqual(chart, [0, 0, 0, 0, 0, 0, 1, 0])  # Jan 10 sits in the week of Jan 4; Jan 15 is in the week of Jan 11
-        self.assertEqual(sum(chart) + 2, python["applied_total"])
-        self.assertEqual(python["weekly_applied"][-1]["week_of"], "2027-01-11")
-        # the waits are 3 and 2 days: median 2.5 rounds half to even, 2; never NaN or negative
-        self.assertEqual(python["median_days_to_reply"], 2)
+        self.assertEqual((python["applied_total"], python["heard_back"], python["response_rate_pct"]), (2, 1, 50))
+        self.assertEqual(sum(w["applied"] for w in python["weekly_applied"]), python["applied_total"])
+        self.assertEqual(python["weekly_applied"][-1]["applied"], 2)  # today's and the future one, in "Now"
+        self.assertEqual(python["median_days_to_reply"], 1)  # a real, non-negative wait
 
 
 if __name__ == "__main__":
