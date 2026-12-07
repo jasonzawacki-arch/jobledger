@@ -1647,6 +1647,48 @@ class UI(unittest.TestCase):
         self.assertEqual(self.errors, [])
         pg.context.close()
 
+    def test_w3_strip_and_due_badge_above_the_fold_at_360x740(self):
+        # DESIGN W3 (glance test): the pipeline reads in two seconds, so on the cover screen the
+        # stage strip and the due badge end above the fold at 360x740 with 12 jobs and one follow-up
+        # due. Nothing in the default state may push them below 740: the board hint sits under the
+        # strip (it cannot push it), no banner is up by default, and an update banner that does
+        # appear sits above the view and must still leave the strip above the fold.
+        for i in range(12):
+            body = {"company": "Fold Co %d" % i, "title": "Role", "stage": i % 2}  # a new job starts at Saved or Applied
+            if i == 0:
+                body["follow_up_on"] = "2020-01-01"  # overdue, so it counts as due
+            _, raw = self.s.call("POST", "/api/jobs", body)
+            self.s.call("POST", "/api/jobs/%d/move" % json.loads(raw)["id"], {"stage": i % 5})
+        pg = self.page(w=360, h=740)
+
+        def bottom(sel):
+            return pg.evaluate("(s) => { const e = document.querySelector(s); return e ? e.getBoundingClientRect().bottom : Infinity; }", sel)
+
+        badge = "[data-view=pulse] .tabcount"
+        self.assertEqual(pg.locator(".board-hint").count(), 1, "the hint is up in the default state")
+        self.assertEqual(pg.locator(".banner").count(), 0, "no banner in the default state")
+        self.assertEqual(pg.inner_text(badge), "1")
+        self.assertLessEqual(bottom(".strip"), 740, "stage strip ends below the fold")
+        self.assertLessEqual(bottom(badge), 740, "due badge ends below the fold")
+        # the update banner is inserted above #view (app.ts renderUpdateBanner); it must not push
+        # the strip or the badge below the fold
+        pg.evaluate("""() => {
+          const b = document.createElement('div');
+          b.className = 'banner update-banner';
+          b.innerHTML = '<span>Update available</span><button class="update-dismiss" type="button">×</button>';
+          document.querySelector('.wrap').insertBefore(b, document.getElementById('view'));
+        }""")
+        self.assertLessEqual(bottom(".strip"), 740, "update banner pushes the strip below the fold")
+        self.assertLessEqual(bottom(badge), 740, "update banner pushes the due badge below the fold")
+        # opening a card retires the board hint, and the strip stays where it was
+        pg.click(".cardbody")
+        pg.wait_for_selector(".hero")
+        pg.click("[data-go=board]")
+        self.assertEqual(pg.locator(".board-hint").count(), 0)
+        self.assertLessEqual(bottom(".strip"), 740)
+        self.assertEqual(self.errors, [])
+        pg.context.close()
+
     def test_phone_toolbar_at_390px(self):
         # Issue #76: same stacking rules hold at 390px, without injecting the Play-build-only counter.
         pg = self.page(w=390, h=800)
