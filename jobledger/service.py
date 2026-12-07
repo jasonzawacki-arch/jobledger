@@ -107,6 +107,18 @@ def _column_message(field: str, error: Exception) -> str:
     return f"{IMPORT_LABELS.get(field, field)} {rest}"
 
 
+def reply_label(stage: int, follow_up_on: Optional[str], today: dt.date) -> Optional[str]:
+    """Issue #1042: an Offer's follow-up date is the day its reply is due, so the card and the Pulse list
+    say "Reply due Sat 12 Dec" (or "Reply due today" on the day). Other stages keep the follow-up wording,
+    so this is None for them. The twin of replyDueLabel in src/engine/local.ts; change the two together."""
+    if stage != 4 or not follow_up_on:
+        return None
+    due = dt.date.fromisoformat(follow_up_on)
+    if due == today:
+        return "Reply due today"
+    return f"Reply due {due:%a} {due.day} {due:%b}"
+
+
 def _search_fold(text: str) -> str:
     """The one way both search engines normalise text (Issue #469): Unicode NFKD, strip combining marks,
     then case fold — so 'zoe' finds 'Zoë', 'cafe' finds 'Café Group' and 'strasse' finds 'Straße'. The twin
@@ -154,7 +166,7 @@ class Tracker:
         nxt = self._next_interview(r["id"]) if not closed else None
         if nxt and not r["follow_up_on"]:
             pass  # an interview is coming up, so there is nothing to chase
-        elif not closed and r["stage"] != 4:
+        elif not closed:
             if r["follow_up_on"]:
                 remind = r["follow_up_on"]
                 due = dt.date.fromisoformat(r["follow_up_on"]) <= self._today()
@@ -166,7 +178,7 @@ class Tracker:
             "id": r["id"], "company": r["company"], "title": r["title"], "location": r["location"], "pay": r["pay"],
             "url": r["url"], "posted_on": r["posted_on"], "applied_on": r["applied_on"], "description": r["description"], "source": r["source"],
             "stage": r["stage"], "stage_name": STAGES[r["stage"]], "max_stage": r["max_stage"],
-            "closed_reason": r["closed_reason"], "follow_up_on": r["follow_up_on"],
+            "closed_reason": r["closed_reason"], "follow_up_on": r["follow_up_on"], "reply_label": reply_label(r["stage"], r["follow_up_on"], self._today()),
             "reminder_on": remind, "reminder_is_nudge": bool(remind) and not r["follow_up_on"], "next_interview": nxt,
             "days_in_stage": int((now - r["stage_changed_at"]) // DAY), "idle_days": idle_days, "follow_up_due": due,
             "created_at": r["created_at"], "updated_at": r["updated_at"],
@@ -550,7 +562,7 @@ class Tracker:
             "reached_screen_pct": round(reached[2] / applied * 100) if applied else None,
             "avg_days_in_stage": round(sum(j["days_in_stage"] for j in active) / len(active)) if active else None,
             "in_flight": len(in_flight),
-            "follow_ups_due": [{"id": j["id"], "company": j["company"], "title": j["title"], "stage_name": j["stage_name"], "days_in_stage": j["days_in_stage"], "idle_days": j["idle_days"], "follow_up_on": j["follow_up_on"]} for j in due],
+            "follow_ups_due": [{"id": j["id"], "company": j["company"], "title": j["title"], "stage_name": j["stage_name"], "days_in_stage": j["days_in_stage"], "idle_days": j["idle_days"], "follow_up_on": j["follow_up_on"], "reply_label": j["reply_label"]} for j in due],
             "stale_days": self.stale_days,
             **self._response_stats(jobs),
             "upcoming_interviews": self.upcoming_interviews(),
