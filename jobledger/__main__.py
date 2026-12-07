@@ -1,4 +1,4 @@
-"""Run with: python -m jobledger   (env: JL_DB, JL_TOKEN, JL_HOST, JL_PORT, JL_HOSTS, JL_TZ, JL_ORIGINS; flags: --demo, --tailscale)"""
+"""Run with: python -m jobledger   (env: JL_DB, JL_TOKEN, JL_HOST, JL_PORT, JL_HOSTS, JL_TZ, JL_ORIGINS; flags: --demo, --tailscale, --backup PATH)"""
 from __future__ import annotations
 
 import datetime as dt
@@ -14,8 +14,9 @@ import zoneinfo
 import uvicorn
 
 from .api import make_app
-from .db import private_db_files
+from .db import Database, private_db_files
 from .seed import DAY, DEMO, DEMO_POSTINGS, DEMO_RESUME
+from .service import Tracker
 
 
 def load_demo(tracker) -> None:
@@ -136,7 +137,39 @@ def port_in_use(host: str, port: int) -> bool:
     return False
 
 
+def take_backup(db_path: str, target: str) -> str:
+    """`--backup PATH`: write the backup file without starting the server. PATH is a file, or a folder
+    that gets backup_filename(). An existing file is never overwritten, and a missing database is not created."""
+    if not os.path.exists(db_path):
+        sys.exit(f"No database at {db_path}")
+    tracker = Tracker(Database(db_path), tz=time_zone())
+    if os.path.isdir(target):
+        target = os.path.join(target, tracker.backup_filename())
+    data = tracker.backup()
+    try:
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)  # owner-only, and never over an existing file
+    except FileExistsError:
+        sys.exit(f"Not backed up: a file already exists at {target}.")
+    except OSError as e:
+        sys.exit(f"Not backed up: could not create {target} ({e.strerror}).")
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(data, f)
+    except BaseException:
+        os.remove(target)  # no half-written file left behind to be mistaken for a good backup
+        raise
+    n = len(data["jobs"])
+    print(f"Backed up {n} job{'' if n == 1 else 's'} to {target}")
+    return target
+
+
 def main() -> None:
+    if "--backup" in sys.argv:  # runs before the port is looked at: a backup never needs one
+        i = sys.argv.index("--backup")
+        if i + 1 == len(sys.argv) or sys.argv[i + 1].startswith("--"):
+            sys.exit("--backup needs a file name or a folder, for example: --backup ~/jobledger-backups")
+        take_backup(os.environ.get("JL_DB", "jobledger.sqlite3"), sys.argv[i + 1])
+        return
     host, port = os.environ.get("JL_HOST", "127.0.0.1"), port_from_env()
     if port_in_use(host, port):
         sys.exit(f"Port {port} is already in use. Close the other JobLedger or set JL_PORT to another number.")
