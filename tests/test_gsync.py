@@ -704,7 +704,7 @@ class GoogleDriveSync(unittest.TestCase):
                 self.add(a, "Acme")
                 self.turn_on(a)
                 panel = a.inner_text("section:has(h3:text('Sync with Google Drive'))")
-                self.assertIn("could not be read", panel)
+                self.assertIn("The sync file in Drive is unreadable. Nothing was changed.", panel)
                 self.assertEqual(self.drive.writes, 0)
                 self.assertEqual(self.drive.files["f0"]["body"], body)
                 self.assertIn("Acme", self.board(a))
@@ -715,7 +715,8 @@ class GoogleDriveSync(unittest.TestCase):
         self.add(a, "Acme")
         self.turn_on(a)  # no file yet: the first sync creates it
         self.assertEqual(self.drive.writes, 1)
-        self.set_remote("jobs:9001", 2000000000000, self.job_record(9001, "Remote Co", 2000000000000))
+        remote = dict(self.job_record(9001, "Remote Co", 2000000000000), stage=0, max_stage=0)  # Saved, the column the board opens on
+        self.set_remote("jobs:9001", 2000000000000, remote)
         self.sync_now(a)  # reads the valid copy, takes the remote job, and has nothing new to upload
         self.assertIn("Remote Co", self.board(a))
         self.assertEqual(self.drive.writes, 1)

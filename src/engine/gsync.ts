@@ -90,7 +90,7 @@ class DriveFile {
     try {
       body = await r.json();
     } catch (e) {}
-    if (!body || typeof body !== 'object') throw new Error('The copy of your data in Google Drive could not be read, so nothing was synced. Try Sync again in a few minutes.');
+    if (!body || typeof body !== 'object') throw new Error('The sync file in Drive is unreadable. Nothing was changed.');
     return body as SyncFile;
   }
   async write(id: string | null, body: SyncFile): Promise<string> {
