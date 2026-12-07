@@ -1,5 +1,5 @@
 """Phone setup through Tailscale, with the tailscale command faked."""
-import contextlib, io, json, os, re, socket, stat, subprocess, sys, tempfile, unittest
+import contextlib, io, json, os, re, socket, sqlite3, stat, subprocess, sys, tempfile, unittest
 from unittest import mock
 from pathlib import Path
 
@@ -8,8 +8,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from jobledger import seed
-from jobledger.__main__ import SetupError, load_demo, main, tailscale_up
-from jobledger.db import Database
+from jobledger.__main__ import SetupError, load_demo, main, run_check, tailscale_up
+from jobledger.db import SCHEMA_VERSION, Database
 from jobledger.service import Tracker
 
 
@@ -283,6 +283,120 @@ class Backup(unittest.TestCase):
                 mock.patch.object(sys, "argv", ["jobledger", "--backup"]):
             with self.assertRaisesRegex(SystemExit, "--backup needs a file name"):
                 main()
+
+class Check(unittest.TestCase):
+    """`--check` with injected paths and a fake environment. Nothing is started and no database is created."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.db = os.path.join(self.dir.name, "jobs.sqlite3")
+        self.dist = os.path.join(self.dir.name, "dist", "index.html")
+        os.makedirs(os.path.dirname(self.dist))
+        with open(self.dist, "w", encoding="utf-8") as f:
+            f.write("<!doctype html>")
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.bind(("127.0.0.1", 0))
+            self.port = probe.getsockname()[1]
+        Database(self.db).close()  # a real, current database
+
+    def env(self, **kw):
+        base = {"JL_DB": self.db, "JL_PORT": str(self.port), "JL_HOST": "127.0.0.1", "JL_TOKEN": "s3cret-value"}
+        base.update(kw)
+        return {k: v for k, v in base.items() if v is not None}
+
+    def check(self, env, dist=None):
+        """Returns (exit code, stdout lines). Patches the server so a start would be seen."""
+        out = io.StringIO()
+        with mock.patch("jobledger.__main__.uvicorn.run") as run, \
+                mock.patch("jobledger.__main__.make_app") as make, \
+                contextlib.redirect_stdout(out):
+            code = run_check(env, self.dist if dist is None else dist)
+        run.assert_not_called()
+        make.assert_not_called()
+        return code, out.getvalue().splitlines()
+
+    def test_all_ok(self):
+        code, lines = self.check(self.env())
+        self.assertEqual(code, 0)
+        self.assertEqual(len(lines), 4)
+        self.assertTrue(all(line.startswith("OK ") for line in lines), lines)
+        self.assertIn(f"schema version {SCHEMA_VERSION} is current", lines[0])
+        self.assertIn(f"port: {self.port}", lines[2])
+        self.assertIn("JL_TOKEN is set", lines[3])
+
+    def test_token_is_never_printed(self):
+        _, lines = self.check(self.env(JL_TOKEN="s3cret-value"))
+        self.assertNotIn("s3cret-value", "\n".join(lines))
+
+    def test_token_unset_is_reported_not_required(self):
+        code, lines = self.check(self.env(JL_TOKEN=None))
+        self.assertEqual(code, 0)
+        self.assertTrue(lines[3].startswith("OK JL_TOKEN is not set"), lines)
+
+    def test_missing_database_is_a_problem_and_is_not_created(self):
+        code, lines = self.check(self.env(JL_DB=os.path.join(self.dir.name, "nope.sqlite3")))
+        self.assertEqual(code, 1)
+        self.assertTrue(lines[0].startswith("PROBLEM database: no database at"), lines)
+        self.assertFalse(os.path.exists(os.path.join(self.dir.name, "nope.sqlite3")))
+        self.assertTrue(all(line.startswith("OK ") for line in lines[1:]), lines)
+
+    def test_unreadable_database_is_a_problem(self):
+        with open(self.db, "wb") as f:
+            f.write(b"this is not sqlite at all" * 100)
+        code, lines = self.check(self.env())
+        self.assertEqual(code, 1)
+        self.assertTrue(lines[0].startswith("PROBLEM database:"), lines)
+
+    def test_database_from_newer_jobledger_is_a_problem(self):
+        con = sqlite3.connect(self.db)
+        con.execute(f"PRAGMA user_version = {SCHEMA_VERSION + 1}")
+        con.commit()
+        con.close()
+        code, lines = self.check(self.env())
+        self.assertEqual(code, 1)
+        self.assertTrue(lines[0].startswith("PROBLEM database:") and "Update JobLedger" in lines[0], lines)
+
+    def test_missing_build_is_a_problem(self):
+        code, lines = self.check(self.env(), dist=os.path.join(self.dir.name, "nobuild", "index.html"))
+        self.assertEqual(code, 1)
+        self.assertTrue(lines[1].startswith("PROBLEM build:") and "npm run build" in lines[1], lines)
+        self.assertTrue(lines[0].startswith("OK "), lines)
+
+    def test_busy_port_is_a_problem(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as other:
+            other.bind(("127.0.0.1", 0))
+            other.listen()
+            port = other.getsockname()[1]
+            code, lines = self.check(self.env(JL_PORT=str(port)))
+        self.assertEqual(code, 1)
+        self.assertTrue(lines[2].startswith(f"PROBLEM port: {port} is already in use"), lines)
+
+    def test_invalid_port_is_a_problem_and_not_echoed(self):
+        code, lines = self.check(self.env(JL_PORT="70000"))
+        self.assertEqual(code, 1)
+        self.assertTrue(lines[2].startswith("PROBLEM port: JL_PORT must be a number from 1 to 65535"), lines)
+        self.assertNotIn("70000", lines[2])
+
+    def test_every_problem_is_printed_and_exit_is_one(self):
+        code, lines = self.check(self.env(JL_DB=os.path.join(self.dir.name, "none.sqlite3"), JL_PORT="abc"),
+                                   dist=os.path.join(self.dir.name, "x.html"))
+        self.assertEqual(code, 1)
+        self.assertEqual([line.split(" ", 1)[0] for line in lines], ["PROBLEM", "PROBLEM", "PROBLEM", "OK"])
+
+    def test_main_check_flag_runs_checks_and_exits(self):
+        out = io.StringIO()
+        with mock.patch.dict("os.environ", self.env(), clear=True), \
+                mock.patch.object(sys, "argv", ["jobledger", "--check"]), \
+                mock.patch("jobledger.__main__.DIST_INDEX", self.dist), \
+                mock.patch("jobledger.__main__.uvicorn.run") as run, \
+                contextlib.redirect_stdout(out):
+            with self.assertRaises(SystemExit) as cm:
+                main()
+        self.assertEqual(cm.exception.code, 0)
+        run.assert_not_called()
+        self.assertEqual(len(out.getvalue().splitlines()), 4)
+
 
 
 if __name__ == "__main__":
