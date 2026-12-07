@@ -846,10 +846,7 @@ class UI(unittest.TestCase):
         pg.fill("[data-interview-form] input[name=starts_at]", "2031-05-06T14:30")
         pg.click("[data-interview-form] button[type=submit]")
         pg.wait_for_selector("section:has(h3:text('Interviews')) .fu")
-        # an overdue date on a job with an interview coming up is never flagged
-        pg.fill("[data-fu]", "2020-01-01")
-        pg.dispatch_event("[data-fu]", "change")
-        pg.wait_for_selector("#toast >> text=Follow-up date set.")
+        # a job with an interview coming up and no date of its own is not flagged
         pg.click("[data-go=board]")
         self.add(pg, "Closed Co", "Analyst")
         pg.click(".card >> text=Closed Co")

@@ -120,8 +120,8 @@ function toast(msg: string): void {
 const active = () => S.jobs.filter((j) => !j.closed_reason);
 const closed = () => S.jobs.filter((j) => j.closed_reason);
 /** Issue #410 (DESIGN W5): the jobs the engine has flagged for a follow-up — the very flag the
- *  card's "Follow-up due" pill and the Pulse tab count read. A job covered by an upcoming
- *  interview, an offer, or a closed job is never counted here, because the flag is false. */
+ *  card's "Follow-up due" pill and the Pulse tab count read, so this filter has no date rule of
+ *  its own. Closed jobs are never counted. */
 const dueJobs = (): Job[] => active().filter((j) => j.follow_up_due);
 /** Today in the viewer's own calendar, as "YYYY-MM-DD" — the shape every date input holds. */
 const todayIso = (): string => {
