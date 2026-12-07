@@ -393,6 +393,39 @@ class Interviews(unittest.TestCase):
         with self.assertRaises(ValidationError): t.restore(bad)
 
 
+class InterviewCalendar(unittest.TestCase):
+    """Issue #1113: an interview's Google link and .ics event end at the right time, including when the
+    interview runs past midnight (the end rolls into the next day) or runs most of a day."""
+
+    def _tracker(self, tz=dt.timezone.utc):
+        t, c = make(tz=tz)
+        c.t = dt.datetime(2026, 12, 1, 12, tzinfo=dt.timezone.utc).timestamp()  # well before the interviews
+        j = t.add_job({"company": "Acme", "title": "Analyst", "stage": 1})
+        return t, j["id"]
+
+    def test_an_interview_at_2330_for_90_minutes_ends_the_next_day(self):
+        from urllib.parse import parse_qs, urlsplit
+        t, jid = self._tracker()
+        iv = t.add_interview(jid, {"starts_at": "2026-12-06T23:30", "minutes": 90, "label": "Final"})["interviews"][0]
+        self.assertEqual(parse_qs(urlsplit(iv["calendar_link"]).query)["dates"], ["20261206T233000/20261207T010000"])
+        self.assertIn("DTSTART:20261206T233000Z\r\nDTEND:20261207T010000Z\r\n", t.calendar(jid, "UTC"))
+        # New York is UTC-5 in December: 23:30 -> 04:30Z, 01:00 -> 06:00Z, both on the 7th
+        self.assertIn("DTSTART:20261207T043000Z\r\nDTEND:20261207T060000Z\r\n", t.calendar(jid, "America/New_York"))
+        # no zone known: the wall-clock times are written as "floating", so DTEND is the 7th at 01:00
+        floating, fid = self._tracker(tz=None)
+        floating.add_interview(fid, {"starts_at": "2026-12-06T23:30", "minutes": 90})
+        self.assertIn("DTEND:20261207T010000\r\n", floating.calendar(fid))
+
+    def test_a_600_minute_interview_at_0900_ends_the_same_day_at_1900(self):
+        from urllib.parse import parse_qs, urlsplit
+        t, jid = self._tracker()
+        iv = t.add_interview(jid, {"starts_at": "2026-12-06T09:00", "minutes": 600})["interviews"][0]
+        self.assertEqual(parse_qs(urlsplit(iv["calendar_link"]).query)["dates"], ["20261206T090000/20261206T190000"])
+        # 19:00 in New York is midnight UTC, so the zone-adjusted end is the next UTC day
+        ics = t.calendar(jid, "America/New_York")
+        self.assertIn("DTSTART:20261206T140000Z\r\nDTEND:20261207T000000Z\r\n", ics)
+
+
 class Source(unittest.TestCase):
     def test_source_field_export_import_and_old_backups(self):
         t, _ = make()
