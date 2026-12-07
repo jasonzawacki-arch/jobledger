@@ -1,5 +1,5 @@
 """Phone setup through Tailscale, with the tailscale command faked."""
-import contextlib, io, json, subprocess, sys, unittest
+import contextlib, io, json, socket, subprocess, sys, unittest
 from unittest import mock
 from pathlib import Path
 
@@ -8,7 +8,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from jobledger import seed
-from jobledger.__main__ import SetupError, load_demo, tailscale_up
+from jobledger.__main__ import SetupError, load_demo, main, tailscale_up
 from jobledger.db import Database
 from jobledger.service import Tracker
 
@@ -89,6 +89,72 @@ class Tailscale(unittest.TestCase):
         run, _ = fake(RUNNING, serve_rc=1, serve_err="HTTPS is not enabled for your tailnet")
         with self.assertRaisesRegex(SetupError, "(?s)turn on HTTPS.*not enabled for your tailnet"):
             tailscale_up(8000, run=run, which=which)
+
+
+class Startup(unittest.TestCase):
+    """`main` with uvicorn and the Tailscale helper faked: nothing actually listens or serves."""
+
+    def start(self, env, argv=("jobledger",)):
+        """Run main() with env; returns (exit message or None, fake uvicorn.run, fake tailscale_up)."""
+        ts = mock.Mock(return_value=("laptop.tail1234.ts.net", ["off"]))
+        with mock.patch.dict("os.environ", env, clear=True), \
+                mock.patch.object(sys, "argv", list(argv)), \
+                mock.patch("jobledger.__main__.make_app", return_value=mock.Mock()), \
+                mock.patch("jobledger.__main__.uvicorn.run") as run, \
+                mock.patch("jobledger.__main__.tailscale_up", ts), \
+                mock.patch("jobledger.__main__.subprocess.run"), \
+                contextlib.redirect_stdout(io.StringIO()):
+            try:
+                main()
+            except SystemExit as e:
+                return e.code, run, ts
+        return None, run, ts
+
+    def test_port_must_be_a_number(self):
+        for raw in ("abc", "", "80.5"):
+            msg, run, ts = self.start({"JL_PORT": raw})
+            self.assertEqual(msg, "JL_PORT must be a number from 1 to 65535")
+            run.assert_not_called()
+
+    def test_port_out_of_range(self):
+        for raw in ("0", "65536", "-1"):
+            msg, run, ts = self.start({"JL_PORT": raw})
+            self.assertEqual(msg, "JL_PORT must be a number from 1 to 65535")
+            run.assert_not_called()
+
+    def test_bad_port_is_refused_before_tailscale(self):
+        msg, run, ts = self.start({"JL_PORT": "abc"}, argv=("jobledger", "--tailscale"))
+        self.assertEqual(msg, "JL_PORT must be a number from 1 to 65535")
+        ts.assert_not_called()
+
+    def test_busy_port_is_refused_before_tailscale(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as other:
+            other.bind(("127.0.0.1", 0))
+            other.listen()
+            port = other.getsockname()[1]
+            msg, run, ts = self.start({"JL_PORT": str(port), "JL_HOST": "127.0.0.1"}, argv=("jobledger", "--tailscale"))
+        self.assertEqual(msg, f"Port {port} is already in use. Close the other JobLedger or set JL_PORT to another number.")
+        ts.assert_not_called()
+        run.assert_not_called()
+
+    def test_busy_default_port_message_names_8000(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as other:
+            try:
+                other.bind(("127.0.0.1", 8000))
+            except OSError:
+                self.skipTest("port 8000 is in use on this machine")
+            other.listen()
+            msg, run, ts = self.start({"JL_HOST": "127.0.0.1"})
+        self.assertEqual(msg, "Port 8000 is already in use. Close the other JobLedger or set JL_PORT to another number.")
+        run.assert_not_called()
+
+    def test_free_port_starts_the_server(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        msg, run, ts = self.start({"JL_PORT": str(port), "JL_HOST": "127.0.0.1"})
+        self.assertIsNone(msg)
+        self.assertEqual(run.call_args.kwargs["port"], port)
 
 
 class DemoGuard(unittest.TestCase):
