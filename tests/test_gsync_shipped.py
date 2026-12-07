@@ -7,10 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG = ROOT / "src" / "engine" / "gsync-config.ts"
 APP = ROOT / "dist" / "app"
-try:
-    from playwright.sync_api import sync_playwright
-except ImportError:  # pragma: no cover
-    sync_playwright = None
+from tests._browser import browser_required, sync_playwright
 
 
 class ShippedClientId(unittest.TestCase):
@@ -40,7 +37,7 @@ class Static:
         self.httpd.shutdown(); self.httpd.server_close()
 
 
-@unittest.skipUnless(sync_playwright and (APP / "index.html").exists(), "needs playwright and `npm run build`")
+@browser_required(APP / "index.html")
 class DataTabIsFileOnly(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

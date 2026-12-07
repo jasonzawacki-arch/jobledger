@@ -2,21 +2,46 @@
 
 Two ways out, both built from the same reminder date (the follow-up date you set, or the day the idle
 nudge will fire): an .ics file any calendar app can import, and a Google Calendar "add event" link.
-Events are at 09:00 in the calendar's own time zone ("floating" time), 15 minutes long, with an alarm.
+A reminder that is already due or overdue would land its event in the past, where the phone's alarm
+never fires, so it is placed at the next 09:00 instead; the event's details keep the original due date.
+Events are 15 minutes long, with an alarm.
 """
 from __future__ import annotations
 
 import datetime as dt
+import time
 from typing import Iterable, Optional
 from urllib.parse import urlencode
 
 REMIND_AT = dt.time(9, 0)
 LENGTH = dt.timedelta(minutes=15)
+MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
 
-def _times(day: str) -> tuple[dt.datetime, dt.datetime]:
-    start = dt.datetime.combine(dt.date.fromisoformat(day), REMIND_AT)
+def _next_morning(local: dt.datetime) -> dt.datetime:
+    """The next 09:00 after `local`: today when it is not yet 09:00, otherwise tomorrow."""
+    nine = dt.datetime.combine(local.date(), REMIND_AT)
+    return nine if local < nine else nine + dt.timedelta(days=1)
+
+
+def _times(day: str, at: float, tz: Optional[dt.tzinfo] = None) -> tuple[dt.datetime, dt.datetime]:
+    """When a reminder's calendar event goes on the calendar, as wall-clock times in `tz` (naive,
+    the way _stamp attaches the zone back). A date still ahead keeps its 09:00; a date that is
+    today or already past would land its event in the past, where the phone's alert never fires
+    (Issue #466), so it moves to the next 09:00 after now — today when it is not yet 09:00,
+    otherwise tomorrow. The twin of reminderStart in src/engine/local.ts; change the two together."""
+    d = dt.date.fromisoformat(day)
+    local = dt.datetime.fromtimestamp(at, tz).replace(tzinfo=None)
+    start = _next_morning(local) if d <= local.date() else dt.datetime.combine(d, REMIND_AT)
     return start, start + LENGTH
+
+
+def _due_line(day: str) -> str:
+    """The original follow-up date, shown in every reminder's details so moving an overdue event to
+    the next morning never hides when it actually came due ("Due 2 Dec."). The twin of dueLine in
+    src/engine/local.ts; change the two together."""
+    d = dt.date.fromisoformat(day)
+    return f"Due {d.day} {MONTHS[d.month - 1]}."
 
 
 def summary(job: dict) -> str:
@@ -32,7 +57,10 @@ def _posting_line(url: str) -> Optional[str]:
 
 
 def details(job: dict) -> str:
-    lines = [f"Stage: {job['stage_name']}."]
+    lines = []
+    if job.get("reminder_on"):
+        lines.append(_due_line(job["reminder_on"]))
+    lines.append(f"Stage: {job['stage_name']}.")
     if job.get("reminder_is_nudge"):
         lines.append("No follow-up date was set; this is when JobLedger's idle nudge fires if nothing happens first.")
     for c in job.get("contacts") or []:
@@ -107,7 +135,7 @@ def ics(jobs: Iterable[dict], stamp: float, interviews: Iterable[dict] = (), tz:
     for j in jobs:
         if not j.get("reminder_on"):
             continue
-        start, end = _times(j["reminder_on"])
+        start, end = _times(j["reminder_on"], stamp, tz)
         lines += ["BEGIN:VEVENT", f"UID:jobledger-job-{j['id']}@jobledger.local", f"DTSTAMP:{now}",
                   f"DTSTART:{_stamp(start, tz)}", f"DTEND:{_stamp(end, tz)}",
                   f"SUMMARY:{_esc(summary(j))}", f"DESCRIPTION:{_esc(details(j))}",
@@ -127,12 +155,14 @@ def ics(jobs: Iterable[dict], stamp: float, interviews: Iterable[dict] = (), tz:
     return "\r\n".join(_fold(x) for x in lines) + "\r\n"
 
 
-def google_link(job: dict) -> Optional[str]:
+def google_link(job: dict, at: Optional[float] = None, tz: Optional[dt.tzinfo] = None) -> Optional[str]:
     """A link that opens Google Calendar (app or web) with the event filled in; the user taps Save.
-    Nothing is sent until they open it."""
+    Nothing is sent until they open it. `at` is the clock the next 09:00 is worked out from; without
+    one it reads the system clock. Passed the same clock the .ics is built with, the link and the
+    file name the same instant."""
     if not job.get("reminder_on"):
         return None
-    start, end = _times(job["reminder_on"])
+    start, end = _times(job["reminder_on"], time.time() if at is None else at, tz)
     q = {"action": "TEMPLATE", "text": summary(job), "dates": f"{start:%Y%m%dT%H%M%S}/{end:%Y%m%dT%H%M%S}",
          "details": details(job)}
     return "https://calendar.google.com/calendar/render?" + urlencode(q)

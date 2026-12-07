@@ -2,6 +2,8 @@
 
 These tests read src/style.css directly, so they run without Playwright or a built bundle.
 Issue #112: the toast live region is checked the same way, against src/app.ts and the page template.
+Issue #304: the rule is measured at the token level too — every colour token is an opaque hex, and
+only the token block may write a colour literal, so nothing on screen can be see-through.
 """
 import re
 import unittest
@@ -18,6 +20,9 @@ TEMPLATE_PATH = SRC / "index.template.html"
 LOCAL_TOKENS = {"--c", "--tile-bg", "--tile-fg"}
 # Typeface tokens are theme-independent, so they are declared once on :root only.
 FONT_TOKENS = {"--display", "--body", "--mono"}
+# Issue #304: a token that is not a surface colour. A shadow is deliberately see-through, so it is
+# the one value in the token block that is allowed to carry alpha.
+SEE_THROUGH_TOKENS = {"--shadow"}
 
 # Text has to clear 4.5:1; every one of these pairs is a real foreground/background
 # combination the app paints (mute hints on the page, accent links on panels, ...).
@@ -36,6 +41,17 @@ UI_PAIRS = [
 ]
 
 DECL = re.compile(r"(--[\w-]+)\s*:\s*([^;]+);")
+# Issue #304: a declaration's property and value, for the rule below the token block. The
+# lookbehind keeps a token declaration from being read as a plain one ("--bg" would otherwise
+# also match as a property "bg").
+ANY_DECL = re.compile(r"(?<![\w-])([a-z][a-z-]*)\s*:\s*([^;{}]+)")
+# What only the token block may write out: a hex colour or an rgb()/rgba() function.
+COLOUR_LITERAL = re.compile(r"#[0-9a-fA-F]{3,8}\b|rgba?\(")
+COMMENT = re.compile(r"/\*.*?\*/", re.S)
+# Issue #304: the token blocks themselves — the light ":root", the in-app ":root[data-theme=dark]"
+# and the OS-setting ":root:not([data-theme=light])" — taken out before the literal check, so the
+# colours they declare are not counted against it.
+TOKEN_BLOCK = re.compile(r"(?m)^\s*:root[^{]*\{[^}]*\}")
 
 
 def block(css, selector_re):
@@ -65,6 +81,27 @@ def toast_body(src):
     if not m:
         raise AssertionError("src/app.ts has no toast(msg: string): void function")
     return m.group(1)
+
+
+def media_blocks(css):
+    """(condition, body) for every top-level @media block; the body keeps its balanced braces."""
+    for m in re.finditer(r"@media([^{]*)\{", css):
+        depth, i, start = 1, m.end(), m.end()
+        while i < len(css) and depth:
+            c = css[i]
+            if c == "{":
+                depth += 1
+            elif c == "}":
+                depth -= 1
+                if depth == 0:
+                    break
+            i += 1
+        yield m.group(1).strip(), css[start:i]
+
+
+def declarations(text):
+    """A block body's plain declarations as {property: value}, via ANY_DECL (tokens included)."""
+    return dict((k, v.strip()) for k, v in ANY_DECL.findall(text))
 
 
 class FlatSurfaces(unittest.TestCase):
@@ -116,6 +153,29 @@ class FlatSurfaces(unittest.TestCase):
             for fg, bg in UI_PAIRS:
                 self.assertGreaterEqual(self.contrast(tokens, fg, bg), 3.0, "%s on %s (%s theme)" % (fg, bg, theme))
 
+    def test_colour_tokens_are_fully_opaque(self):
+        # Issue #304: every surface is painted from an opaque token, so the system's
+        # reduced-transparency setting has nothing to drop and the screenshot taken under it is
+        # the ordinary one. That only holds while each colour token is a plain 6-digit hex: an
+        # rgba() panel or a hex carrying alpha would be a see-through layer no media query reaches.
+        for theme, tokens in self.themes():
+            for name in sorted(tokens):
+                if name in FONT_TOKENS or name in SEE_THROUGH_TOKENS:
+                    continue
+                self.assertRegex(tokens[name], r"^#[0-9a-fA-F]{6}$",
+                                 "%s in the %s theme is not an opaque colour" % (name, theme))
+
+    def test_no_rule_writes_a_colour_of_its_own(self):
+        # Issue #304: the token block is the only place a colour literal may live, which is what
+        # lets the light/dark pair and the contrast numbers cover everything on screen. The Drive
+        # sync pill painted #fff and an rgba() shadow of its own until this item moved it onto
+        # --accent-ink and --shadow. Comments come out first (their prose can look like a
+        # declaration) and then the token blocks, whose literals are the point of the rule.
+        css = TOKEN_BLOCK.sub("", COMMENT.sub("", self.css()))
+        for prop, value in ANY_DECL.findall(css):
+            self.assertIsNone(COLOUR_LITERAL.search(value),
+                              "%s: %s carries a colour literal instead of a token" % (prop, value.strip()))
+
 
 class ToastAnnouncements(unittest.TestCase):
     """Issue #112: a role=status region is read out only when its content changes, so the second of
@@ -165,6 +225,50 @@ class ToastAnnouncements(unittest.TestCase):
         self.assertIn('role="status"', tag)
         self.assertIn('aria-live="polite"', tag)
         self.assertIn('aria-atomic="true"', tag, "a partial re-read would drop the start of the message")
+
+
+class BoardReflowAtTabletWidths(unittest.TestCase):
+    """Issue #471 (DESIGN W4 / SPEC U-2): between the phone board (560px and below, one stage at a
+    time) and the full desktop row (901px and up, five columns), a Fold unfolded or a small tablet
+    wraps two or three full columns onto a second row instead of scrolling sideways. These read the
+    stylesheet directly, so they run without a browser."""
+
+    def css(self):
+        return CSS_PATH.read_text()
+
+    def tablet_block(self):
+        """The body of the 561px-to-900px media block, or a failure if the file has none."""
+        for condition, body in media_blocks(self.css()):
+            lo = re.search(r"min-width:\s*(\d+)\s*px", condition)
+            hi = re.search(r"max-width:\s*(\d+)\s*px", condition)
+            if lo and hi and int(lo.group(1)) == 561 and int(hi.group(1)) == 900:
+                return body
+        self.fail("src/style.css has no @media (min-width: 561px) and (max-width: 900px) block")
+
+    def board_rule(self, body):
+        m = re.search(r"\.board\s*\{([^}]*)\}", body)
+        if not m:
+            self.fail("the 561-900px block sets nothing on .board")
+        return declarations(m.group(1))
+
+    def test_the_query_covers_561_to_900(self):
+        # Exact bounds: 901px and up falls outside the query, so the desktop five-column row is untouched.
+        self.tablet_block()
+
+    def test_the_board_wraps_instead_of_scrolling_sideways(self):
+        rule = self.board_rule(self.tablet_block())
+        self.assertEqual(rule.get("grid-template-columns"), "repeat(auto-fit, minmax(260px, 1fr))",
+                         ".board should lay two or three full columns per row at 561-900px")
+        overflow = rule.get("overflow-x") or rule.get("overflow") or "visible"
+        self.assertNotIn(overflow.split()[0], ("auto", "scroll", "hidden"),
+                         ".board must not set horizontal overflow at 561-900px")
+
+    def test_the_stage_strip_tiles_stay_a_44px_target(self):
+        m = re.search(r"\.strip div\s*\{([^}]*)\}", self.tablet_block())
+        self.assertIsNotNone(m, "the stage strip tiles must stay a 44px target at 561-900px")
+        rule = declarations(m.group(1))
+        self.assertRegex(rule.get("min-height", ""), r"^\d+px$")
+        self.assertGreaterEqual(int(rule["min-height"][:-2]), 44)
 
 
 if __name__ == "__main__":
