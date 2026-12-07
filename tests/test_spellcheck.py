@@ -2,7 +2,7 @@
 
 A posting copied from LinkedIn is full of product names and jargon; spellcheck underlines it red,
 which reads as errors in the user's own text. The posting-text box and the resume box carry
-spellcheck="false". The email draft body is the user's own writing, so it keeps spellcheck on.
+spellcheck="false", and so do the note box and the email draft body (all four named in the item).
 These tests read src/app.ts directly, the same way the other markup guards do.
 """
 import re
@@ -39,11 +39,15 @@ class SpellcheckOnPastedTextTest(unittest.TestCase):
         self.assertIsNotNone(tag, "resume textarea not found inside data-resume-form")
         self.assertIn('spellcheck="false"', tag)
 
-    def test_draft_body_keeps_spellcheck_on(self):
-        # The email draft body is the user's own writing: no spellcheck="false" on it.
+    def test_draft_body_has_spellcheck_off(self):
         tag = textarea_tag(self.source, "data-draft-body")
         self.assertIsNotNone(tag, "data-draft-body textarea not found in src/app.ts")
-        self.assertNotIn("spellcheck", tag)
+        self.assertIn('spellcheck="false"', tag)
+
+    def test_note_textarea_has_spellcheck_off(self):
+        tag = textarea_tag(self.source, "Add a note")
+        self.assertIsNotNone(tag, "note textarea not found in src/app.ts")
+        self.assertIn('spellcheck="false"', tag)
 
 
 if __name__ == "__main__":

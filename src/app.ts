@@ -471,7 +471,7 @@ function draftPanel(j: Job): string {
   if (!S.draft) return '<div class="btns"><button class="btn" data-draft>Draft follow-up email</button></div>';
   const d = draftText(j);
   const mail = `mailto:${encodeURIComponent(d.to).replace('%40', '@')}?subject=${encodeURIComponent(d.subject)}&body=${encodeURIComponent(d.body)}`;
-  return `<div class="sug"><label class="f">Subject<input data-draft-subject value="${esc(d.subject)}"></label><label class="f">Message<textarea data-draft-body rows="8">${esc(d.body)}</textarea></label>
+  return `<div class="sug"><label class="f">Subject<input data-draft-subject value="${esc(d.subject)}"></label><label class="f">Message<textarea data-draft-body rows="8" spellcheck="false">${esc(d.body)}</textarea></label>
     <div class="btns"><button class="btn pri" data-copy-draft>Copy to clipboard</button><a class="btn job-link" href="${esc(mail)}">Open in email app</a><button class="btn" data-draft-close>Close</button></div>
     <span class="mute" style="font-size:12.5px">A plain template. Edit it, then copy it or open it in your email app. Nothing is sent from here.</span></div>`;
 }
@@ -540,7 +540,7 @@ function jobView(): string {
       ${del}
     </section>
     <section class="panel"><h3>History and notes</h3>
-      <form data-note-form class="btns" style="flex-wrap:nowrap;align-items:flex-end"><label class="f" style="flex:1"><span class="sr">New note</span><textarea name="text" rows="2" maxlength="2000" placeholder="Add a note: who you spoke to, what comes next"></textarea></label><button class="btn pri" type="submit">Add note</button></form>
+      <form data-note-form class="btns" style="flex-wrap:nowrap;align-items:flex-end"><label class="f" style="flex:1"><span class="sr">New note</span><textarea name="text" rows="2" maxlength="2000" spellcheck="false" placeholder="Add a note: who you spoke to, what comes next"></textarea></label><button class="btn pri" type="submit">Add note</button></form>
       <ul class="tl">${events}</ul>
     </section>
   </div>
