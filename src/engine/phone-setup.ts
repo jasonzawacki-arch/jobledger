@@ -3,6 +3,7 @@
 import { Engine, install } from './local';
 import { load, save } from './store';
 import { Tracker, startSync } from './phone-sync';
+import { serverBase } from './server-address';
 
 const SERVER_KEY = 'jobledger.server';
 const w = window as unknown as { __JL_MODE__: string; __JL_REMOTE__?: string };
@@ -46,11 +47,7 @@ if (remote) {
 
 /** Checks that a JobLedger server answers at this address, then uses it from now on (after a reload). */
 export async function connectServer(address: string): Promise<void> {
-  let url: URL;
-  try { url = new URL(address.trim()); } catch { throw new Error('Enter the full address, starting with https://'); }
-  const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
-  if (url.protocol !== 'https:' && !(local && url.protocol === 'http:')) throw new Error('The address must start with https://, which Tailscale or your cloud host provides.');
-  const base = url.origin + url.pathname.replace(/\/+$/, '');
+  const base = serverBase(address);
   let ok = false;
   try {
     const r = await realFetch(base + '/api/health', { cache: 'no-store' });
