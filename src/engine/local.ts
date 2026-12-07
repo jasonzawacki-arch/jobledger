@@ -381,7 +381,7 @@ export class Engine {
     }
     return {
       id: r.id, company: r.company, title: r.title, location: r.location, pay: r.pay, url: r.url, posted_on: r.posted_on, applied_on: r.applied_on ?? '',
-      description: r.description, source: r.source, stage: r.stage, stage_name: STAGES[r.stage], max_stage: r.max_stage,
+      description: r.description, source: r.source, stage: r.stage, stage_name: STAGES[r.stage] ?? 'Unknown stage', max_stage: r.max_stage,
       closed_reason: r.closed_reason, follow_up_on: r.follow_up_on, reminder_on: remind, reminder_is_nudge: !!remind && !r.follow_up_on,
       next_interview: nxt, days_in_stage: Math.floor((n - r.stage_changed_at) / DAY), idle_days: idle, follow_up_due: due,
       created_at: r.created_at, updated_at: r.updated_at,

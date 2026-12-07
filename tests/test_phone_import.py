@@ -144,5 +144,65 @@ class ImportSkip(unittest.TestCase):
         self.assertEqual(self.companies(pg), ["Acme", "Globex"])
         self.assertEqual((self.errors, self.api_calls), ([], []))
 
+    def test_stage_past_the_five_and_unnamed_closed_reason_still_render_and_work(self):
+        # Issue #1114: an older or hand-edited record can carry stage 7 or closed_reason 'declined'.
+        # It must load whole, every job must show on the board, the odd ones say 'Unknown stage' and
+        # 'Closed', and they can still be opened, moved to a valid stage and deleted, with no console error.
+        pg = self.open()
+        pg.on("console", lambda m: self.errors.append(m.text) if m.type == "error" else None)
+        self.import_file(pg, "company,title,stage\nAcme,Data Analyst,Applied\nGlobex,PM,Applied\n")
+        pg.wait_for_selector("#toast >> text=Imported 2 jobs")
+        pg.wait_for_timeout(300)
+        # hand-edit the saved record the way an older build could have left it, then reload the page
+        pg.evaluate("""() => new Promise((resolve, reject) => {
+            const req = indexedDB.open('jobledger', 1);
+            req.onsuccess = () => {
+                const tx = req.result.transaction('state', 'readwrite');
+                const store = tx.objectStore('state');
+                const get = store.get('data');
+                get.onsuccess = () => {
+                    const d = get.result;
+                    d.jobs.find((j) => j.company === 'Acme').stage = 7;
+                    d.jobs.find((j) => j.company === 'Globex').closed_reason = 'declined';
+                    store.put(d, 'data');
+                };
+                tx.oncomplete = () => { req.result.close(); resolve(); };
+                tx.onerror = () => reject(tx.error);
+            };
+            req.onerror = () => reject(req.error);
+        })""")
+        pg.wait_for_timeout(300)
+        pg.reload()
+        pg.wait_for_selector(".board")
+        pg.click("[data-view=board]")
+        # the stage-7 job is on the board with its own label, not dropped from every column
+        acme = pg.locator(".card", has_text="Acme")
+        acme.first.wait_for()
+        self.assertIn("Unknown stage", acme.first.inner_text())
+        # the closed job is off the board until the closed list is shown, and then reads 'Closed'
+        pg.click("[data-toggle-closed]")
+        globex = pg.locator(".card", has_text="Globex")
+        globex.first.wait_for()
+        self.assertIn("Closed", globex.first.inner_text())
+        self.assertNotIn("undefined", pg.inner_text("body"))
+        # the odd stage job opens, and its Move menu moves it to a valid stage
+        pg.click(".card:has-text('Acme') .cardbody")
+        pg.wait_for_selector("[data-advance], .track")
+        self.assertNotIn("undefined", pg.inner_text("body"))
+        pg.click("[data-view=board]")
+        pg.click(".card:has-text('Acme') [data-move]")
+        pg.click(".movemenu [data-move-to='2']")
+        pg.wait_for_timeout(300)
+        self.assertEqual(sorted((j["company"], j["stage"]) for j in self.jobs(pg)), [("Acme", 2), ("Globex", 1)])
+        # the closed job opens (the closed list is still shown) and can be deleted
+        pg.click(".card:has-text('Globex') .cardbody")
+        pg.click("[data-delete]")
+        pg.click("[data-delete-yes]")
+        pg.wait_for_timeout(300)
+        self.assertEqual(self.companies(pg), ["Acme"])
+        # a record that is otherwise valid is not the unreadable-data copy
+        self.assertFalse(pg.evaluate("!!window.__JL_CORRUPT__"))
+        self.assertEqual((self.errors, self.api_calls), ([], []))
+
 if __name__ == "__main__":
     unittest.main()

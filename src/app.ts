@@ -119,6 +119,11 @@ function toast(msg: string): void {
 }
 const active = () => S.jobs.filter((j) => !j.closed_reason);
 const closed = () => S.jobs.filter((j) => j.closed_reason);
+/** Issue #1114: an older or hand-edited record can carry a stage past the five or a closed reason this
+ *  build does not name. Those jobs still show, under a label, instead of rendering "undefined". */
+const UNKNOWN_STAGE = 'Unknown stage';
+const staged = (j: Job): boolean => typeof j.stage === 'number' && STAGES[j.stage] !== undefined;
+const closedName = (reason: string): string => CLOSED_LABEL[reason] ?? 'Closed';
 /** Today in the viewer's own calendar, as "YYYY-MM-DD" — the shape every date input holds. */
 const todayIso = (): string => {
   const t = new Date();
@@ -300,7 +305,8 @@ function selectStage(i: number): void {
   jumpToColumn(i);
 }
 function card(j: Job, draggable: boolean): string {
-  const tag = j.closed_reason ? `<span class="pill">${CLOSED_LABEL[j.closed_reason]}</span>`
+  const tag = j.closed_reason ? `<span class="pill">${closedName(j.closed_reason)}</span>`
+    : !staged(j) ? `<span class="pill warn">${UNKNOWN_STAGE}</span>`
     : j.next_interview ? `<span class="pill good" title="Next interview">${esc(whenLocal(j.next_interview))}</span>`
     : j.follow_up_due ? '<span class="pill warn">Follow-up due</span>' : '';
   const body = `<button class="cardbody" data-open="${j.id}" aria-label="Open ${esc(j.company)}, ${esc(j.title)}"><span class="ch">${tile(j.company, j.id)}<span><b>${esc(j.company)}</b><small>${esc(j.title)}</small></span></span>
@@ -353,11 +359,16 @@ function boardResults(): string {
   const open = S.showClosed;
   const closedSec = c.length
     ? `<div class="sect"><button class="btn" data-toggle-closed aria-expanded="${open}">${open ? 'Hide' : 'Show'} closed (${c.length})</button>${open ? `<div class="closed-list">${c.map((j) => card(j, false)).join('')}</div>` : ''}</div>` : '';
+  // Issue #1114: an open job whose stage this build does not know is listed here, not dropped from the
+  // board. Its cards stay draggable and keep their Move menu, so it can be moved to a valid stage.
+  const odd = active().filter((j) => !staged(j) && shown(j));
+  const oddSec = odd.length
+    ? `<div class="sect"><h3>${UNKNOWN_STAGE} (${odd.length})</h3><p class="hint">Move each to a stage to put it on the board.</p><div class="closed-list">${odd.map((j) => card(j, true)).join('')}</div></div>` : '';
   const count = searching
     ? `<p class="hint search-count" role="status">${S.hits!.size ? `${plural(S.hits!.size, 'job')} match \u201c${esc(S.query.trim())}\u201d${c.length ? ', including closed ones' : ''}.` : `Nothing matches \u201c${esc(S.query.trim())}\u201d.`} <button class="linkbtn" data-search-clear>Clear search</button></p>`
     : '';
   // Issue #140: a search stacks every stage at phone widths — a match can be in any column.
-  return `${count}<div class="board${searching ? ' all' : ''}">${cols}</div>${closedSec}`;
+  return `${count}<div class="board${searching ? ' all' : ''}">${cols}</div>${oddSec}${closedSec}`;
 }
 /** Where a job's data is kept, in one line — true for the build the reader is in. */
 function dataWhere(): string {
@@ -495,7 +506,7 @@ function jobView(): string {
   if (!j) return `<div class="empty">Pick a job from the board to see its details.</div>`;
   const url = safeUrl(j.url);
   const reopenBar = j.closed_reason
-    ? `<div class="banner"><span>${CLOSED_LABEL[j.closed_reason]}. This job is off your board.</span><button class="btn" data-reopen>Reopen</button></div>` : '';
+    ? `<div class="banner"><span>${closedName(j.closed_reason)}. This job is off your board.</span><button class="btn" data-reopen>Reopen</button></div>` : '';
   const closeBtns = j.closed_reason ? '' : `<div class="btns"><span class="mute" style="font-size:13px">Close as:</span>${['rejected', 'withdrawn', 'ghosted'].map((r) => `<button class="btn" data-close="${r}">${CLOSED_LABEL[r]}</button>`).join('')}</div>`;
   const del = S.confirmDelete
     ? `<div class="confirm" role="alert"><span>Delete this job and its whole history? This cannot be undone.</span><button class="btn danger" data-delete-yes>Delete</button><button class="btn" data-delete-no>Keep it</button></div>`
