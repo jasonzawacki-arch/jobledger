@@ -104,6 +104,13 @@ Every design or UX decision goes here, dated, with who decided it and where it i
 ### Open decisions (needs Jason)
 
 - **Pro gate:** whether job-fit matching is Pro or free (the free cap is set at 15 to 25 applications, 2026-12-02) (`BRIEF.md` open question 2; pricing).
+- **Restore re-timestamps records (data integrity):** `Tracker.saved()` in `src/engine/phone-sync.ts` stamps every differing record with the current time on restore, so a restored snapshot can outrank newer edits from another device and resurrect records that device deleted. The restore confirm warns only about local replacement. Fix it, or accept it and say so in the confirm? (Recommendation: fix before the next restore-path change.) Source: retired CHATGPT.md and GROK.md, 2026-12.
+- **Sync tie rule:** per-record last-writer-wins, with ties going to the remote copy (`mergeItems()` in `src/engine/gsync.ts`). Confirm this is the intended rule. `gsync.ts` is duplicated verbatim in the Daily Lift repo, so any change must be mirrored there until the duplication is settled. Source: retired CHATGPT.md and GROK.md, 2026-12.
+- **Review priority order:** restore and sync semantics first, then sync conflicts, backup and restore, test coverage, touch UX, release hygiene. Keep this as the review order for lane reviews, or retire it? Source: retired CHATGPT.md and GROK.md, 2026-12.
+- **Test coverage rule:** a PR that changes `src/engine/` or `jobledger/` without test changes gets a follow-up at minimum. Keep it as a lane rule? (Recommendation: keep.) Source: retired GROK.md, 2026-12.
+- **Release hygiene:** the server, app and demo builds stay behaviourally separate: no demo-only or self-host-only panels in consumer builds, and no service worker where it does not belong. Keep it, and in which section of this file? Source: retired CHATGPT.md and GROK.md, 2026-12.
+- **Evidence labels for reviews:** every finding is labelled CONFIRMED or SPECULATIVE, a "checked and cleared" claim names what was searched, and dead code is a first-class finding class. Keep these for lane reviews? (Recommendation: keep.) Source: retired CHATGPT.md, GROK.md, COPILOT.md and GEMINI.md, 2026-12.
+- **Public copy wording:** public copy never uses the word "peptides". Does this rule apply to JobLedger copy, or is it portfolio-wide only? Source: retired GEMINI.md, 2026-12.
 
 | Date | Decision | Decided by | Source | Supersedes |
 |---|---|---|---|---|
