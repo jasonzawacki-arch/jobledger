@@ -177,6 +177,46 @@ console.log(JSON.stringify({jobs:listed.length,reads,next:listed.filter(j=>j.nex
 
 
 @unittest.skipUnless(NODE, "needs node")
+class ReplyLabelParity(unittest.TestCase):
+    """Issue #1042: an Offer with a follow-up date reads "Reply due <Day> <n> <Mon>" (or "Reply due today"),
+    and it is due on the pulse once that day has come. Other stages read no reply label."""
+
+    def test_both_engines_name_the_offer_reply_day_the_same_way(self):
+        # CLOCK is 2027-01-15 08:00 UTC; the follow-up days below are relative to it, so the same
+        # expected words hold on both engines whatever the machine's time zone.
+        db = Database()
+        self.addCleanup(db.close)
+        t = Tracker(db, lambda: CLOCK)
+        rows = [("Today Offer", 4, "2027-01-15"), ("Later Offer", 4, "2027-01-19"), ("Overdue Offer", 4, "2027-01-10"),
+                ("Applied Co", 1, "2027-01-15"), ("Screen Co", 2, "2027-01-19"), ("Plain Offer", 4, None)]
+        for company, stage, fu in rows:
+            j = t.add_job({"company": company, "title": "Analyst", "stage": 1, "follow_up_on": fu})
+            if stage != 1:
+                t.move(j["id"], stage)
+        py_labels = {j["company"]: j["reply_label"] for j in t.list_jobs()}
+        py_due = [d["company"] for d in t.pulse()["follow_ups_due"]]
+        out = run_engine(r'''const rows = [["Today Offer",4,"2027-01-15"],["Later Offer",4,"2027-01-19"],["Overdue Offer",4,"2027-01-10"],
+["Applied Co",1,"2027-01-15"],["Screen Co",2,"2027-01-19"],["Plain Offer",4,null]];
+const jobs = rows.map(([company, stage, fu], n) => ({
+id:n+1,company,title:'Analyst',location:'',pay:'',url:'',posted_on:'',description:'',source:'',
+stage,max_stage:stage,closed_reason:null,follow_up_on:fu,stage_changed_at:1800000000,created_at:1800000000,updated_at:1800000000}));
+const { Engine }=__engine;
+const engine=new Engine({app:'jobledger',version:1,jobs,events:[],contacts:[],prep:[],interviews:[],resume:''},{now:()=>1800000000});
+const labels=Object.fromEntries(engine.listJobs(false).map(j=>[j.company, j.reply_label]));
+console.log(JSON.stringify({labels, due: engine.pulse().follow_ups_due.map(d=>d.company)}));''')
+        self.assertEqual(out["labels"], py_labels)
+        self.assertEqual(out["due"], py_due)
+        self.assertEqual(py_labels["Today Offer"], "Reply due today")
+        self.assertEqual(py_labels["Overdue Offer"], "Reply due Sun 10 Jan")
+        self.assertEqual(py_labels["Later Offer"], "Reply due Tue 19 Jan")
+        self.assertIsNone(py_labels["Applied Co"])
+        self.assertIsNone(py_labels["Screen Co"])
+        self.assertIsNone(py_labels["Plain Offer"])
+        # an Offer whose reply day has come is on the pulse; one still ahead is not yet
+        self.assertEqual(py_due, ["Overdue Offer", "Applied Co", "Today Offer"])
+
+
+@unittest.skipUnless(NODE, "needs node")
 class ContactEmailParity(unittest.TestCase):
     def test_phone_engine_duplicate_email_is_scoped_and_blank_is_allowed(self):
         script = r'''(async()=>{ const data = {app:'jobledger',version:1,jobs:[
