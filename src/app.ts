@@ -953,7 +953,7 @@ document.addEventListener('click', async (ev) => {
     if (S.form === 'edit') { closeForm(); history.back(); }
     else { focusView(); openForm('edit'); S.error = ''; }
   }
-  else if (d.cancelForm !== undefined) { dropDraft('add'); closeForm(); history.back(); }
+  else if (d.cancelForm !== undefined) { if (S.form === 'add') dropDraft('add'); closeForm(); history.back(); }
   else if (d.toggleClosed !== undefined) S.showClosed = !S.showClosed;
   else if (d.searchClear !== undefined) { S.query = ''; S.hits = null; render(); document.querySelector<HTMLInputElement>('[data-search]')?.focus(); return; }
   else if (d.stage !== undefined && S.sel !== null) { await moveTo(S.sel, Number(d.stage)); return; }
