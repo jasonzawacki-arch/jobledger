@@ -9,6 +9,7 @@ Events are 15 minutes long, with an alarm.
 from __future__ import annotations
 
 import datetime as dt
+import re
 import time
 from typing import Iterable, Optional
 from urllib.parse import urlencode
@@ -73,7 +74,11 @@ def details(job: dict) -> str:
 
 
 def _esc(text: str) -> str:
-    return text.replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\r\n", "\n").replace("\n", "\\n")
+    """RFC 5545 TEXT escaping. A bare CR ends a content line as surely as LF, so it is written as \\n too;
+    other control characters below 0x20 (form feed and the like) are dropped. Tab is kept. The twin of icsEsc in src/engine/local.ts."""
+    text = text.replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,")
+    text = re.sub(r"\r\n|\r|\n", lambda _: "\\n", text)
+    return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", text)
 
 
 def _fold(line: str) -> str:

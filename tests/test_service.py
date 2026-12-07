@@ -3,7 +3,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-import csv, datetime as dt, io, json, unittest, zoneinfo
+import csv, datetime as dt, io, json, re, unittest, zoneinfo
 from jobledger.db import Database
 from jobledger.service import DAY, NotFound, Tracker, ValidationError, download_name
 from jobledger.reminders import details, interview_details, _posting_line
@@ -269,6 +269,24 @@ class Reminders(unittest.TestCase):
         self.assertEqual(t.calendar(a["id"]).count("BEGIN:VEVENT"), 1)
         with self.assertRaises(ValidationError): t.calendar(2)  # saved job with no date
         with self.assertRaises(NotFound): t.calendar(99)
+
+    def test_calendar_lines_survive_a_stray_cr_and_control_characters(self):
+        # Issue #1107: a bare CR ends a content line as surely as LF, and other control characters
+        # are not allowed in a calendar text value at all. The output has no raw CR except the CRLF
+        # line ends, and every line is a NAME: or NAME;...: line or a folded continuation.
+        t, _ = make()
+        a = t.add_job({"company": "A\rB", "title": "Analyst", "stage": 1, "follow_up_on": "2027-02-01"})
+        t.add_contact(a["id"], {"name": "Pat", "role": "Lead\rRecruiter", "email": ""})
+        b = t.add_job({"company": "A\rB", "title": "Engineer", "stage": 1})
+        t.add_interview(b["id"], {"starts_at": "2027-01-18T14:30", "place": "Room\f4"})
+        text = t.calendar()
+        self.assertNotIn("\r", text.replace("\r\n", ""))
+        for line in text.split("\r\n")[:-1]:
+            self.assertTrue(line.startswith(" ") or re.match(r"[A-Z][A-Z-]*(;[^:]*)?:", line), line)
+        unfolded = text.replace("\r\n ", "")
+        self.assertIn("SUMMARY:Follow up: Analyst at A\\nB", unfolded)
+        self.assertIn("Contact: Pat\\, Lead\\nRecruiter.", unfolded)
+        self.assertIn("LOCATION:Room4", unfolded)
 
     def test_posting_link_survives_any_case_of_the_scheme(self):
         # Issue #288: the url field accepts any case of the scheme (see _clean), so the calendar

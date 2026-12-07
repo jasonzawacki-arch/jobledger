@@ -207,7 +207,9 @@ function gcal(text: string, start: Date, end: Date, details: string, location?: 
   if (location) q.set('location', location);
   return 'https://calendar.google.com/calendar/render?' + q.toString();
 }
-function icsEsc(s: string): string { return s.replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r\n/g, '\n').replace(/\n/g, '\\n'); }
+/** RFC 5545 TEXT escaping, the twin of _esc in jobledger/reminders.py: a bare CR is written as \\n like LF, and other
+ *  control characters below 0x20 (tab excepted) are dropped. */
+function icsEsc(s: string): string { return s.replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r\n|\r|\n/g, '\\n').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, ''); }
 function fold(line: string): string {
   const enc = new TextEncoder(), out: string[] = [];
   let cur = '', size = 0;

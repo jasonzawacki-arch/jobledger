@@ -750,6 +750,34 @@ class ReminderIcsParity(unittest.TestCase):
         self.assertEqual(starts[2], dt.datetime(2027, 2, 1, 9, 0, tzinfo=dt.timezone.utc))
 
 
+    def test_stray_cr_and_control_characters_escape_the_same_on_both_engines(self):
+        # Issue #1107: a pasted company with a bare CR and a contact role with a CR and a form feed
+        # give the same bytes from both engines, with no raw CR left inside a content line.
+        company, role = "A\rB", "Lead\rRecruiter\fCo"
+        db = Database()
+        self.addCleanup(db.close)
+        t = Tracker(db, lambda: BEFORE_NINE, tz=dt.timezone.utc)
+        t.add_job({"company": company, "title": "Analyst", "stage": 1, "follow_up_on": "2027-01-15"})
+        t.add_contact(1, {"name": "Pat", "role": role, "email": ""})
+        python = t.calendar(None)
+        jobs = [{"id": 1, "company": company, "title": "Analyst", "location": "", "pay": "", "url": "", "posted_on": "",
+                 "description": "", "source": "", "stage": 1, "max_stage": 1, "closed_reason": None,
+                 "follow_up_on": "2027-01-15", "stage_changed_at": BEFORE_NINE, "created_at": BEFORE_NINE,
+                 "updated_at": BEFORE_NINE}]
+        contacts = [{"id": 1, "job_id": 1, "name": "Pat", "role": role, "email": ""}]
+        script = (
+            "(() => { const { Engine } = __engine;"
+            "const data = { app: 'jobledger', version: 1, jobs: " + json.dumps(jobs)
+            + ", events: [], contacts: " + json.dumps(contacts) + ", prep: [], interviews: [], resume: '' };"
+            "const e = new Engine(data, { now: () => " + repr(BEFORE_NINE) + " });"
+            "console.log(JSON.stringify(e.calendar(null))); })();"
+        )
+        engine = run_engine(script, env={**os.environ, "TZ": "UTC"})
+        self.assertEqual(engine, python)
+        self.assertNotIn("\r", python.replace("\r\n", ""))
+        self.assertIn("SUMMARY:Follow up: Analyst at A\\nB", python.replace("\r\n ", ""))
+
+
 class DateYearMixin:
     """Issue #541's four routes (add, edit, CSV import, restore), driven the same way on each engine,
     so the answers can be compared as plain data. 'ok' means the value went through; anything else
