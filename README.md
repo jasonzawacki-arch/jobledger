@@ -145,6 +145,50 @@ npm run typecheck
 python tools/check_images.py                # doc image references resolve, no stale look text
 ```
 
+A green `discover` run can still have skipped modules, so check the table below for what each module needs. For a change that touches only Python, this quick command runs the modules that need neither Node nor Playwright (no `npm` step, no browser):
+
+```bash
+python -m unittest tests.test_api tests.test_browser_gate tests.test_ci_coverage tests.test_db_private tests.test_eval tests.test_flat_surfaces tests.test_focus_contrast tests.test_main tests.test_matcher tests.test_move_guards tests.test_phone_toolbar tests.test_posting tests.test_requirements tests.test_root_docs tests.test_service tests.test_size_budget tests.test_store_connections
+```
+
+| Module | Needs Node | Needs Playwright | Needs `npm run build` |
+|---|---|---|---|
+| `test_api` | no | no | no |
+| `test_browser_gate` | no | no | no |
+| `test_ci_coverage` | no | no | no |
+| `test_contact_row` | yes | yes | yes |
+| `test_db_private` | no | no | no |
+| `test_engine_csv` | yes | no | no |
+| `test_engine_parity` | yes | no | no |
+| `test_engine_search` | yes | no | no |
+| `test_eval` | no | no | no |
+| `test_flat_surfaces` | no | no | no |
+| `test_focus_contrast` | no | no | no |
+| `test_gsync` | no | yes | yes |
+| `test_gsync_shipped` | no | yes | yes |
+| `test_haptics` | no | yes | yes |
+| `test_main` | no | no | no |
+| `test_matcher` | no | no | no |
+| `test_matcher_parity` | yes | no | no |
+| `test_move_guards` | no | no | no |
+| `test_phone` | yes | yes | yes |
+| `test_phone_import` | no | yes | yes |
+| `test_phone_toolbar` | no | no | no |
+| `test_play` | yes | yes | yes |
+| `test_posting` | no | no | no |
+| `test_requirements` | no | no | no |
+| `test_resume_limit` | no | yes | yes |
+| `test_rewrite` | yes | no | no |
+| `test_root_docs` | no | no | no |
+| `test_service` | no | no | no |
+| `test_size_budget` | no | no | yes |
+| `test_store_connections` | no | no | no |
+| `test_ui` | yes | yes | yes |
+| `test_update` | no | yes | yes |
+| `test_util_tile` | yes | yes | yes |
+
+`tests/test_ci_coverage.py` fails if a test module has no row here, or if its Node or Playwright column disagrees with what the module's source uses, and if the quick command above drifts from the modules marked `no` in both Node and Playwright.
+
 Rule tests use an injected clock, so "10 idle days" is tested without waiting. Browser tests (Playwright) cover add, drag, notes, close, delete confirmation, backup and restore, escaping of hostile text, phone width, themes and the token prompt. Phone-app tests serve `dist/app` as plain files and check that data survives a reload, that it works offline, that backups move between phone and server both ways, CSV and calendar files, wording suggestions against a fake Anthropic, connecting to a server and back, and that the app never calls a JobLedger server on its own. A parity test runs every labeled matcher case through both the Python and the TypeScript matcher and requires identical results (needs Node). Browser tests skip themselves if Playwright or the built files are missing; the real Anthropic API is never called. `tools/check_images.py` fails the run if README.md or `docs/play-listing-copy.md` points at an image that is not in the tree, or if either still describes the removed translucent look.
 
 ## Design notes
