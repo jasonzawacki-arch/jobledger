@@ -58,16 +58,15 @@ def guard(source: str, rewrite: str) -> tuple[bool, str]:
 def diff_parts(source: str, rewrite: str) -> list[list]:
     """[text, changed] pieces of the rewrite, marking words that are not in the source line."""
     a, b = source.split(), rewrite.split()
-    out, run = [], []
     sm = difflib.SequenceMatcher(a=[w.lower().strip(".,;") for w in a], b=[w.lower().strip(".,;") for w in b], autojunk=False)
-    parts = []
+    out = []
     for tag, _, _, j1, j2 in sm.get_opcodes():
         if j2 > j1:
-            parts.append((" ".join(b[j1:j2]), tag != "equal"))
-    for text, changed in parts:
-        out.append([text, changed])
-    # add spaces between pieces so the UI can concatenate them
-    return [[t + (" " if i < len(out) - 1 else ""), c] for i, (t, c) in enumerate(out)]
+            # a space after every piece but the last, so the UI can concatenate them
+            if out:
+                out[-1][0] += " "
+            out.append([" ".join(b[j1:j2]), tag != "equal"])
+    return out
 
 
 def anthropic_rewrite(api_key: str, source: str, requirement: str, model: str | None = None, timeout: float = 30) -> str:
