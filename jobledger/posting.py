@@ -10,11 +10,13 @@ local one between the check and the download. The download is size-capped, and n
 """
 from __future__ import annotations
 
+import codecs
 import datetime as dt
 import html
 import http.client
 import ipaddress
 import json
+import math
 import re
 import socket
 import ssl
@@ -25,6 +27,9 @@ from urllib.parse import urljoin, urlsplit
 MAX_BYTES = 3_000_000
 TIMEOUT = 12
 MAX_REDIRECTS = 5
+CHARSET_SNIFF_BYTES = 2048  # how far into the body we look for <meta charset> when the header names none
+_HEADER_CHARSET = re.compile(r"charset\s*=\s*[\"']?\s*([\w.:-]+)", re.I)
+_META_CHARSET = re.compile(rb"<meta\b[^>]*?charset\s*=\s*[\"']?\s*([A-Za-z0-9_.:-]+)", re.I)
 UA = "Mozilla/5.0 (JobLedger; personal job tracker) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129 Safari/537.36"
 
 
@@ -144,6 +149,23 @@ def _http_get(url: str, ip: str) -> tuple[int, dict, bytes]:
         conn.close()
 
 
+def _decode(body: bytes, ctype: str) -> str:
+    """Decodes a page: a byte order mark wins, then the header's charset, then <meta charset> in the first
+    2048 bytes, then UTF-8. An unknown charset name falls back to UTF-8 rather than failing the read."""
+    if body.startswith(codecs.BOM_UTF8):
+        return body[len(codecs.BOM_UTF8):].decode("utf-8", errors="replace")
+    m = _HEADER_CHARSET.search(ctype)
+    if m:
+        name = m.group(1)
+    else:
+        sniff = _META_CHARSET.search(body[:CHARSET_SNIFF_BYTES])
+        name = sniff.group(1).decode("ascii") if sniff else "utf-8"
+    try:
+        return body.decode(name, errors="replace")
+    except LookupError:
+        return body.decode("utf-8", errors="replace")
+
+
 def fetch(url: str, get: Fetcher = _http_get, resolve: Resolver = _resolve) -> tuple[str, str]:
     """Downloads a page, following up to five redirects and checking each address. Returns (final url, html)."""
     for _ in range(MAX_REDIRECTS + 1):
@@ -166,12 +188,7 @@ def fetch(url: str, get: Fetcher = _http_get, resolve: Resolver = _resolve) -> t
         ctype = headers.get("content-type", "text/html").lower()
         if "html" not in ctype and "xml" not in ctype:
             raise PostingError("That link is not a web page (it may be a PDF or a download)")
-        m = re.search(r"charset=([\w-]+)", ctype)
-        try:
-            text = body.decode(m.group(1) if m else "utf-8", errors="replace")
-        except LookupError:
-            text = body.decode("utf-8", errors="replace")
-        return url, text
+        return url, _decode(body, ctype)
     raise PostingError("That link redirects too many times")
 
 
@@ -311,6 +328,19 @@ def _money(n: float) -> str:
     return f"{n / 1000:g}k" if n >= 1000 else f"{n:g}"
 
 
+def _amount(v) -> Optional[float]:
+    """A pay figure from the page: a number, or text like '85,000' or '$85000'. Zero, negative and unreadable give None."""
+    if isinstance(v, str):
+        v = re.sub(r"[\s,$£€]", "", v)
+    if isinstance(v, bool) or not isinstance(v, (int, float, str)):
+        return None
+    try:
+        n = float(v)
+    except ValueError:
+        return None
+    return n if math.isfinite(n) and n > 0 else None
+
+
 def _pay(jp: dict) -> str:
     bs = jp.get("baseSalary") or jp.get("estimatedSalary")
     if isinstance(bs, list):
@@ -323,19 +353,20 @@ def _pay(jp: dict) -> str:
     unit = ""
     if isinstance(v, dict):
         unit = _s(v.get("unitText"))
-        lo, hi, one = v.get("minValue"), v.get("maxValue"), v.get("value")
+        lo, hi, one = _amount(v.get("minValue")), _amount(v.get("maxValue")), _amount(v.get("value"))
     else:
         lo = hi = None
-        one = v
-    try:
-        lo, hi, one = (float(x) if x not in (None, "") else None for x in (lo, hi, one))
-    except (TypeError, ValueError):
-        return ""
+        one = _amount(v)
     per = {"HOUR": "/hr", "DAY": "/day", "WEEK": "/wk", "MONTH": "/mo", "YEAR": "/yr"}.get(unit.upper(), "")
-    if lo and hi and lo != hi:
-        return f"{sym}{_money(lo)}-{_money(hi)}{per}"
-    n = lo or hi or one
-    return f"{sym}{_money(n)}{per}" if n else ""
+    if lo is not None and hi is not None:
+        if lo == hi:
+            return f"{sym}{_money(lo)}{per}"
+        return f"{sym}{_money(min(lo, hi))}-{_money(max(lo, hi))}{per}"
+    if hi is not None:
+        return f"up to {sym}{_money(hi)}{per}"
+    if lo is not None:
+        return f"from {sym}{_money(lo)}{per}"
+    return f"{sym}{_money(one)}{per}" if one is not None else ""
 
 
 def _date(v) -> str:

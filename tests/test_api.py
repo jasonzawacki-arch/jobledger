@@ -447,5 +447,86 @@ class AssetRoute(unittest.TestCase):
         self.assertEqual(s.call("GET", "/api/jobs", token="s3cret")[0], 200)
 
 
+class EveryWriteRouteRefusesOddBodies(unittest.TestCase):
+    """Walks the route table, so a new write route that forgets the object check answers 400/404, never a 500."""
+
+    # Routes that answer 2xx to a body that is not an object, by method and path, with the reason.
+    # Neither handler reads the body, so there is nothing to refuse.
+    ALLOWED_2XX = {
+        ("POST", "/api/jobs/{id}/reopen"): "reopens the job without reading the body",
+        ("POST", "/api/jobs/{id}/prep/defaults"): "adds the default checklist without reading the body",
+    }
+    BODIES = [[], 5, "x", None, {"x": []}]
+
+    @classmethod
+    def setUpClass(cls):
+        cls.s = Server()
+        c = cls.s.call
+        job = j(c("POST", "/api/jobs", {"company": "Acme", "title": "Analyst"}))[1]
+        cls.ids = {"id": job["id"]}
+        cls.ids["contacts"] = j(c("POST", f"/api/jobs/{job['id']}/contacts", {"name": "Dana"}))[1]["contacts"][0]["id"]
+        cls.ids["interviews"] = j(c("POST", f"/api/jobs/{job['id']}/interviews", {"starts_at": "2031-05-06T10:00"}))[1]["interviews"][0]["id"]
+        cls.ids["prep"] = j(c("POST", f"/api/jobs/{job['id']}/prep", {"text": "Read the posting"}))[1]["prep"][0]["id"]
+
+    @classmethod
+    def tearDownClass(cls): cls.s.stop()
+
+    def fill(self, path):
+        """The route with a real job id and a real contact, interview or checklist id in each slot."""
+        path = path.replace("{id}", str(self.ids["id"]))
+        return re.sub(r"/(contacts|interviews|prep)/\{sid\}", lambda m: f"/{m.group(1)}/{self.ids[m.group(1)]}", path)
+
+    def test_every_write_route_refuses_odd_bodies_with_a_400_or_404(self):
+        seen, covered = 0, set()
+        for route in self.s.app.routes:
+            for method in sorted(set(getattr(route, "methods", None) or ()) & {"POST", "PUT", "PATCH"}):
+                seen += 1
+                key = (method, route.path)
+                for body in self.BODIES:
+                    with self.subTest(method=method, path=route.path, body=body):
+                        st, raw = self.s.call(method, self.fill(route.path), raw=json.dumps(body).encode())
+                        self.assertNotEqual(st, 500, f"{method} {route.path} crashed on {body!r}")
+                        if key in self.ALLOWED_2XX:
+                            covered.add(key)
+                        if 200 <= st < 300:
+                            # Only an object body may succeed (unknown fields are ignored), or an allow-listed route.
+                            self.assertTrue(isinstance(body, dict) or key in self.ALLOWED_2XX,
+                                            f"{method} {route.path} answered {st} to {body!r}")
+                            continue
+                        self.assertIn(st, (400, 404), f"{method} {route.path} answered {st}")
+                        self.assertIsInstance(json.loads(raw).get("error"), str)
+        self.assertGreater(seen, 0)
+        self.assertEqual(set(self.ALLOWED_2XX) - covered, set(), "allow-list names a route that no longer exists")
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class BlockingWorkLeavesTheLoopFree(unittest.TestCase):
+    """Issue #1153: a slow import (or restore, backup, export, search, pulse) runs in a worker thread,
+    so the phone's other requests are still answered while it works."""
+
+    def test_health_answers_while_a_slow_import_runs(self):
+        s = Server()
+        self.addCleanup(s.stop)
+        tracker = s.app.state.tracker
+        real = tracker.import_csv
+        started = threading.Event()
+
+        def slow(text):
+            started.set()
+            time.sleep(0.5)
+            return real(text)
+        tracker.import_csv = slow
+        done = {}
+        th = threading.Thread(target=lambda: done.update(res=s.call("POST", "/api/import", {"csv": "company,title\nAcme,Analyst\n"})))
+        th.start()
+        self.assertTrue(started.wait(2))
+        t0 = time.monotonic()
+        st, _ = s.call("GET", "/api/health")
+        took = time.monotonic() - t0
+        th.join(5)
+        self.assertEqual(st, 200)
+        self.assertLess(took, 0.2)
+        self.assertEqual(done["res"][0], 201)

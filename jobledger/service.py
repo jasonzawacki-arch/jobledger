@@ -8,6 +8,7 @@ import re
 import time
 import unicodedata
 import zoneinfo
+from contextlib import contextmanager
 from typing import Callable, Optional
 
 from . import __version__, reminders
@@ -173,6 +174,22 @@ class Tracker:
 
     def _touch(self, job_id: int) -> None:
         self.db.conn.execute("UPDATE jobs SET updated_at = ? WHERE id = ?", (self.clock(), job_id))
+
+    @contextmanager
+    def _atomic(self):
+        """A write and its event commit together or not at all (issue #1166). Joins a transaction the caller
+        already opened, as update_job does when it calls move, so nothing BEGINs twice."""
+        c = self.db.conn
+        if c.in_transaction:
+            yield
+            return
+        c.execute("BEGIN")
+        try:
+            yield
+        except BaseException:
+            c.execute("ROLLBACK")
+            raise
+        c.execute("COMMIT")
 
     # ---- jobs
     def add_job(self, data: dict) -> dict:
@@ -443,39 +460,40 @@ class Tracker:
             r = self._row(job_id)
             if r["stage"] == stage and r["closed_reason"] is None:
                 return self.get_job(job_id)
-            now = self.clock()
-            # Issue #472: a reopen that lands on a follow-up date already gone by would bring the job
-            # back overdue for a moment the person no longer meant. The date is dropped as the job is
-            # reopened — only when it is before today; a date for today or later is kept as set. The
-            # idle nudge then takes over as for any open job in that stage. The twin of Engine.move in
-            # src/engine/local.ts; change the two together.
-            cleared = None
-            if r["closed_reason"] is not None and r["follow_up_on"] and r["follow_up_on"] < self._today().isoformat():
-                cleared = r["follow_up_on"]
-            drop = "follow_up_on = NULL, " if cleared else ""
-            # Issue #448: reopen() calls move with the job's own stage, so this branch also runs for a
-            # plain reopen. days_in_stage counts from the last real stage change, so it only restarts
-            # when a move lands on a different stage; a reopen at the same stage just clears the
-            # closed reason. max_stage is the furthest the job ever reached, never lowered by either
-            # path. The twin of Engine.move in src/engine/local.ts; change the two together.
-            if r["stage"] != stage:
-                self.db.conn.execute(
-                    f"UPDATE jobs SET {drop}stage = ?, max_stage = MAX(max_stage, ?), closed_reason = NULL, stage_changed_at = ?, updated_at = ? WHERE id = ?",
-                    (stage, stage, now, now, job_id),
-                )
-            else:
-                self.db.conn.execute(
-                    f"UPDATE jobs SET {drop}closed_reason = NULL, updated_at = ? WHERE id = ?", (now, job_id),
-                )
-            if r["closed_reason"] is not None:
-                line = f"Reopened at {STAGES[stage]}."
-                if cleared:
-                    day = dt.date.fromisoformat(cleared)
-                    line = f"Reopened at {STAGES[stage]}. Old follow-up date ({day.day} {day:%b}) cleared."
-                self._event(job_id, "reopened", line)
-            else:
-                self._event(job_id, "stage", f"Moved from {STAGES[r['stage']]} to {STAGES[stage]}.")
-            return self.get_job(job_id)
+            with self._atomic():
+                now = self.clock()
+                # Issue #472: a reopen that lands on a follow-up date already gone by would bring the job
+                # back overdue for a moment the person no longer meant. The date is dropped as the job is
+                # reopened — only when it is before today; a date for today or later is kept as set. The
+                # idle nudge then takes over as for any open job in that stage. The twin of Engine.move in
+                # src/engine/local.ts; change the two together.
+                cleared = None
+                if r["closed_reason"] is not None and r["follow_up_on"] and r["follow_up_on"] < self._today().isoformat():
+                    cleared = r["follow_up_on"]
+                drop = "follow_up_on = NULL, " if cleared else ""
+                # Issue #448: reopen() calls move with the job's own stage, so this branch also runs for a
+                # plain reopen. days_in_stage counts from the last real stage change, so it only restarts
+                # when a move lands on a different stage; a reopen at the same stage just clears the
+                # closed reason. max_stage is the furthest the job ever reached, never lowered by either
+                # path. The twin of Engine.move in src/engine/local.ts; change the two together.
+                if r["stage"] != stage:
+                    self.db.conn.execute(
+                        f"UPDATE jobs SET {drop}stage = ?, max_stage = MAX(max_stage, ?), closed_reason = NULL, stage_changed_at = ?, updated_at = ? WHERE id = ?",
+                        (stage, stage, now, now, job_id),
+                    )
+                else:
+                    self.db.conn.execute(
+                        f"UPDATE jobs SET {drop}closed_reason = NULL, updated_at = ? WHERE id = ?", (now, job_id),
+                    )
+                if r["closed_reason"] is not None:
+                    line = f"Reopened at {STAGES[stage]}."
+                    if cleared:
+                        day = dt.date.fromisoformat(cleared)
+                        line = f"Reopened at {STAGES[stage]}. Old follow-up date ({day.day} {day:%b}) cleared."
+                    self._event(job_id, "reopened", line)
+                else:
+                    self._event(job_id, "stage", f"Moved from {STAGES[r['stage']]} to {STAGES[stage]}.")
+                return self.get_job(job_id)
 
     def close(self, job_id: int, reason: str) -> dict:
         if reason not in CLOSED_REASONS:
@@ -484,9 +502,10 @@ class Tracker:
             r = self._row(job_id)
             if r["closed_reason"] == reason:
                 return self.get_job(job_id)
-            self.db.conn.execute("UPDATE jobs SET closed_reason = ?, updated_at = ? WHERE id = ?", (reason, self.clock(), job_id))
-            self._event(job_id, "closed", CLOSED_EVENT_TEXT[reason])
-            return self.get_job(job_id)
+            with self._atomic():
+                self.db.conn.execute("UPDATE jobs SET closed_reason = ?, updated_at = ? WHERE id = ?", (reason, self.clock(), job_id))
+                self._event(job_id, "closed", CLOSED_EVENT_TEXT[reason])
+                return self.get_job(job_id)
 
     def reopen(self, job_id: int) -> dict:
         with self.db.lock:
@@ -502,9 +521,10 @@ class Tracker:
             raise ValidationError("A note can be up to 2000 characters")
         with self.db.lock:
             self._row(job_id)
-            self._event(job_id, "note", text.strip())
-            self._touch(job_id)
-            return self.get_job(job_id)
+            with self._atomic():
+                self._event(job_id, "note", text.strip())
+                self._touch(job_id)
+                return self.get_job(job_id)
 
     def delete_job(self, job_id: int) -> None:
         with self.db.lock:
@@ -651,10 +671,11 @@ class Tracker:
                     result = self.get_job(job_id)
                     result["duplicate_contact"] = {"id": duplicate["id"], "name": duplicate["name"]}
                     return result
-            self.db.conn.execute("INSERT INTO contacts (job_id, name, role, email, last_contacted_on) VALUES (?, ?, ?, ?, ?)",
-                                 (job_id, f["name"], f.get("role", ""), f.get("email", ""), f.get("last_contacted_on", "")))
-            self._touch(job_id)
-            return self.get_job(job_id)
+            with self._atomic():
+                self.db.conn.execute("INSERT INTO contacts (job_id, name, role, email, last_contacted_on) VALUES (?, ?, ?, ?, ?)",
+                                     (job_id, f["name"], f.get("role", ""), f.get("email", ""), f.get("last_contacted_on", "")))
+                self._touch(job_id)
+                return self.get_job(job_id)
 
     def update_contact(self, job_id: int, contact_id: int, d) -> dict:
         f = self._contact_fields(d, partial=True)
@@ -672,10 +693,11 @@ class Tracker:
                 ).fetchone()
                 if duplicate:
                     raise ValidationError(f"That email is already on {duplicate['name']}")
-            for k, v in f.items():
-                self.db.conn.execute(f"UPDATE contacts SET {k} = ? WHERE id = ?", (v, contact_id))
-            self._touch(job_id)
-            return self.get_job(job_id)
+            with self._atomic():
+                for k, v in f.items():
+                    self.db.conn.execute(f"UPDATE contacts SET {k} = ? WHERE id = ?", (v, contact_id))
+                self._touch(job_id)
+                return self.get_job(job_id)
 
     def delete_contact(self, job_id: int, contact_id: int) -> dict:
         with self.db.lock:

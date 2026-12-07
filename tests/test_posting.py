@@ -62,6 +62,49 @@ class Read(unittest.TestCase):
         self.assertEqual(len(p.read(big)["fields"]["title"]), 160)
 
 
+def salary(value=None, unit="YEAR", currency="USD", **bounds):
+    v = {"@type": "QuantitativeValue", "unitText": unit, **bounds}
+    if value is not None:
+        v["value"] = value
+    return {"baseSalary": {"@type": "MonetaryAmount", "currency": currency, "value": v}}
+
+
+class Pay(unittest.TestCase):
+    def test_numbers_with_commas_and_symbols(self):
+        self.assertEqual(p._pay(salary(value="85,000")), "$85k/yr")
+        self.assertEqual(p._pay(salary(value="$85000")), "$85k/yr")
+        self.assertEqual(p._pay(salary(minValue="85,000", maxValue="$85000")), "$85k/yr")
+        self.assertEqual(p._pay(salary(minValue="85,000", maxValue=85000)), "$85k/yr")
+
+    def test_only_a_maximum_reads_as_an_upper_limit(self):
+        self.assertEqual(p._pay(salary(maxValue=90000)), "up to $90k/yr")
+        self.assertEqual(p._pay(salary(maxValue="90,000")), "up to $90k/yr")
+
+    def test_only_a_minimum_reads_as_a_floor(self):
+        self.assertEqual(p._pay(salary(minValue=60000)), "from $60k/yr")
+        self.assertEqual(p._pay(salary(minValue="60,000")), "from $60k/yr")
+
+    def test_zero_or_negative_figures_are_ignored(self):
+        self.assertEqual(p._pay(salary(value=0)), "")
+        self.assertEqual(p._pay(salary(value=-5000)), "")
+        self.assertEqual(p._pay(salary(minValue=0, maxValue=0)), "")
+        self.assertEqual(p._pay(salary(minValue=0, maxValue=90000)), "up to $90k/yr")
+        self.assertEqual(p._pay(salary(minValue=-1, maxValue=90000)), "up to $90k/yr")
+        self.assertEqual(p._pay(salary(minValue=0, maxValue=100000)), "up to $100k/yr")
+
+    def test_unreadable_figures_are_ignored(self):
+        self.assertEqual(p._pay(salary(value="negotiable")), "")
+        self.assertEqual(p._pay(salary(minValue="NaN", maxValue="inf")), "")
+        self.assertEqual(p._pay(salary(minValue=True)), "")
+        self.assertEqual(p._pay({"baseSalary": {"value": {"minValue": {"x": 1}}}}), "")
+
+    def test_range_and_unit_still_read_as_before(self):
+        self.assertEqual(p._pay(salary(minValue="85,000", maxValue="100,000")), "$85k-100k/yr")
+        self.assertEqual(p._pay(salary(minValue=100000, maxValue=85000)), "$85k-100k/yr")
+        self.assertEqual(p._pay(salary(value=65, unit="HOUR")), "$65/hr")
+        self.assertEqual(p._pay(salary(value=65, unit="HOUR", currency="GBP")), "£65/hr")
+
+
 class Addresses(unittest.TestCase):
     def test_refuses_local_and_private(self):
         for url, resolved in (("http://localhost:8000/", ["127.0.0.1"]), ("http://router/", ["192.168.1.1"]),
@@ -194,6 +237,56 @@ class Addresses(unittest.TestCase):
         r = p.from_url("https://jobs.example.com/1?ref=me", page(GREENHOUSE_LIKE), PUBLIC)
         self.assertEqual(r["fields"]["url"], "https://jobs.example.com/1?ref=me")
         self.assertEqual(r["fields"]["company"], "Initech")
+
+
+def raw(body: bytes, ctype="text/html"):
+    return lambda url, ip: (200, {"content-type": ctype}, body)
+
+
+CAFE_HEAD = "<html><head>{meta}<title>Café Zürich</title></head><body>ok</body></html>"
+
+
+class Charset(unittest.TestCase):
+    def test_meta_charset_when_header_has_none(self):
+        body = CAFE_HEAD.format(meta='<meta charset="windows-1252">').encode("cp1252")
+        _, text = p.fetch("https://x.example/", raw(body), PUBLIC)
+        self.assertIn("<title>Café Zürich</title>", text)
+
+    def test_http_equiv_charset_when_header_has_none(self):
+        meta = '<meta http-equiv="Content-Type" content="text/html; charset=windows-1252">'
+        body = CAFE_HEAD.format(meta=meta).encode("cp1252")
+        _, text = p.fetch("https://x.example/", raw(body), PUBLIC)
+        self.assertIn("<title>Café Zürich</title>", text)
+
+    def test_utf8_bom_is_stripped(self):
+        body = b"\xef\xbb\xbf" + CAFE_HEAD.format(meta="").encode("utf-8")
+        _, text = p.fetch("https://x.example/", raw(body), PUBLIC)
+        self.assertFalse(text.startswith("\ufeff"))
+        self.assertIn("<title>Café Zürich</title>", text)
+
+    def test_header_charset_only(self):
+        body = CAFE_HEAD.format(meta="").encode("cp1252")
+        _, text = p.fetch("https://x.example/", raw(body, "text/html; charset=windows-1252"), PUBLIC)
+        self.assertIn("<title>Café Zürich</title>", text)
+
+    def test_quoted_header_charset(self):
+        body = CAFE_HEAD.format(meta="").encode("cp1252")
+        _, text = p.fetch("https://x.example/", raw(body, 'text/html; charset="windows-1252"'), PUBLIC)
+        self.assertIn("<title>Café Zürich</title>", text)
+
+    def test_unknown_charset_falls_back_to_utf8(self):
+        body = CAFE_HEAD.format(meta="").encode("utf-8")
+        _, text = p.fetch("https://x.example/", raw(body, "text/html; charset=no-such-enc"), PUBLIC)
+        self.assertIn("<title>Café Zürich</title>", text)
+        body = CAFE_HEAD.format(meta='<meta charset="no-such-enc">').encode("utf-8")
+        _, text = p.fetch("https://x.example/", raw(body), PUBLIC)
+        self.assertIn("<title>Café Zürich</title>", text)
+
+    def test_meta_past_2048_bytes_is_ignored(self):
+        pad = "<!-- " + "x" * 2100 + " -->"
+        body = ("<html><head>" + pad + '<meta charset="windows-1252"><title>Café</title>').encode("utf-8")
+        _, text = p.fetch("https://x.example/", raw(body), PUBLIC)
+        self.assertIn("Café", text)  # read as UTF-8 because the meta tag was out of reach
 
 
 if __name__ == "__main__":

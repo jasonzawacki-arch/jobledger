@@ -164,6 +164,16 @@ export const parseLocal = (s: string): Date => {
   const [y, m, day] = d.split('-').map(Number), [hh, mm] = t.split(':').map(Number);
   return new Date(y, m - 1, day, hh, mm);
 };
+/** Local wall-clock time as milliseconds on a UTC-like axis. Adding minutes or days to it is calendar
+ *  arithmetic, which a clock change does not shift, the way naive datetimes on the server behave (#1164). */
+const wallMs = (d: Date): number => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds(), d.getMilliseconds());
+/** A stored "YYYY-MM-DDTHH:MM" as wall-clock milliseconds. Read straight off the string, so a time the
+ *  clock skips (02:30 on a spring-forward day) keeps its wall time rather than moving to 03:30. */
+const wallOf = (s: string): number => {
+  const [d, t = '00:00'] = s.split('T');
+  const [y, m, day] = d.split('-').map(Number), [hh, mm] = t.split(':').map(Number);
+  return Date.UTC(y, m - 1, day, hh, mm);
+};
 /** The one rule for a stored day (posted_on, follow_up_on, a contact's last_contacted_on): a real
  *  calendar day whose year is 2000-2100, so a typo like 0026-12-04 is refused instead of saved as
  *  overdue forever and written into a nonsense calendar event (Issue #541). Interviews refuse years
@@ -591,13 +601,15 @@ export class Engine {
     return x;
   }
   upcoming(days: number) {
-    const t = this.nowDate(), until = new Date(t.getTime() + days * DAY * 1000);
+    // Wall-clock, the same cut Tracker.upcoming_interviews makes (#1164): the window ends `days` calendar
+    // days on at the same wall time, and an interview is over once its wall-clock end has passed.
+    const t = wallMs(this.nowDate()), until = t + days * DAY * 1000;
     const out = [];
     for (const i of this.d.interviews) {
       const j = this.d.jobs.find((x) => x.id === i.job_id);
       if (!j || j.closed_reason !== null) continue;
-      const s = parseLocal(i.starts_at);
-      if (s > until || new Date(s.getTime() + i.minutes * 60000) < t) continue;
+      const s = wallOf(i.starts_at);
+      if (s > until || s + i.minutes * 60000 < t) continue;
       out.push({ id: i.id, job_id: j.id, starts_at: i.starts_at, minutes: i.minutes, label: i.label, place: i.place, company: j.company, title: j.title,
         url: j.url, stage: j.stage, calendar_link: this.interviewLink(i, j), ...prepProgress(this.d.prep, j.id) });
     }
