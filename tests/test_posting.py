@@ -71,6 +71,20 @@ class Addresses(unittest.TestCase):
             with self.assertRaisesRegex(p.PostingError, "local network", msg=url):
                 p.check_url(url, lambda h, r=resolved: r)
 
+    def test_refuses_ipv6_forms_that_carry_a_local_ipv4(self):
+        # NAT64 (64:ff9b::/96), 6to4 (2002::/16) and IPv4-compatible (::/96) addresses embed an IPv4 address.
+        # On a NAT64 network a name can resolve to one of these, so the embedded address is what gets checked.
+        for url, resolved in (("http://nat64.example/", ["64:ff9b::7f00:1"]), ("http://nat64.example/", ["64:ff9b::a00:1"]),
+                              ("http://6to4.example/", ["2002:7f00:1::1"]), ("http://compat.example/", ["::7f00:1"]),
+                              ("http://[64:ff9b::7f00:1]/", None), ("http://[64:ff9b::a00:1]/", None)):
+            with self.assertRaisesRegex(p.PostingError, "local network", msg=url):
+                p.check_url(url, lambda h, r=resolved: r or [h.strip("[]")])
+
+    def test_allows_public_ipv4_inside_nat64(self):
+        for resolved in (["64:ff9b::808:808"], ["2002:808:808::1"], ["::808:808"]):
+            self.assertEqual(p.check_url("https://jobs.example.com/1", lambda h, r=resolved: r), "https://jobs.example.com/1",
+                             msg=resolved)
+
     def test_refuses_other_schemes_and_credentials(self):
         for url in ("file:///etc/passwd", "ftp://example.com/x", "javascript:alert(1)", "https://user:pw@example.com/", "", None):
             with self.assertRaises(p.PostingError, msg=url):
