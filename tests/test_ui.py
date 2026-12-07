@@ -790,9 +790,10 @@ class UI(unittest.TestCase):
         bars = pg.eval_on_selector_all(".srcl-bar", "els => els.map((e) => e.getAttribute('aria-hidden'))")
         self.assertEqual(len(bars), 3)
         self.assertEqual(set(bars), {"true"})
-        # no colour of its own: the bar's fill comes from the same accent token as the stage bars
-        self.assertEqual(pg.evaluate("getComputedStyle(document.querySelector('.srcl-bar i')).backgroundColor"),
-                         pg.evaluate("getComputedStyle(document.querySelector('.bar .trk i')).backgroundColor"))
+        # no colour of its own: the bar's fill is the --accent token (the stage bars carry stage colours)
+        accent = pg.evaluate("""() => { const e = document.createElement('i'); e.style.background = 'var(--accent)';
+          document.body.appendChild(e); const c = getComputedStyle(e).backgroundColor; e.remove(); return c; }""")
+        self.assertEqual(pg.evaluate("getComputedStyle(document.querySelector('.srcl-bar i')).backgroundColor"), accent)
         self.assertEqual(self.errors, [])
 
     def test_past_interview_one_tap_follow_up(self):
