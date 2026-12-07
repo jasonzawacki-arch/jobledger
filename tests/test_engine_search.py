@@ -93,6 +93,24 @@ class PhoneAndPythonAgree(unittest.TestCase):
         self.assertEqual(got, want)
 
 
+    def test_a_word_never_spans_two_fields_and_different_words_may_use_different_fields(self):
+        """Each query word must sit inside one field value (a field, one note, one contact or one interview),
+        never across the boundary between two. Company 'Acme' and title 'Corp Dev': 'mecorp' runs across
+        the company/title boundary and must find nothing, while 'acme dev' has one word in each field and
+        must find the job. Both engines answer the same."""
+        data = sample_data()
+        data["jobs"].append(job(4, "Acme", "Corp Dev", location="", stage=1))
+        queries = ["mecorp", "acme dev", "acme corp", "corp dev"]
+        got = run_ts("searchJobs", [[data, q] for q in queries])
+        db = Database()
+        self.addCleanup(db.close)
+        t = Tracker(db, lambda: 1_700_000_000.0)
+        t.restore(copy.deepcopy(data))
+        want = [t.search(q) for q in queries]
+        self.assertEqual(want, [[], [4], [1, 4], [4]])  # job 1 is 'Acme Corp' in the sample
+        self.assertEqual(got, want)
+
+
     def test_contact_interview_and_note_text_finds_its_job_in_both_engines(self):
         """Item #270: a job found only through a contact name, an interview label or a note must come back
         from both engines with the same id. Job 4 is closed, so the same answer also shows that closed jobs
