@@ -764,7 +764,7 @@ function render(): void {
     renderStrip();
     viewEl.innerHTML = S.view === 'board' ? board() : S.view === 'job' ? jobView() : S.view === 'pulse' ? pulseView() : dataView();
   }
-  if (S.view !== 'board') announceSearch();
+  announceSearch(); // also on the board: Clear search re-renders without going through showResults()
   refocus?.();
 }
 
