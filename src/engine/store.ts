@@ -151,6 +151,8 @@ export function save(d: Data): Promise<void> {
         store.put(at, AT);
         tx.oncomplete = () => resolve();
         tx.onerror = () => reject(tx.error);
+        // A commit that fails (quota, storage pressure) fires only abort: without this the promise never settles.
+        tx.onabort = () => reject(tx.error);
       }));
       try { localStorage.removeItem(LS); localStorage.removeItem(LS_AT); } catch { /* nothing to retire */ }
       keepData();
@@ -190,6 +192,7 @@ export function saveMeta(mt: Record<string, number>): Promise<void> {
         tx.objectStore(STORE).put(copy, 'mt');
         tx.oncomplete = () => resolve();
         tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error); // as in save(): a failed commit fires only abort
       }));
     } catch {
       try { localStorage.setItem(LS + '.mt', JSON.stringify(copy)); } catch { /* best effort */ }
