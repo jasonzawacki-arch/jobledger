@@ -323,7 +323,8 @@ class UI(unittest.TestCase):
         pg.click("[data-toggle-closed]")
         self.assertEqual(pg.inner_text(".closed-list .card .pill"), "Turned it down")
         # the stored reason is still the engine's own key, not the new words
-        self.assertEqual(self.listed("Offeraco")["closed_reason"], "withdrawn")
+        _, raw = self.s.call("GET", "/api/jobs?closed=1")
+        self.assertEqual(next(x for x in json.loads(raw) if x["company"] == "Offeraco")["closed_reason"], "withdrawn")
         self.assertEqual(self.errors, [])
 
     def test_old_close_events_read_as_no_response(self):
