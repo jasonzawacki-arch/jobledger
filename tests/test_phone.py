@@ -263,6 +263,64 @@ class Phone(unittest.TestCase):
                     ctx.close()
         self.assertEqual(self.errors, [])
 
+    def test_how_did_it_go_saves_one_note_and_a_follow_up(self):
+        # Issue #1165: only a finished interview offers the 48 px "How did it go?" box. Saving writes one
+        # note that starts with the interview's label and sets the follow-up date (three days out, moved
+        # past a weekend). Closing the box without saving changes nothing, and Pulse lists the job on the
+        # day its date arrives. The clock is stubbed and moved by the test, so "finished" and "due" are the
+        # test's own days, not the machine's.
+        # The clock is in the viewer's local time (the context keeps the host's zone), so 09:00 and 12:00 mean the same day here.
+        self.ctx.add_init_script(script=(
+            "(() => { const RealDate = Date; window.__jlClock = new RealDate(2026, 0, 5, 12).getTime();"
+            " class FakeDate extends RealDate {"
+            " constructor(...a) { if (a.length === 0) { super(window.__jlClock); } else { super(...a); } }"
+            " static now() { return window.__jlClock; } }"
+            " window.Date = FakeDate; })();"
+        ))
+        pg = self.open()
+        self.add(pg, "Initech", "Analyst")
+        pg.click(".card >> text=Initech")
+        pg.wait_for_selector("[data-interview-form]")
+        for starts, label in (("2026-01-05T09:00", "Panel"), ("2026-01-06T10:00", "Final")):
+            pg.fill("[data-interview-form] input[name=starts_at]", starts)
+            pg.fill("[data-interview-form] input[name=label]", label)
+            pg.click("[data-interview-form] button[type=submit]")
+            pg.wait_for_selector(f"section:has(h3:text('Interviews')) >> text={label}")
+        panel = "section:has(h3:text('Interviews'))"
+        how = f"{panel} [data-how-open]"
+        # Panel ended at 09:45 today; Final is still ahead, so only one button shows
+        self.assertEqual(pg.locator(how).count(), 1)
+        self.assertGreaterEqual(pg.locator(how).bounding_box()["height"], 48)
+        # Monday 5 Jan + 3 is Thursday 8 Jan
+        pg.click(how)
+        pg.wait_for_selector("[data-how-form]")
+        self.assertEqual(pg.evaluate("document.activeElement.name"), "text")  # the box opens ready to type
+        self.assertEqual(pg.input_value("[data-how-form] input[name=follow_up_on]"), "2026-01-08")
+        # closing without saving changes nothing
+        pg.fill("[data-how-form] textarea", "Not to be kept")
+        pg.click("[data-how-close]")
+        pg.wait_for_selector(how)
+        self.assertEqual(pg.locator("[data-how-form]").count(), 0)
+        self.assertNotIn("Not to be kept", pg.inner_text("body"))
+        # Thursday 8 Jan + 3 is Sunday 11 Jan, which moves on to Monday 12 Jan
+        pg.evaluate("window.__jlClock = new Date(2026, 0, 8, 12).getTime()")
+        pg.click(how)
+        pg.wait_for_selector("[data-how-form]")
+        self.assertEqual(pg.input_value("[data-how-form] input[name=follow_up_on]"), "2026-01-12")
+        pg.fill("[data-how-form] textarea", "Asked about the migration plan")
+        pg.click("[data-how-form] button[type=submit]")
+        pg.wait_for_selector(".tl >> text=Panel: Asked about the migration plan")
+        self.assertEqual(pg.locator("[data-how-form]").count(), 0)
+        self.assertEqual(pg.locator(".tl >> text=Asked about the migration plan").count(), 1)  # one note, not two
+        self.assertEqual(pg.input_value("[data-fu]"), "2026-01-12")
+        # Pulse lists the job only once its date has arrived
+        pg.click("[data-view=pulse]")
+        self.assertNotIn("Initech", pg.inner_text("section:has(h3:text('Follow-ups due'))"))
+        pg.evaluate("window.__jlClock = new Date(2026, 0, 12, 12).getTime()")
+        pg.click("[data-view=board]"); pg.click("[data-view=pulse]")
+        self.assertIn("Initech", pg.inner_text("section:has(h3:text('Follow-ups due'))"))
+        self.assertEqual(self.errors, [])
+
     def test_data_tab_shows_the_date_of_the_last_backup(self):
         # Issue #212: all the data is on the phone, so the Data tab says when the user last made a
         # backup and nudges calmly when there is none or it is stale. A successful download records

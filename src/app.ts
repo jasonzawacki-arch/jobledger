@@ -2,7 +2,7 @@ import { api, ApiError, getAiKey, getToken, setAiKey, setToken } from './api';
 import { calendarName, downloadName } from './engine/local';
 import { dataKept } from './engine/store';
 import { FREE_JOB_CAP, isPro, restoreGateMessage } from './pro';
-import { CLOSED_LABEL, Job, Match, Pulse, Rewrite, SOURCES, STAGES } from './types';
+import { CLOSED_LABEL, Interview, Job, Match, Pulse, Rewrite, SOURCES, STAGES } from './types';
 import { checkForUpdate, snoozeVersion, ReleaseInfo } from './update';
 import { calLink, contactedAgo, esc, fullDate, haptic, userTimeZone, isoDay, MONTHS_SHORT, plural, safeUrl, shortDate, tile, whenLocal } from './util';
 
@@ -39,13 +39,13 @@ interface State {
   resumeDraft: boolean;
   showClosed: boolean; form: 'add' | 'edit' | null; confirmDelete: boolean; pendingRestore: any | null; confirmErase: boolean;
   needToken: boolean; error: string; importError: string; loaded: boolean; moveMenu: number | null; boardStage: number | null;
-  rewrites: Record<string, Rewrite | 'busy'>; draft: boolean;
+  rewrites: Record<string, Rewrite | 'busy'>; draft: boolean; howDid: number | null;
   query: string; hits: Set<number> | null; whereError: boolean;
   duplicateContact: { id: number; name: string } | null;
 }
 const S: State = {
   view: 'board', jobs: [], sel: null, detail: null, pulse: null, match: null, resume: '', resumeDraft: false, showClosed: false, form: null,
-  confirmDelete: false, pendingRestore: null, confirmErase: false, needToken: false, error: '', importError: '', loaded: false, moveMenu: null, boardStage: null, rewrites: {}, draft: false,
+  confirmDelete: false, pendingRestore: null, confirmErase: false, needToken: false, error: '', importError: '', loaded: false, moveMenu: null, boardStage: null, rewrites: {}, draft: false, howDid: null,
   query: '', hits: null, whereError: false, duplicateContact: null,
 };
 /* ---------- Issue #76: the board's how-to hint collapses after the first card open or move ---------- */
@@ -157,6 +157,15 @@ function nextInterviewAt(): string {
   while (t.getDay() === 0 || t.getDay() === 6) t.setDate(t.getDate() + 1);
   const p = (n: number): string => String(n).padStart(2, '0');
   return `${t.getFullYear()}-${p(t.getMonth() + 1)}-${p(t.getDate())}T10:00`;
+}
+/** Issue #1165: the follow-up date the "How did it go?" box offers: three days out, moved forward past a
+ *  weekend with the same rule as nextInterviewAt, so a Thursday or Friday lands on a Monday or later. */
+function afterInterviewFollowUp(): string {
+  const t = new Date();
+  t.setDate(t.getDate() + 3);
+  while (t.getDay() === 0 || t.getDay() === 6) t.setDate(t.getDate() + 1);
+  const p = (n: number): string => String(n).padStart(2, '0');
+  return `${t.getFullYear()}-${p(t.getMonth() + 1)}-${p(t.getDate())}`;
 }
 /* ---------- Issue #212: the date of the last backup, so the Data tab can nudge ---------- */
 // All data lives on this device; the user's own backup file is the only protection against a
@@ -420,15 +429,24 @@ function contactsPanel(j: Job): string {
       <label class="f">Email<input name="email" type="email" maxlength="200"></label><label class="f">Last contacted<input name="last_contacted_on" type="date"></label>
       <div class="btns" style="grid-column:1/-1"><button class="btn pri" type="submit">Add person</button></div></form></section>`;
 }
+/** Issue #1165: the box under a finished interview. One note and an optional follow-up date; it saves as
+ *  an ordinary note that starts with the interview's label, so the timeline and search need no change. */
+function howDidForm(iv: Interview, today: string): string {
+  return `<form data-how-form class="grid2" style="margin:0 0 10px" aria-label="How did it go? ${esc(iv.label || 'Interview')}">
+    <label class="f" style="grid-column:1/-1"><span>Notes while it is fresh</span><textarea name="text" rows="3" maxlength="1800" required placeholder="What was asked, what you said, what to remember"></textarea></label>
+    <label class="f">Follow up on<input name="follow_up_on" type="date" min="${today}" value="${afterInterviewFollowUp()}"></label>
+    <div class="btns" style="align-items:flex-end"><button class="btn pri" type="submit">Save note</button><button class="btn" type="button" data-how-close>Cancel</button></div></form>`;
+}
 function interviewsPanel(j: Job): string {
   const today = todayIso();
   const list = (j.interviews ?? []).map((iv) => {
     const place = iv.place ? (safeUrl(iv.place) ? `<a class="job-link" href="${esc(iv.place)}" target="_blank" rel="noopener noreferrer">Join link</a>` : esc(iv.place)) : '';
     const cal = !iv.past && calLink(iv.calendar_link) ? `<a class="btn" href="${esc(calLink(iv.calendar_link))}" target="_blank" rel="noopener noreferrer">Add to Google Calendar</a>` : '';
+    const reflect = iv.past && S.howDid !== iv.id ? `<button class="btn pri" data-how-open="${iv.id}" aria-label="How did it go? Write a note for ${esc(iv.label || 'interview')}">How did it go?</button>` : '';
     const nudge = iv.past && !j.closed_reason && (!j.follow_up_on || j.follow_up_on <= today)
       ? '<button class="btn" data-follow-up-tomorrow>Set follow-up for tomorrow</button>' : '';
     return `<div class="fu${iv.past ? ' past' : ''}"><span><b>${esc(iv.label || 'Interview')}</b><br><small class="mute">${esc(whenLocal(iv.starts_at))} · ${iv.minutes} min${place ? ' · ' + place : ''}${iv.past ? ' · done' : ''}</small></span>
-      <span class="btns">${nudge}${cal}<button class="btn danger" data-del-interview="${iv.id}" aria-label="Remove ${esc(iv.label || 'interview')}">Remove</button></span></div>`;
+      <span class="btns">${reflect}${nudge}${cal}<button class="btn danger" data-del-interview="${iv.id}" aria-label="Remove ${esc(iv.label || 'interview')}">Remove</button></span></div>${S.howDid === iv.id ? howDidForm(iv, today) : ''}`;
   }).join('');
   return `<section class="panel"><h3>Interviews</h3>${list || '<div class="empty">No interviews scheduled yet.</div>'}
     <form data-interview-form class="grid2"><label class="f">Date and time<input name="starts_at" type="datetime-local" required value="${esc(nextInterviewAt())}"></label>
@@ -793,7 +811,7 @@ function formData(f: HTMLFormElement): Record<string, unknown> {
 }
 
 document.addEventListener('click', async (ev) => {
-  const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-view],[data-open],[data-go],[data-add],[data-cancel-form],[data-toggle-closed],[data-stage],[data-advance],[data-close],[data-reopen],[data-edit],[data-delete],[data-delete-yes],[data-delete-no],[data-fu-clear],[data-follow-up-tomorrow],[data-export-csv],[data-backup],[data-copy-backup],[data-restore-yes],[data-restore-no],[data-erase],[data-erase-yes],[data-erase-no],[data-signout],[data-contacted],[data-del-contact],[data-del-prep],[data-prep-defaults],[data-draft],[data-draft-close],[data-copy-draft],[data-suggest],[data-copy-suggestion],[data-key-remove],[data-search-clear],[data-ics],[data-ics-all],[data-fill-link],[data-paste-posting],[data-del-interview],[data-use-phone],[data-gs-on],[data-gs-now],[data-gs-off],[data-gs-ch],[data-move],[data-move-to],[data-jump],[data-update-dismiss],[data-card-fu],[data-card-contacted],[data-contact-open]');
+  const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-view],[data-open],[data-go],[data-add],[data-cancel-form],[data-toggle-closed],[data-stage],[data-advance],[data-close],[data-reopen],[data-edit],[data-delete],[data-delete-yes],[data-delete-no],[data-fu-clear],[data-follow-up-tomorrow],[data-export-csv],[data-backup],[data-copy-backup],[data-restore-yes],[data-restore-no],[data-erase],[data-erase-yes],[data-erase-no],[data-signout],[data-contacted],[data-del-contact],[data-del-prep],[data-prep-defaults],[data-draft],[data-draft-close],[data-copy-draft],[data-suggest],[data-copy-suggestion],[data-key-remove],[data-search-clear],[data-ics],[data-ics-all],[data-fill-link],[data-paste-posting],[data-del-interview],[data-use-phone],[data-gs-on],[data-gs-now],[data-gs-off],[data-gs-ch],[data-move],[data-move-to],[data-jump],[data-update-dismiss],[data-card-fu],[data-card-contacted],[data-contact-open],[data-how-open],[data-how-close]');
   if (!t) return;
   const d = t.dataset;
   if (d.contactOpen !== undefined) {
@@ -917,6 +935,8 @@ document.addEventListener('click', async (ev) => {
   else if (d.keyRemove !== undefined) { setAiKey(''); S.rewrites = {}; toast('Key removed.'); }
   else if (d.exportCsv !== undefined) { if (await guard(async () => { await api.download('/api/export.csv', downloadName('export', todayIso(), S.jobs.length)); return true; })) toast('Spreadsheet downloaded.'); return; }
   else if (d.usePhone !== undefined) { (window as unknown as { __JL_CONNECT__?: { useThisPhone: () => void } }).__JL_CONNECT__?.useThisPhone(); location.reload(); return; }
+  else if (d.howOpen !== undefined) { S.howDid = Number(d.howOpen); focusSelector('[data-how-form] textarea'); render(); return; }
+  else if (d.howClose !== undefined) { S.howDid = null; render(); return; }
   else if (d.delInterview && S.sel !== null) { const j = await guard(() => api.delInterview(S.sel!, Number(d.delInterview))); if (j) { setDetail(j); toast('Interview removed.'); await reload(); } return; }
   else if (d.fillLink !== undefined) { await fillFromLink(t as HTMLButtonElement); return; }
   else if (d.pastePosting !== undefined) {
@@ -1014,6 +1034,20 @@ document.addEventListener('submit', async (ev) => {
     const d = { starts_at: String(fd.get('starts_at') || ''), minutes: Number(fd.get('minutes') || 60), label: String(fd.get('label') || ''), place: String(fd.get('place') || '') };
     const j = await guard(() => api.addInterview(S.sel!, d));
     if (j) { setDetail(j); toast('Interview added.'); haptic('confirm'); } else return; // H-2: add interview
+    await reload(); return;
+  }
+  if (f.matches('[data-how-form]') && S.sel !== null) {
+    const iv = S.detail?.interviews?.find((x) => x.id === S.howDid);
+    const text = String(new FormData(f).get('text') || '').trim();
+    const followUp = String(new FormData(f).get('follow_up_on') || '');
+    const id = S.sel;
+    const note = await guard(() => api.note(id, `${iv?.label || 'Interview'}: ${text}`));
+    if (!note) return;
+    setDetail(note);
+    // the note is saved either way, so the box closes even if the date write fails and guard() says why
+    S.howDid = null;
+    const dated = followUp ? await guard(() => api.update(id, { follow_up_on: followUp })) : note;
+    if (dated) { setDetail(dated); toast(followUp ? `Note saved. Follow-up set for ${isoDay(followUp)}.` : 'Note saved.'); haptic('confirm'); }
     await reload(); return;
   }
   if (f.matches('[data-prep-form]') && S.sel !== null) {
