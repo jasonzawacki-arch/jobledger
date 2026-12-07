@@ -532,7 +532,7 @@ function jobView(): string {
   ${matchPanel()}
   <div class="bench">
     <section class="panel"><h3>Follow-up</h3>
-      <p class="hint" style="margin:0">${j.closed_reason ? 'Closed jobs are never flagged.' : j.stage === 4 ? 'Offers are not flagged. Take your time.' : j.follow_up_on ? 'You set a date. It is flagged once that day arrives.' : `Without a date, applied-to-interview jobs are flagged after ${S.pulse?.stale_days ?? 10} idle days. You have been quiet for ${plural(j.idle_days, 'day')}.`}</p>
+      <p class="hint" style="margin:0">${j.closed_reason ? 'Closed jobs are never flagged.' : j.stage === 4 ? (j.follow_up_on ? 'Your reply date. It is flagged once that day arrives.' : 'Offers are not flagged unless you set a reply date.') : j.follow_up_on ? 'You set a date. It is flagged once that day arrives.' : `Without a date, applied-to-interview jobs are flagged after ${S.pulse?.stale_days ?? 10} idle days. You have been quiet for ${plural(j.idle_days, 'day')}.`}</p>
       <div class="btns"><label class="f" style="flex:1;min-width:150px"><span class="sr">Follow-up date</span><input type="date" data-fu value="${esc(j.follow_up_on ?? '')}" ${j.closed_reason ? 'disabled' : ''}></label>${j.follow_up_on ? '<button class="btn" data-fu-clear>Clear date</button>' : ''}</div>
       ${reminderPanel(j)}
       ${draftPanel(j)}
