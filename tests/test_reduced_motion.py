@@ -1,4 +1,5 @@
-"""Issue #843: reduced motion — every transition and animation in src/style.css is guarded.
+"""Issue #843: reduced motion and contrast — every transition and animation in src/style.css is guarded,
+and prefers-contrast: more keeps a visible border on cards and chips.
 
 DESIGN.md promises that a reader who asks for reduced motion gets nothing moving, but until now
 nothing checked it: a new transition or keyframe could ship with no guard and no test would
@@ -140,6 +141,25 @@ def unguarded(css):
             misses.append((selector, prop, value))
     return misses
 
+CONTRAST_MORE = re.compile(r"prefers-contrast\s*:\s*more")
+BORDER_WIDTH = re.compile(r"(\d+(?:\.\d+)?)px")
+
+
+def contrast_borders(css):
+    """{selector: border value} for the rules inside the prefers-contrast: more block."""
+    rules = {}
+    for media, selector, prop, value in walk(stripped(css)):
+        if prop == "border" and in_media(media, CONTRAST_MORE):
+            for one in selector.split(","):
+                rules[" ".join(one.split())] = value
+    return rules
+
+
+def visible_border(value):
+    """True for a border at least 1px wide whose style is drawn."""
+    width = BORDER_WIDTH.search(value)
+    return bool(width) and float(width.group(1)) >= 1 and not re.search(r"\b(none|hidden)\b", value)
+
 
 class ReducedMotion(unittest.TestCase):
     def css(self):
@@ -215,6 +235,21 @@ class TheGuardCatchesUnguardedMotion(unittest.TestCase):
     def test_a_plain_none_is_not_motion_to_guard(self):
         # Switching a transition off is not a transition; only a moving value needs the guard.
         self.assertEqual(unguarded(".card { transition: none; }"), [])
+
+
+class ContrastBorders(unittest.TestCase):
+    def test_more_contrast_keeps_a_visible_border_on_cards_and_chips(self):
+        borders = contrast_borders(CSS_PATH.read_text())
+        for selector in (".card", ".chip"):
+            self.assertIn(selector, borders, "the prefers-contrast: more block must set a border on %s" % selector)
+            self.assertTrue(visible_border(borders[selector]), "%s border is not visible: %r" % (selector, borders[selector]))
+
+    def test_a_missing_or_zero_width_border_is_caught(self):
+        css = "@media (prefers-contrast: more) { .card { border: 0 solid red; } .chip { border: none; } }"
+        borders = contrast_borders(css)
+        self.assertFalse(visible_border(borders[".card"]))
+        self.assertFalse(visible_border(borders[".chip"]))
+        self.assertNotIn(".col", borders)
 
 
 if __name__ == "__main__":
