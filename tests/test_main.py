@@ -1,5 +1,5 @@
 """Phone setup through Tailscale, with the tailscale command faked."""
-import contextlib, io, json, socket, subprocess, sys, unittest
+import contextlib, io, json, os, re, socket, stat, subprocess, sys, tempfile, unittest
 from unittest import mock
 from pathlib import Path
 
@@ -192,6 +192,97 @@ class DemoGuard(unittest.TestCase):
             with self.assertRaises(ValueError):
                 load_demo(self.tracker)
         self.assertIs(self.tracker.clock, clock)
+
+
+class Backup(unittest.TestCase):
+    """`--backup PATH` with a real database file in a temporary folder. No server is started."""
+
+    NOW = 1_800_000_000.0
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.db = os.path.join(self.dir.name, "jobs.sqlite3")
+        self.out = os.path.join(self.dir.name, "backup.json")
+
+    def seed(self):
+        tracker = Tracker(Database(self.db), lambda: self.NOW)
+        tracker.add_job({"company": "Acme", "title": "Analyst", "stage": 1})
+        tracker.move(tracker.add_job({"company": "Globex", "title": "Clerk", "stage": 1})["id"], 2)
+        tracker.set_resume("Ten years of ledgers.")
+        return tracker
+
+    def run_backup(self, target):
+        """Returns (exit message or None, stdout, fake uvicorn.run)."""
+        out = io.StringIO()
+        with mock.patch.dict("os.environ", {"JL_DB": self.db}, clear=True), \
+                mock.patch.object(sys, "argv", ["jobledger", "--backup", target]), \
+                mock.patch("jobledger.__main__.uvicorn.run") as run, \
+                contextlib.redirect_stdout(out):
+            try:
+                main()
+            except SystemExit as e:
+                return e.code, out.getvalue(), run
+        return None, out.getvalue(), run
+
+    def test_written_file_restores_through_tracker(self):
+        source = self.seed()
+        msg, out, run = self.run_backup(self.out)
+        self.assertIsNone(msg)
+        self.assertEqual(out, f"Backed up 2 jobs to {self.out}\n")
+        run.assert_not_called()  # no port was bound
+        with open(self.out, encoding="utf-8") as f:
+            data = json.load(f)
+        restored = Tracker(Database(), lambda: self.NOW)
+        restored.restore(data)
+        self.assertEqual(
+            [(j["company"], j["stage"]) for j in restored.list_jobs(include_closed=True)],
+            [(j["company"], j["stage"]) for j in source.list_jobs(include_closed=True)])
+        self.assertEqual(restored.get_resume()["text"], "Ten years of ledgers.")
+
+    def test_folder_gets_the_backup_filename(self):
+        self.seed()
+        msg, out, _ = self.run_backup(self.dir.name)
+        self.assertIsNone(msg)
+        # the day is the CLI's real clock (today), so only the shape of the name is fixed here
+        m = re.fullmatch(r"Backed up 2 jobs to (.+)\n", out)
+        self.assertIsNotNone(m, out)
+        self.assertRegex(os.path.basename(m.group(1)), r"^jobledger-backup-\d{4}-\d{2}-\d{2}-2jobs\.json$")
+        self.assertEqual(os.path.dirname(m.group(1)), self.dir.name)
+        self.assertTrue(os.path.isfile(m.group(1)))
+
+    def test_existing_file_is_never_overwritten(self):
+        self.seed()
+        with open(self.out, "w", encoding="utf-8") as f:
+            f.write("my only copy")
+        msg, out, run = self.run_backup(self.out)
+        self.assertEqual(msg, f"Not backed up: a file already exists at {self.out}.")
+        self.assertEqual(out, "")
+        run.assert_not_called()
+        with open(self.out, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "my only copy")
+
+    def test_missing_database_is_refused_and_not_created(self):
+        msg, out, run = self.run_backup(self.out)
+        self.assertEqual(msg, f"No database at {self.db}")
+        self.assertFalse(os.path.exists(self.db))
+        self.assertFalse(os.path.exists(self.out))
+        run.assert_not_called()
+
+    def test_backup_file_is_owner_only(self):
+        if os.name != "posix":
+            self.skipTest("file modes are POSIX only")
+        self.seed()
+        msg, _, _ = self.run_backup(self.out)
+        self.assertIsNone(msg)
+        self.assertEqual(stat.S_IMODE(os.stat(self.out).st_mode), 0o600)
+
+    def test_flag_without_a_path_is_refused(self):
+        self.seed()
+        with mock.patch.dict("os.environ", {"JL_DB": self.db}, clear=True), \
+                mock.patch.object(sys, "argv", ["jobledger", "--backup"]):
+            with self.assertRaisesRegex(SystemExit, "--backup needs a file name"):
+                main()
 
 
 if __name__ == "__main__":
