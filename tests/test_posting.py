@@ -240,7 +240,7 @@ class Addresses(unittest.TestCase):
 
 
 def raw(body: bytes, ctype="text/html"):
-    return lambda url: (200, {"content-type": ctype}, body)
+    return lambda url, ip: (200, {"content-type": ctype}, body)
 
 
 CAFE_HEAD = "<html><head>{meta}<title>Café Zürich</title></head><body>ok</body></html>"
