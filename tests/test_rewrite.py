@@ -200,11 +200,23 @@ class Client(unittest.TestCase):
         self.assertIn("Do not add numbers", seen["body"]["system"])
 
     def test_error_codes(self):
-        for status, word in ((401, "API key"), (429, "rate limit"), (500, "error")):
-            _, call = self.run_fake(status, {"error": {}})
-            with self.assertRaises(rw.RewriteError) as cm: call()
-            self.assertIn(word, str(cm.exception))
-            self.tearDown(); del self._restore
+        credit = {"type": "error", "error": {"type": "invalid_request_error",
+                  "message": "Your credit balance is too low to access the Anthropic API."}}
+        for status, payload, words in (
+            (401, {"error": {}}, ("API key",)),
+            (429, {"error": {}}, ("rate limit",)),
+            (400, credit, ("no credit left",)),
+            (400, {"error": {"message": "max_tokens too large"}}, ("could not process",)),
+            (500, {"error": {}}, ("had a problem",)),
+            (503, {"error": {}}, ("is busy",)),
+            (529, {"error": {}}, ("is busy",)),
+        ):
+            with self.subTest(status=status, payload=payload):
+                _, call = self.run_fake(status, payload)
+                with self.assertRaises(rw.RewriteError) as cm: call()
+                for word in words: self.assertIn(word, str(cm.exception))
+                self.assertNotIn(str(status), str(cm.exception))
+                self.tearDown(); del self._restore
 
 
 @unittest.skipUnless(Server, "needs uvicorn, as tests.test_api does")

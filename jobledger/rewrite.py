@@ -84,6 +84,15 @@ def diff_parts(source: str, rewrite: str) -> list[list]:
     return out
 
 
+def _is_billing_error(e: urllib.error.HTTPError) -> bool:
+    """A 400 from Anthropic whose body says the account is out of credit or has a billing problem."""
+    try:
+        text = e.read().decode("utf-8", "replace").lower()
+    except OSError:
+        return False
+    return "credit" in text or "billing" in text
+
+
 def anthropic_rewrite(api_key: str, source: str, requirement: str, model: str | None = None, timeout: float = 30) -> str:
     body = {
         "model": model or os.environ.get("JL_MODEL", DEFAULT_MODEL),
@@ -101,7 +110,13 @@ def anthropic_rewrite(api_key: str, source: str, requirement: str, model: str | 
             raise RewriteError("Anthropic did not accept that API key.") from None
         if e.code == 429:
             raise RewriteError("Anthropic says you are over your rate limit. Try again in a minute.") from None
-        raise RewriteError(f"Anthropic returned an error ({e.code}).") from None
+        if e.code == 400 and _is_billing_error(e):
+            raise RewriteError("Your Anthropic account has no credit left.") from None
+        if e.code in (503, 529):
+            raise RewriteError("Anthropic is busy. Try again in a minute.") from None
+        if e.code >= 500:
+            raise RewriteError("Anthropic had a problem. Try again later.") from None
+        raise RewriteError("Anthropic could not process that request.") from None
     except (urllib.error.URLError, TimeoutError, ValueError):
         raise RewriteError("Could not reach Anthropic from the server.") from None
     try:
