@@ -8,6 +8,7 @@ import { gateMessage, importGateMessage, isPro } from '../pro';
 
 export interface JobRow {
   id: number; company: string; title: string; location: string; pay: string; url: string; posted_on: string; description: string; source: string;
+  applied_on?: string; // absent from older phone records
   stage: number; max_stage: number; closed_reason: string | null; follow_up_on: string | null; stage_changed_at: number; created_at: number; updated_at: number;
 }
 export interface EventRow { id: number; job_id: number; at: number; kind: string; text: string }
@@ -42,8 +43,22 @@ const CLOSED = ['rejected', 'withdrawn', 'ghosted'];
 const CLOSED_TEXT: Record<string, string> = { rejected: 'Rejected.', withdrawn: 'Withdrew the application.', ghosted: 'No response.' };
 /** close()'s history line for a reason — exported so tests can compare it with the Python service's. */
 export function closeEventText(reason: string): string { return CLOSED_TEXT[reason]; }
-const LIMITS: Record<string, number> = { company: 120, title: 160, location: 120, pay: 80, url: 500, posted_on: 10, description: 60000, source: 80 };
-const EDITABLE = ['company', 'title', 'location', 'pay', 'url', 'posted_on', 'description', 'source'] as const;
+/** Issue #411: the name a download saves as. It carries the day the file was made — the viewer's
+ *  own local day, not UTC's — and how many jobs it holds, closed ones included: a second backup
+ *  never lands as "jobledger-backup (1).json" with nobody able to tell which is newest when
+ *  restoring on a new phone, and one job reads "1job". Mirrors download_name() in
+ *  jobledger/service.py; change the two together. */
+export function downloadName(kind: 'backup' | 'export', day: string, jobs: number): string {
+  const ext = kind === 'backup' ? 'json' : 'csv';
+  return `jobledger-${kind}-${day}-${jobs}job${jobs === 1 ? '' : 's'}.${ext}`;
+}
+/** The name a calendar file saves as: the day it was made, for one job's follow-up or all of them.
+ *  Mirrors calendar_name() in jobledger/service.py; change the two together. */
+export function calendarName(jobId: number | null, day: string): string {
+  return jobId === null ? `jobledger-follow-ups-${day}.ics` : `jobledger-follow-up-${jobId}-${day}.ics`;
+}
+const LIMITS: Record<string, number> = { company: 120, title: 160, location: 120, pay: 80, url: 500, posted_on: 10, applied_on: 10, description: 60000, source: 80 };
+const EDITABLE = ['company', 'title', 'location', 'pay', 'url', 'posted_on', 'applied_on', 'description', 'source'] as const;
 type Editable = typeof EDITABLE[number];
 const RESUME_LIMIT = 40000, IMPORT_MAX_ROWS = 2000, IMPORT_MAX_BYTES = 2_000_000;
 export const DEFAULT_PREP = [
@@ -87,13 +102,15 @@ function searchFold(s: string): string {
 
 /** Answers which jobs (open or closed) match every word of the query, in job-id order.
  *
+ *  Each word must appear inside one search field: the job's own fields, one of its notes, one contact
+ *  (name, role and email as one line) or one interview (label and place as one line). Different words
+ *  may sit in different fields, but no word is matched across the boundary between two fields. The twin
+ *  of Tracker.search in jobledger/service.py; change the two together.
+ *
  *  The job's notes, contacts and interviews are grouped by job id once per call, so a big history
- *  costs O(jobs + events + contacts + interviews) per keystroke rather than jobs x events. Each
- *  haystack is assembled from those groups in the same shape the Python service (Tracker.search)
- *  concatenates in SQL, right down to the space between a contact's name, role and email and the
- *  order of the sections inside each job, so the answer is unchanged. Both the query words and the
- *  haystack go through searchFold (Issue #469), so the ids match the Python service's for an accented
- *  or a differently-cased query too. */
+ *  costs O(jobs + events + contacts + interviews) per keystroke rather than jobs x events. Both the
+ *  query words and every field go through searchFold (Issue #469), so the ids match the Python
+ *  service's for an accented or a differently-cased query too. */
 export function searchJobs(d: Pick<Data, 'jobs' | 'events' | 'contacts' | 'interviews'>, q: unknown): number[] {
   if (typeof q !== 'string' || q.length > 200) throw new Bad('Search for up to 200 characters');
   const words = searchFold(q).split(/\s+/).filter(Boolean);
@@ -112,11 +129,11 @@ export function searchJobs(d: Pick<Data, 'jobs' | 'events' | 'contacts' | 'inter
     if (list) list.push(line); else meetings.set(i.job_id, [line]);
   }
   return [...d.jobs].sort((a, b) => a.id - b.id).filter((j) => {
-    const hay = searchFold([j.company, j.title, j.location, j.pay, j.description, j.source,
+    const fields = [j.company, j.title, j.location, j.pay, j.description, j.source,
       ...(notes.get(j.id) ?? []),
       ...(people.get(j.id) ?? []),
-      ...(meetings.get(j.id) ?? [])].join(' '));
-    return words.every((w) => hay.includes(w));
+      ...(meetings.get(j.id) ?? [])].map(searchFold);
+    return words.every((w) => fields.some((f) => f.includes(w)));
   }).map((j) => j.id);
 }
 
@@ -144,9 +161,26 @@ export const parseLocal = (s: string): Date => {
   const [y, m, day] = d.split('-').map(Number), [hh, mm] = t.split(':').map(Number);
   return new Date(y, m - 1, day, hh, mm);
 };
+/** Local wall-clock time as milliseconds on a UTC-like axis. Adding minutes or days to it is calendar
+ *  arithmetic, which a clock change does not shift, the way naive datetimes on the server behave (#1164). */
+const wallMs = (d: Date): number => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds(), d.getMilliseconds());
+/** A stored "YYYY-MM-DDTHH:MM" as wall-clock milliseconds. Read straight off the string, so a time the
+ *  clock skips (02:30 on a spring-forward day) keeps its wall time rather than moving to 03:30. */
+const wallOf = (s: string): number => {
+  const [d, t = '00:00'] = s.split('T');
+  const [y, m, day] = d.split('-').map(Number), [hh, mm] = t.split(':').map(Number);
+  return Date.UTC(y, m - 1, day, hh, mm);
+};
+/** The one rule for a stored day (posted_on, follow_up_on, a contact's last_contacted_on): a real
+ *  calendar day whose year is 2000-2100, so a typo like 0026-12-04 is refused instead of saved as
+ *  overdue forever and written into a nonsense calendar event (Issue #541). Interviews refuse years
+ *  outside the same range in interviewFields, ahead of this call. The twin of _date in
+ *  jobledger/service.py; change the two together. */
 const isDate = (s: string): boolean => {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
-  const [y, m, d] = s.split('-').map(Number), x = new Date(y, m - 1, d);
+  const [y, m, d] = s.split('-').map(Number);
+  if (y < 2000 || y > 2100) return false;
+  const x = new Date(y, m - 1, d);
   return x.getFullYear() === y && x.getMonth() === m - 1 && x.getDate() === d;
 };
 const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -228,11 +262,24 @@ function parseCsv(text: string): string[][] {
   return rows;
 }
 
+// Change this table together with CSV_HEADER_ALIASES in jobledger/service.py.
+// Canonical headers pass through as written.
+const CSV_HEADER_ALIASES = new Map<string, string>([
+  ['employer', 'company'], ['organization', 'company'], ['organisation', 'company'],
+  ['job_title', 'title'], ['position', 'title'], ['role', 'title'],
+  ['link', 'url'], ['job_url', 'url'], ['posting_url', 'url'], ['job_link', 'url'],
+  ['date_applied', 'applied_on'], ['applied_date', 'applied_on'], ['application_date', 'applied_on'],
+  ['city', 'location'],
+  ['salary', 'pay'], ['compensation', 'pay'],
+  ['found_via', 'source'], ['where_found', 'source'],
+  ['follow_up', 'follow_up_on'], ['next_step_date', 'follow_up_on'],
+]);
+
 /** Column names as a reader sees them in their spreadsheet, for import errors that name the cell to fix. */
 const CSV_LABELS: Record<string, string> = {
   company: 'Company', title: 'Title', location: 'Location', pay: 'Pay', url: 'URL', posted_on: 'Posted on',
   description: 'Description', source: 'Source', stage: 'Stage', status: 'Status', follow_up_on: 'Follow up on',
-  created_utc: 'Created (UTC)',
+  created_utc: 'Created (UTC)', applied_on: 'Date Applied',
 };
 /** A row's field error, worded with its column name: "Company is required", not "company is required". */
 function columnError(field: string, message: string): string {
@@ -300,6 +347,12 @@ export class Engine {
     if ((f === 'company' || f === 'title') && !s) throw new Bad(`${f} is required`);
     if (f === 'url' && s && !/^https?:\/\//i.test(s)) throw new Bad('url must start with http:// or https://');
     if (f === 'posted_on' && s && !isDate(s)) throw new Bad('posted_on must be a date like 2026-10-24');
+    if (f === 'applied_on' && s) {
+      // A spreadsheet's calendar date is independent of the importing phone's time zone.
+      const day = new Date(`${s}T00:00:00Z`);
+      const valid = day.getUTCFullYear() > 0 && day.toISOString().slice(0, 10) === s;
+      if (!valid) throw new Bad('applied_on must be a date like 2026-10-24');
+    }
     return s;
   }
   private follow(v: unknown): string | null {
@@ -323,21 +376,23 @@ export class Engine {
     }
     return best;
   }
-  private view(r: JobRow) {
+  private view(r: JobRow, lastAt?: number, nextInterviews?: Map<number, string | null>) {
     const n = this.now();
-    let last = r.created_at;
-    for (const e of this.d.events) if (e.job_id === r.id && e.at > last) last = e.at;
+    let last = lastAt ?? r.created_at;
+    if (lastAt === undefined) {
+      for (const e of this.d.events) if (e.job_id === r.id && e.at > last) last = e.at;
+    }
     const closed = r.closed_reason !== null;
     const idle = Math.floor((n - last) / DAY);
     let due = false, remind: string | null = null;
-    const nxt = closed ? null : this.nextInterview(r.id);
+    const nxt = closed ? null : nextInterviews ? nextInterviews.get(r.id) ?? null : this.nextInterview(r.id);
     if (nxt && !r.follow_up_on) { /* an interview is coming up, so there is nothing to chase */ }
     else if (!closed && r.stage !== 4) {
       if (r.follow_up_on) { remind = r.follow_up_on; due = r.follow_up_on <= this.today(); }
       else if (r.stage >= 1 && r.stage <= 3) { due = idle >= STALE; remind = isoDate(new Date((last + STALE * DAY) * 1000)); }
     }
     return {
-      id: r.id, company: r.company, title: r.title, location: r.location, pay: r.pay, url: r.url, posted_on: r.posted_on,
+      id: r.id, company: r.company, title: r.title, location: r.location, pay: r.pay, url: r.url, posted_on: r.posted_on, applied_on: r.applied_on ?? '',
       description: r.description, source: r.source, stage: r.stage, stage_name: STAGES[r.stage], max_stage: r.max_stage,
       closed_reason: r.closed_reason, follow_up_on: r.follow_up_on, reminder_on: remind, reminder_is_nudge: !!remind && !r.follow_up_on,
       next_interview: nxt, days_in_stage: Math.floor((n - r.stage_changed_at) / DAY), idle_days: idle, follow_up_due: due,
@@ -386,8 +441,21 @@ export class Engine {
     return out;
   }
   listJobs(includeClosed: boolean) {
+    const lastAt = new Map<number, number>();
+    for (const e of this.d.events) {
+      const previous = lastAt.get(e.job_id) ?? -Infinity;
+      if (e.at > previous) lastAt.set(e.job_id, e.at);
+    }
+    const now = this.nowDate();
+    const nextInterviews = new Map<number, string | null>();
+    for (const i of this.d.interviews) {
+      if (new Date(parseLocal(i.starts_at).getTime() + i.minutes * 60000) < now) continue;
+      const previous = nextInterviews.get(i.job_id);
+      if (previous == null || i.starts_at < previous) nextInterviews.set(i.job_id, i.starts_at);
+    }
     return this.d.jobs.filter((j) => includeClosed || j.closed_reason === null)
-      .sort((a, b) => a.stage - b.stage || b.stage_changed_at - a.stage_changed_at || b.id - a.id).map((r) => this.view(r));
+      .sort((a, b) => a.stage - b.stage || b.stage_changed_at - a.stage_changed_at || b.id - a.id)
+      .map((r) => this.view(r, lastAt.get(r.id) ?? r.created_at, nextInterviews));
   }
 
   // ---------- jobs
@@ -503,9 +571,11 @@ export class Engine {
       const v = o.starts_at;
       if (typeof v !== 'string' || !v.trim()) throw new Bad('Give the interview a date and time');
       const s = v.trim();
-      if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(s) || !isDate(s.slice(0, 10))) throw new Bad('starts_at must be a date and time like 2026-10-24T14:30');
+      if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(s)) throw new Bad('starts_at must be a date and time like 2026-10-24T14:30');
       const y = Number(s.slice(0, 4));
-      if (y < 2000 || y > 2100) throw new Bad('starts_at must be a local date and time like 2026-10-24T14:30');
+      // The year is named before isDate, so a year past 2000-2100 keeps its own wording here (isDate
+      // refuses the same years for every other date field, Issue #541).
+      if (y < 2000 || y > 2100 || !isDate(s.slice(0, 10))) throw new Bad('starts_at must be a local date and time like 2026-10-24T14:30');
       out.starts_at = s.slice(0, 16);
     }
     if ('minutes' in o) {
@@ -528,13 +598,15 @@ export class Engine {
     return x;
   }
   upcoming(days: number) {
-    const t = this.nowDate(), until = new Date(t.getTime() + days * DAY * 1000);
+    // Wall-clock, the same cut Tracker.upcoming_interviews makes (#1164): the window ends `days` calendar
+    // days on at the same wall time, and an interview is over once its wall-clock end has passed.
+    const t = wallMs(this.nowDate()), until = t + days * DAY * 1000;
     const out = [];
     for (const i of this.d.interviews) {
       const j = this.d.jobs.find((x) => x.id === i.job_id);
       if (!j || j.closed_reason !== null) continue;
-      const s = parseLocal(i.starts_at);
-      if (s > until || new Date(s.getTime() + i.minutes * 60000) < t) continue;
+      const s = wallOf(i.starts_at);
+      if (s > until || s + i.minutes * 60000 < t) continue;
       out.push({ id: i.id, job_id: j.id, starts_at: i.starts_at, minutes: i.minutes, label: i.label, place: i.place, company: j.company, title: j.title,
         url: j.url, stage: j.stage, calendar_link: this.interviewLink(i, j), ...prepProgress(this.d.prep, j.id) });
     }
@@ -581,13 +653,26 @@ export class Engine {
       const i = Math.floor(Math.round((d.getTime() - start.getTime()) / 86400000) / 7);
       if (i >= 0 && i < 8) weeks[i].applied++;
     }
-    const src = new Map<string, { source: string; applied: number; heard_back: number }>();
+    // Issue #540: group by the trimmed, folded source, but show the spelling the most applied jobs
+    // use (ties: earliest job id), so 'LinkedIn', 'linkedin' and ' LINKEDIN ' are one row.
+    const src = new Map<string, { applied: number; heard_back: number; spellings: Map<string, { count: number; first: number }> }>();
     for (const k of ids) {
-      const s = byId.get(k)!.source || 'Not set';
-      const row = src.get(s) ?? { source: s, applied: 0, heard_back: 0 };
+      const source = (byId.get(k)!.source || '').trim() || 'Not set';
+      const key = searchFold(source);
+      let row = src.get(key);
+      if (!row) { row = { applied: 0, heard_back: 0, spellings: new Map() }; src.set(key, row); }
       row.applied++; if (heard.has(k)) row.heard_back++;
-      src.set(s, row);
+      const spell = row.spellings.get(source) ?? { count: 0, first: k };
+      spell.count++; if (k < spell.first) spell.first = k;
+      row.spellings.set(source, spell);
     }
+    const bySource = [...src.values()].map((row) => {
+      let source = '', most = -1, first = Infinity;
+      for (const [text, spell] of row.spellings) {
+        if (spell.count > most || (spell.count === most && spell.first < first)) { source = text; most = spell.count; first = spell.first; }
+      }
+      return { source, applied: row.applied, heard_back: row.heard_back };
+    });
     const heardN = ids.filter((k) => heard.has(k)).length;
     const pct = (a: number, b: number): number => { const x = (a / b) * 100, r = Math.round(x); return Math.abs(x % 1) === 0.5 && r % 2 ? r - 1 : r; };
     return {
@@ -598,7 +683,7 @@ export class Engine {
       follow_ups_due: due.map((j) => ({ id: j.id, company: j.company, title: j.title, stage_name: j.stage_name, days_in_stage: j.days_in_stage, idle_days: j.idle_days, follow_up_on: j.follow_up_on })),
       stale_days: STALE, applied_total: ids.length, heard_back: heardN, response_rate_pct: ids.length ? pct(heardN, ids.length) : null,
       median_days_to_reply: median, weekly_applied: weeks,
-      by_source: [...src.values()].sort((a, b) => b.applied - a.applied || Number(a.source === 'Not set') - Number(b.source === 'Not set') || (a.source < b.source ? -1 : a.source > b.source ? 1 : 0)),
+      by_source: bySource.sort((a, b) => b.applied - a.applied || Number(a.source === 'Not set') - Number(b.source === 'Not set') || (a.source < b.source ? -1 : a.source > b.source ? 1 : 0)),
       upcoming_interviews: this.upcoming(14),
     };
   }
@@ -638,11 +723,11 @@ export class Engine {
     // Issue #169: the posting text travels with the export. Without it a spreadsheet round trip (or a new
     // phone) dropped every description, and the resume match that ran on it went blank. importCsv reads
     // the column back, and a file exported before this column existed still imports (the cell is blank).
-    const rows = [['company', 'title', 'location', 'pay', 'url', 'posted_on', 'source', 'description', 'stage', 'furthest_stage', 'status', 'follow_up_on', 'days_in_stage', 'created_utc']];
+    const rows = [['company', 'title', 'location', 'pay', 'url', 'posted_on', 'source', 'description', 'stage', 'furthest_stage', 'status', 'follow_up_on', 'days_in_stage', 'created_utc', 'applied_on']];
     for (const j of this.listJobs(true)) {
       rows.push([csvSafe(j.company), csvSafe(j.title), csvSafe(j.location), csvSafe(j.pay), csvSafe(j.url), j.posted_on, csvSafe(j.source), csvSafe(j.description), j.stage_name,
         STAGES[j.max_stage], j.closed_reason || 'active', j.follow_up_on || '', String(j.days_in_stage),
-        new Date(j.created_at * 1000).toISOString().slice(0, 16).replace('T', ' ')]);
+        new Date(j.created_at * 1000).toISOString().slice(0, 16).replace('T', ' '), j.applied_on]);
     }
     return rows.map((r) => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
   }
@@ -652,15 +737,21 @@ export class Engine {
     const table = parseCsv(text.replace(/^\ufeff/, ''));
     const header = table.shift();
     if (!header || !header.some((h) => h)) throw new Bad('The file has no header row');
-    const norm = header.map((h) => h.trim().toLowerCase().replace(/ /g, '_'));
-    if (!norm.includes('company') || !norm.includes('title')) throw new Bad('The first row must include company and title columns');
+    const headers = new Map<string, number>();
+    header.forEach((h, i) => { if (h) headers.set(h.trim().toLowerCase().replace(/[ -]+/g, '_'), i); });
+    const columns = new Map<string, number>();
+    for (const [name, index] of headers) {
+      const field = CSV_HEADER_ALIASES.get(name) ?? name;
+      if (name === field || !columns.has(field)) columns.set(field, index);
+    }
+    if (!columns.has('company') || !columns.has('title')) throw new Bad('The first row must include company and title columns');
     const rows: ImportRow[] = [];
     let n = 1;
     for (const raw of table) {
       n++;
       if (n - 1 > IMPORT_MAX_ROWS) throw new Bad(`Too many rows (limit ${IMPORT_MAX_ROWS})`);
       const r: Record<string, string> = {};
-      norm.forEach((k, i) => { if (header[i]) r[k] = csvUnsafe((raw[i] ?? '').trim()); });
+      for (const [field, index] of columns) r[field] = csvUnsafe((raw[index] ?? '').trim());
       if (!Object.values(r).some((v) => v)) continue;
       try {
         // Issue #139: a rejected import names the 1-based row and the column to fix, so a reader
@@ -866,8 +957,13 @@ export class Engine {
       if (method === 'PUT') {
         const t = (body as { text?: unknown } | null)?.text;
         if (typeof t !== 'string') throw new Bad('The resume must be text');
-        if (t.length > RESUME_LIMIT) throw new Bad(`The resume is too long (limit ${RESUME_LIMIT} characters)`);
-        this.d.resume = t.trim();
+        // Issue #485: the length limit is measured on the text that is stored — the trimmed text —
+        // so a resume that fits after trimming is saved instead of refused, and one that is still
+        // over after trimming is refused with the same message. The twin of Tracker.set_resume in
+        // jobledger/service.py; change the two together.
+        const trimmed = t.trim();
+        if (trimmed.length > RESUME_LIMIT) throw new Bad(`The resume is too long (limit ${RESUME_LIMIT} characters)`);
+        this.d.resume = trimmed;
         return this.changed({ text: this.d.resume, updated_at: null });
       }
       return { status: 200, json: { text: this.d.resume, updated_at: null } };
@@ -876,9 +972,9 @@ export class Engine {
     if (path === '/api/import') { if (this.demo) sandbox('Importing a file'); const t = (body as { csv?: unknown } | null)?.csv; return this.changed(this.importCsv(t), 201); }
     if (path === '/api/restore') { if (this.demo) sandbox('Restoring a backup'); const c = this.restore(body); this.restoredSync = true; return this.changed(c); }
     if (path === '/api/erase') { if (this.demo) sandbox('Erasing the data'); this.erase(); return this.changed({ jobs: 0, events: 0 }); }
-    if (path === '/api/export.csv') { if (this.demo) sandbox('Downloading files'); return { status: 200, text: this.exportCsv(), type: 'text/csv', filename: 'jobledger.csv' }; }
-    if (path === '/api/backup') { if (this.demo) sandbox('Downloading files'); return { status: 200, text: JSON.stringify(this.backup()), type: 'application/json', filename: 'jobledger-backup.json' }; }
-    if (path === '/api/calendar.ics') { if (this.demo) sandbox('Downloading files'); return { status: 200, text: this.calendar(null), type: 'text/calendar', filename: 'jobledger-follow-ups.ics' }; }
+    if (path === '/api/export.csv') { if (this.demo) sandbox('Downloading files'); return { status: 200, text: this.exportCsv(), type: 'text/csv', filename: downloadName('export', this.today(), this.d.jobs.length) }; }
+    if (path === '/api/backup') { if (this.demo) sandbox('Downloading files'); return { status: 200, text: JSON.stringify(this.backup()), type: 'application/json', filename: downloadName('backup', this.today(), this.d.jobs.length) }; }
+    if (path === '/api/calendar.ics') { if (this.demo) sandbox('Downloading files'); return { status: 200, text: this.calendar(null), type: 'text/calendar', filename: calendarName(null, this.today()) }; }
     const m = /^\/api\/jobs\/(\d+)(\/.*)?$/.exec(path);
     if (!m) throw new Missing();
     const id = Number(m[1]), rest = m[2] ?? '';
@@ -892,7 +988,7 @@ export class Engine {
     if (rest === '/close') return this.changed(this.close(id, (body as { reason?: unknown } | null)?.reason));
     if (rest === '/reopen') { const r = this.row(id); return this.changed(r.closed_reason !== null ? this.move(id, r.stage) : this.getJob(id)); }
     if (rest === '/match') return { status: 200, json: this.matchJob(id) };
-    if (rest === '/calendar.ics') { if (this.demo) sandbox('Downloading files'); return { status: 200, text: this.calendar(id), type: 'text/calendar', filename: `jobledger-follow-up-${id}.ics` }; }
+    if (rest === '/calendar.ics') { if (this.demo) sandbox('Downloading files'); return { status: 200, text: this.calendar(id), type: 'text/calendar', filename: calendarName(id, this.today()) }; }
     if (rest === '/rewrite') {
       if (this.demo) throw new Bad('Wording suggestions need the phone app or the full app, with your own API key.');
       return this.rewrite(id, (headers.get('x-anthropic-key') ?? '').trim(), body);
@@ -908,7 +1004,19 @@ export class Engine {
     if ((s = /^\/contacts\/(\d+)$/.exec(rest))) {
       const c = this.sub(this.d.contacts, id, Number(s[1]), 'contact');
       if (method === 'DELETE') this.d.contacts = this.d.contacts.filter((x) => x !== c);
-      else { Object.assign(c, this.contactFields(body, true)); this.touch(this.row(id)); }
+      else {
+        const f = this.contactFields(body, true), email = f.email?.toLowerCase();
+        // Issue #483: editing an email to one another contact on the same job already uses would
+        // leave two rows for one person. Refuse it whole, before the contact is touched, with the
+        // same words the Python service (Tracker.update_contact) answers; keeping the contact's own
+        // email or clearing it still goes through. The twin of update_contact in jobledger/service.py.
+        if (email) {
+          const taken = this.d.contacts.find((x) => x.id !== c.id && x.job_id === id && x.email.trim().toLowerCase() === email);
+          if (taken) throw new Bad(`That email is already on ${taken.name}`);
+        }
+        Object.assign(c, f);
+        this.touch(this.row(id));
+      }
       return this.changed(this.getJob(id));
     }
     if (rest === '/prep') { this.addPrep(id, (body as { text?: unknown } | null)?.text); return this.changed(this.getJob(id), 201); }

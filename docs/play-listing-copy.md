@@ -14,6 +14,10 @@ not the PWA (item 13 requirement).
 
 Track job applications end to end: pipeline, follow-ups, and resume matching — all on your device.
 
+## Promo line
+
+Keep your job search on your phone: track applications, follow-ups, and resume matches privately.
+
 ## Full description
 
 **Your job search, kept on your phone — not on someone else's server.**
@@ -35,6 +39,12 @@ applications live in the app on your device, and nothing leaves it except what y
 **Free and Pro.** Free covers the full pipeline, matching, backup/restore, and calendar export for up
 to 20 tracked applications (closed jobs count). One **$12.99** purchase unlocks unlimited
 applications, forever — no subscription.
+
+## What's new (v1)
+
+Track applications across a five-stage pipeline, set follow-up dates, compare a resume with a job
+posting, and keep interview prep, contacts, and notes together. Back up or restore your data from a
+file.
 
 ## Data safety (PROVISIONAL — regenerate from the final Play build)
 
