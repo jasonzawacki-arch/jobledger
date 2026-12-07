@@ -135,6 +135,63 @@ class PlayListingCopy(unittest.TestCase):
             self.fail(f"docs/play-listing-copy.md mentions a subscription without negating it: ...{before}{m.group(0)}...")
 
 
+@functools.lru_cache(maxsize=None)
+def pro_module():
+    """Transpile src/pro.ts and evaluate it, so the gate messages are the exact strings the app ships."""
+    script = r"""
+const ts = require('typescript');
+const fs = require('fs');
+const js = ts.transpileModule(fs.readFileSync('src/pro.ts', 'utf8'),
+  { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText;
+const mod = { exports: {} };
+new Function('exports', 'module', js)(mod.exports, mod);
+const m = mod.exports;
+process.stdout.write(JSON.stringify({
+  label: m.PRO_PRICE_LABEL,
+  price: m.PRO_PRICE_USD,
+  gate: m.gateMessage('play', false, m.FREE_JOB_CAP),
+  import_: m.importGateMessage('play', false, m.FREE_JOB_CAP - 1, 3),
+  restore: m.restoreGateMessage('play', false, m.FREE_JOB_CAP + 5),
+}));
+"""
+    out = subprocess.run(["node", "-e", script], cwd=ROOT, capture_output=True, text=True, check=True)
+    return json.loads(out.stdout)
+
+
+class ProPriceLabel(unittest.TestCase):
+    """The Pro price lives in one label that every gate message carries (Issue #1201). A price change
+    updates PRO_PRICE_LABEL alone, and src holds exactly one dollar-and-digit literal — the label — so
+    no message can be left showing the old amount to a paying customer."""
+
+    def test_each_message_carries_the_label(self):
+        built = pro_module()
+        self.assertTrue(built["label"], "src/pro.ts must export PRO_PRICE_LABEL")
+        for name, human in (("gate", "gateMessage"), ("import_", "importGateMessage"), ("restore", "restoreGateMessage")):
+            self.assertIsNotNone(built[name], f"{human} should return a message past the free cap")
+            self.assertIn(built["label"], built[name], f"{human} must carry PRO_PRICE_LABEL")
+
+    def test_message_wording_is_unchanged(self):
+        built = pro_module()
+        self.assertIn(f"{built['label']} — to keep adding jobs.", built["gate"])
+        self.assertIn(f"{built['label']} — to import it all.", built["import_"])
+        self.assertIn(f"needs Pro, {built['label']}.", built["restore"])
+
+    def test_label_matches_the_price_constant(self):
+        built = pro_module()
+        self.assertEqual(
+            built["label"], f"${built['price']:.2f} once, unlimited",
+            "PRO_PRICE_LABEL must read exactly as PRO_PRICE_USD formatted, so a price change cannot land in one and miss the other",
+        )
+
+    def test_src_holds_exactly_one_dollar_literal(self):
+        found = []
+        for path in sorted((ROOT / "src").rglob("*.ts")):
+            for m in re.finditer(r"\$[0-9]", path.read_text(encoding="utf-8")):
+                found.append((path.relative_to(ROOT).as_posix(), m.group(0)))
+        self.assertEqual(len(found), 1, f"expected exactly one $<digit> literal across src/*.ts, found {found}")
+        self.assertEqual(found[0][0], "src/pro.ts", "the one price literal must live in src/pro.ts")
+
+
 class Static:
     """Serves a folder like a Capacitor host would: plain files, nothing else (no /api)."""
 
