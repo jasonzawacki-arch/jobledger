@@ -83,13 +83,15 @@ class DriveFile {
     const r = await (await this.call(`${API}/drive/v3/files?spaces=appDataFolder&q=${q}&fields=files(id)&orderBy=modifiedTime desc`)).json();
     return (r.files && r.files[0] && r.files[0].id) || null;
   }
-  async read(id: string): Promise<SyncFile | null> {
+  /** Throws when the body is not a sync file: a damaged copy must never be read as "no file", or the upload replaces it. */
+  async read(id: string): Promise<SyncFile> {
     const r = await this.call(`${API}/drive/v3/files/${id}?alt=media`);
+    let body: unknown = null;
     try {
-      return (await r.json()) as SyncFile;
-    } catch (e) {
-      return null;
-    }
+      body = await r.json();
+    } catch (e) {}
+    if (!body || typeof body !== 'object') throw new Error('The copy of your data in Google Drive could not be read, so nothing was synced. Try Sync again in a few minutes.');
+    return body as SyncFile;
   }
   async write(id: string | null, body: SyncFile): Promise<string> {
     const json = JSON.stringify(body);

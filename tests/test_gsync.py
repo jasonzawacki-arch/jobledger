@@ -3,8 +3,8 @@ not offered without a client ID or in the demo, turn on, jobs sync between devic
 records from two devices with the same id are renumbered on the first Combine (each to an id no other record in
 that table or in Drive holds, even with 300 conflicting events, Issue #507), restored child records get distinct
 ids so an unrelated remote item at the same small id cannot replace them, conflicting edits resolve per-record
-last-writer-wins (ties go to the remote copy, as mergeItems() implements), and expired access shows a Sync
-button. Skipped when Playwright or the built files are missing.
+last-writer-wins (ties go to the remote copy, as mergeItems() implements), expired access shows a Sync
+button, and a Drive copy that is truncated or empty stops the sync with a message and is never overwritten. Skipped when Playwright or the built files are missing.
 
 Standalone-run prerequisite: the demo check in test_not_offered_without_client_id_or_in_demo loads
 `demo/` served next to the phone app, and that folder only exists after `python preview/build_preview.py`
@@ -28,6 +28,7 @@ CORS = {"access-control-allow-origin": "*", "access-control-allow-headers": "aut
 class FakeDrive:
     def __init__(self):
         self.files = {}
+        self.writes = 0  # uploads (create or overwrite) the app sent to Drive
 
     def items(self):
         f = [x for x in self.files.values() if x["name"] == "jobledger-sync.json"]
@@ -35,8 +36,11 @@ class FakeDrive:
 
     def seed(self, items):
         """Put the sync file in the fake Drive as another device left it."""
-        self.files["f0"] = {"name": "jobledger-sync.json",
-                            "body": json.dumps({"app": "jobledger", "version": 1, "at": 0, "items": items})}
+        self.seed_body(json.dumps({"app": "jobledger", "version": 1, "at": 0, "items": items}))
+
+    def seed_body(self, body):
+        """Put the sync file in the fake Drive with this exact body (a half-written or empty copy, say)."""
+        self.files["f0"] = {"name": "jobledger-sync.json", "body": body}
 
     def route(self, route):
         req = route.request
@@ -56,9 +60,11 @@ class FakeDrive:
             return route.fulfill(status=200, headers={**CORS, "content-type": "application/json"}, body=self.files[m.group(1)]["body"])
         m = re.match(r"^/upload/drive/v3/files/([^/]+)$", u.path)
         if m and req.method == "PATCH":
+            self.writes += 1
             self.files[m.group(1)]["body"] = req.post_data
             return j({"id": m.group(1)})
         if u.path == "/upload/drive/v3/files" and req.method == "POST":
+            self.writes += 1
             b = re.search(r"boundary=(\S+)", req.headers["content-type"]).group(1)
             parts = [p for p in req.post_data.split("--" + b) if p.strip() and p.strip() != "--"]
             meta = json.loads(parts[0].split("\r\n\r\n", 1)[1].strip())
@@ -683,6 +689,37 @@ class GoogleDriveSync(unittest.TestCase):
         self.assertEqual(a.evaluate("window.__gsi"), before + 1)
         self.assertIn("Initech", [v["v"]["company"] for k, v in self.drive.items().items() if k.startswith("jobs:") and v["v"]])
         self.assertNotIn("tok", a.evaluate("JSON.stringify(localStorage)"))
+        self.assertEqual(self.errors, [])
+
+    def test_unreadable_drive_copy_stops_sync_and_is_not_overwritten(self):
+        # A Drive copy cut off mid-write, or left empty, is not "no file": the sync shows why it stopped and
+        # uploads nothing, so changes that only another device holds are not replaced by this device's items.
+        full = json.dumps({"app": "jobledger", "version": 1, "at": 0, "items": {
+            "jobs:9001": {"t": 2000000000000, "v": self.job_record(9001, "Remote Co", 2000000000000)}}})
+        for label, body in [("truncated", full[: len(full) // 2]), ("empty", "")]:
+            with self.subTest(label):
+                self.drive = FakeDrive()
+                self.drive.seed_body(body)
+                a = self.device()
+                self.add(a, "Acme")
+                self.turn_on(a)
+                panel = a.inner_text("section:has(h3:text('Sync with Google Drive'))")
+                self.assertIn("could not be read", panel)
+                self.assertEqual(self.drive.writes, 0)
+                self.assertEqual(self.drive.files["f0"]["body"], body)
+                self.assertIn("Acme", self.board(a))
+                self.assertEqual(self.errors, [])
+
+    def test_valid_drive_copy_is_read_and_not_rewritten_when_devices_agree(self):
+        a = self.device()
+        self.add(a, "Acme")
+        self.turn_on(a)  # no file yet: the first sync creates it
+        self.assertEqual(self.drive.writes, 1)
+        self.set_remote("jobs:9001", 2000000000000, self.job_record(9001, "Remote Co", 2000000000000))
+        self.sync_now(a)  # reads the valid copy, takes the remote job, and has nothing new to upload
+        self.assertIn("Remote Co", self.board(a))
+        self.assertEqual(self.drive.writes, 1)
+        self.assertIn("jobs:9001", self.drive.items())
         self.assertEqual(self.errors, [])
 
 
