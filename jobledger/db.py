@@ -125,6 +125,7 @@ class Database:
         self.lock = threading.RLock()
         try:
             self.conn.execute("PRAGMA foreign_keys = ON")
+            self.version()  # refuse a newer app's file before WAL mode rewrites its header
             if path != ":memory:":
                 self.conn.execute("PRAGMA journal_mode = WAL")
             self.migrate()
@@ -133,11 +134,17 @@ class Database:
             self.conn.close()  # e.g. a database from a newer version: do not leave the file open
             raise
 
-    def migrate(self) -> None:
+    def version(self) -> int:
+        """The file's schema version; raises if a newer JobLedger wrote it."""
         with self.lock:
             v = self.conn.execute("PRAGMA user_version").fetchone()[0]
             if v > SCHEMA_VERSION:
                 raise RuntimeError(f"Database is from a newer JobLedger (schema {v}). Update the app.")
+            return v
+
+    def migrate(self) -> None:
+        with self.lock:
+            v = self.version()
             for i in range(v, SCHEMA_VERSION):
                 self.conn.executescript("BEGIN;" + SCHEMA[i] + f"PRAGMA user_version = {i + 1};COMMIT;")
 
