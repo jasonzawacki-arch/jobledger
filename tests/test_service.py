@@ -3,7 +3,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-import csv, datetime as dt, io, json, unittest, zoneinfo
+import csv, datetime as dt, io, json, sqlite3, unittest, zoneinfo
 from jobledger.db import Database
 from jobledger.service import DAY, NotFound, Tracker, ValidationError, download_name
 from jobledger.reminders import details, interview_details, _posting_line
@@ -671,3 +671,70 @@ class Extras(unittest.TestCase):
         self.assertEqual(len(got["prep"]), len(t.get_job(j["id"])["prep"]))
         snap["contacts"][0]["job_id"] = 999
         with self.assertRaises(ValidationError): t2.restore(snap)
+
+
+class FailingWrite:
+    """Stands in for the connection and makes one statement fail the way a full disk or a locked file does."""
+    def __init__(self, conn, statement):
+        self._conn, self._statement = conn, statement
+
+    def execute(self, sql, *args):
+        if self._statement in sql:
+            raise sqlite3.OperationalError("database or disk is full")
+        return self._conn.execute(sql, *args)
+
+    def __getattr__(self, name):
+        return getattr(self._conn, name)
+
+
+class WriteAtomicity(unittest.TestCase):
+    """Issue #1166: a write and its event are one transaction. If the event fails, the row stays as it was."""
+
+    def _failing(self, t, statement, call):
+        real = t.db.conn
+        t.db.conn = FailingWrite(real, statement)
+        try:
+            with self.assertRaises(sqlite3.OperationalError):
+                call()
+        finally:
+            t.db.conn = real
+
+    def test_a_failed_event_write_leaves_the_job_exactly_as_it_was(self):
+        t, _ = make()
+        jid = t.add_job({"company": "Acme", "title": "Cook", "stage": 1})["id"]
+        cases = {
+            "move": lambda: t.move(jid, 2),
+            "close": lambda: t.close(jid, "rejected"),
+            "add_note": lambda: t.add_note(jid, "Called them"),
+        }
+        for name, call in cases.items():
+            with self.subTest(method=name):
+                before = t.get_job(jid)
+                self._failing(t, "INSERT INTO events", call)
+                self.assertEqual(t.get_job(jid), before)
+        self.assertEqual(t.get_job(jid)["stage"], 1)
+        self.assertIsNone(t.get_job(jid)["closed_reason"])
+
+    def test_a_failed_touch_leaves_the_contact_writes_as_they_were(self):
+        t, _ = make()
+        jid = t.add_job({"company": "Acme", "title": "Cook", "stage": 1})["id"]
+        cid = t.add_contact(jid, {"name": "Dana", "email": "dana@example.com"})["contacts"][0]["id"]
+        cases = {
+            "add_contact": lambda: t.add_contact(jid, {"name": "Lee", "email": "lee@example.com"}),
+            "update_contact": lambda: t.update_contact(jid, cid, {"name": "Dana Q"}),
+        }
+        for name, call in cases.items():
+            with self.subTest(method=name):
+                before = t.get_job(jid)
+                self._failing(t, "UPDATE jobs SET updated_at", call)
+                self.assertEqual(t.get_job(jid), before)
+
+    def test_a_failed_checklist_write_leaves_the_checklist_as_it_was(self):
+        t, _ = make()
+        jid = t.add_job({"company": "Acme", "title": "Cook", "stage": 1})["id"]
+        iid = t.add_prep(jid, "Read the posting")["prep"][0]["id"]
+        before = t.get_job(jid)
+        self._failing(t, "INSERT INTO prep_items", lambda: t.add_prep(jid, "Bring references"))
+        self.assertEqual(t.get_job(jid), before)
+        self._failing(t, "UPDATE prep_items", lambda: t.set_prep_done(jid, iid, True))
+        self.assertEqual(t.get_job(jid), before)
