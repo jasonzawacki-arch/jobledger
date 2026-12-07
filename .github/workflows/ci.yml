@@ -27,7 +27,7 @@ jobs:
       - uses: actions/setup-python@v6
         with: { python-version: "${{ matrix.python }}", cache: pip }
       - run: pip install -r requirements.txt
-      - run: python -m unittest tests.test_service tests.test_api tests.test_rewrite tests.test_eval tests.test_main tests.test_posting tests.test_matcher -v
+      - run: python -m unittest tests.test_service tests.test_api tests.test_rewrite tests.test_eval tests.test_main tests.test_posting tests.test_matcher tests.test_flat_surfaces tests.test_focus_contrast tests.test_move_guards tests.test_phone_toolbar tests.test_store_connections tests.test_resume_limit tests.test_ci_coverage -v
   browser:
     runs-on: ubuntu-24.04
     steps:
@@ -46,4 +46,4 @@ jobs:
             ms-playwright-${{ runner.os }}-
       - run: playwright install --with-deps chromium
       - run: python preview/build_preview.py
-      - run: python -m unittest tests.test_ui tests.test_phone tests.test_matcher_parity tests.test_gsync tests.test_play -v
+      - run: python -m unittest tests.test_ui tests.test_phone tests.test_matcher_parity tests.test_gsync tests.test_play tests.test_contact_row tests.test_engine_csv tests.test_engine_parity tests.test_engine_search tests.test_haptics tests.test_phone_import tests.test_gsync_shipped tests.test_update tests.test_util_tile -v

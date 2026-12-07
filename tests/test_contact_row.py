@@ -80,8 +80,8 @@ class ContactRow(unittest.TestCase):
     """The row as the job view actually draws it. It reuses tests/test_ui.py's browser harness (one
     Playwright setup for the run, not a second one) without inheriting its test methods."""
 
-    setUpClass = UI.setUpClass
-    tearDownClass = UI.tearDownClass
+    setUpClass = classmethod(UI.setUpClass.__func__)
+    tearDownClass = classmethod(UI.tearDownClass.__func__)
     setUp = UI.setUp
     tearDown = UI.tearDown
     page = UI.page
