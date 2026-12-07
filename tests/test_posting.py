@@ -196,5 +196,55 @@ class Addresses(unittest.TestCase):
         self.assertEqual(r["fields"]["company"], "Initech")
 
 
+def raw(body: bytes, ctype="text/html"):
+    return lambda url: (200, {"content-type": ctype}, body)
+
+
+CAFE_HEAD = "<html><head>{meta}<title>Café Zürich</title></head><body>ok</body></html>"
+
+
+class Charset(unittest.TestCase):
+    def test_meta_charset_when_header_has_none(self):
+        body = CAFE_HEAD.format(meta='<meta charset="windows-1252">').encode("cp1252")
+        _, text = p.fetch("https://x.example/", raw(body), PUBLIC)
+        self.assertIn("<title>Café Zürich</title>", text)
+
+    def test_http_equiv_charset_when_header_has_none(self):
+        meta = '<meta http-equiv="Content-Type" content="text/html; charset=windows-1252">'
+        body = CAFE_HEAD.format(meta=meta).encode("cp1252")
+        _, text = p.fetch("https://x.example/", raw(body), PUBLIC)
+        self.assertIn("<title>Café Zürich</title>", text)
+
+    def test_utf8_bom_is_stripped(self):
+        body = b"\xef\xbb\xbf" + CAFE_HEAD.format(meta="").encode("utf-8")
+        _, text = p.fetch("https://x.example/", raw(body), PUBLIC)
+        self.assertFalse(text.startswith("\ufeff"))
+        self.assertIn("<title>Café Zürich</title>", text)
+
+    def test_header_charset_only(self):
+        body = CAFE_HEAD.format(meta="").encode("cp1252")
+        _, text = p.fetch("https://x.example/", raw(body, "text/html; charset=windows-1252"), PUBLIC)
+        self.assertIn("<title>Café Zürich</title>", text)
+
+    def test_quoted_header_charset(self):
+        body = CAFE_HEAD.format(meta="").encode("cp1252")
+        _, text = p.fetch("https://x.example/", raw(body, 'text/html; charset="windows-1252"'), PUBLIC)
+        self.assertIn("<title>Café Zürich</title>", text)
+
+    def test_unknown_charset_falls_back_to_utf8(self):
+        body = CAFE_HEAD.format(meta="").encode("utf-8")
+        _, text = p.fetch("https://x.example/", raw(body, "text/html; charset=no-such-enc"), PUBLIC)
+        self.assertIn("<title>Café Zürich</title>", text)
+        body = CAFE_HEAD.format(meta='<meta charset="no-such-enc">').encode("utf-8")
+        _, text = p.fetch("https://x.example/", raw(body), PUBLIC)
+        self.assertIn("<title>Café Zürich</title>", text)
+
+    def test_meta_past_2048_bytes_is_ignored(self):
+        pad = "<!-- " + "x" * 2100 + " -->"
+        body = ("<html><head>" + pad + '<meta charset="windows-1252"><title>Café</title>').encode("utf-8")
+        _, text = p.fetch("https://x.example/", raw(body), PUBLIC)
+        self.assertIn("Café", text)  # read as UTF-8 because the meta tag was out of reach
+
+
 if __name__ == "__main__":
     unittest.main()
