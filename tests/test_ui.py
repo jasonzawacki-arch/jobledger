@@ -643,6 +643,9 @@ class UI(unittest.TestCase):
         self.assertIn("scheduled for", pg.inner_text(".tl"))
         pg.click("[data-go=board]")
         self.assertIn("2:30", pg.inner_text(".card:has-text('Initech') .pill"))  # card shows the next interview
+        for n in (2, 3):  # the weekly chart waits for three applications (#473)
+            self.assertEqual(self.s.call("POST", "/api/jobs", {"company": "Extra %d" % n, "title": "Analyst", "stage": 1})[0], 201)
+        pg.reload(); pg.wait_for_selector(".board")
         pg.click("[data-view=pulse]")
         pg.wait_for_selector("text=Applications per week")
         self.assertEqual(pg.locator(".weeks .wk").count(), 8)
@@ -651,6 +654,16 @@ class UI(unittest.TestCase):
         pg.click("[data-del-interview]")
         pg.wait_for_selector("text=No interviews scheduled yet.")
         self.assertEqual(self.errors, [])
+
+    def restore_with_old_application(self, jobs, events):
+        """Restore these jobs plus one applied 20 weeks ago: it lifts the total to the three the weekly
+        chart waits for (#473) without appearing in its eight weeks."""
+        import datetime as dt
+        stamp = int((dt.datetime.now(dt.timezone.utc) - dt.timedelta(weeks=20)).timestamp())
+        old = {**jobs[0], "id": 90, "company": "Old Co", "created_at": stamp, "stage_changed_at": stamp, "updated_at": stamp}
+        status = self.s.call("POST", "/api/restore", {"app": "jobledger", "version": 1, "jobs": jobs + [old],
+                             "events": events + [{"id": 90, "job_id": 90, "at": stamp, "kind": "created", "text": "Applied."}]})[0]
+        self.assertEqual(status, 200)
 
     def test_pulse_weekly_comparison_line(self):
         import datetime as dt
@@ -666,7 +679,7 @@ class UI(unittest.TestCase):
                          "posted_on": "", "description": "", "stage": 1, "max_stage": 1, "closed_reason": None,
                          "follow_up_on": None, "stage_changed_at": stamp, "created_at": stamp, "updated_at": stamp, "source": ""})
             events.append({"id": i, "job_id": i, "at": stamp, "kind": "created", "text": "Applied."})
-        self.s.call("POST", "/api/restore", {"app": "jobledger", "version": 1, "jobs": jobs, "events": events})
+        self.restore_with_old_application(jobs, events)
         pg.click("[data-view=pulse]")
         pg.wait_for_selector(".weeks")
         self.assertIn("1 application this week, 1 last week.", pg.inner_text("section:has(h3:text('Applications per week'))"))
@@ -677,7 +690,7 @@ class UI(unittest.TestCase):
         events[1]["at"] = jobs[1]["created_at"]
         jobs.append({**jobs[1], "id": 3, "company": "Last Week Co 2"})
         events.append({**events[1], "id": 3, "job_id": 3})
-        self.s.call("POST", "/api/restore", {"app": "jobledger", "version": 1, "jobs": jobs, "events": events})
+        self.restore_with_old_application(jobs, events)
         pg.reload()
         pg.click("[data-view=pulse]")
         panel = pg.inner_text("section:has(h3:text('Applications per week'))")
@@ -687,7 +700,7 @@ class UI(unittest.TestCase):
             job["created_at"] = int(dt.datetime.combine(previous_monday, dt.time(12), dt.timezone.utc).timestamp())
             job["stage_changed_at"] = job["created_at"]
             events[index - 1]["at"] = job["created_at"]
-        self.s.call("POST", "/api/restore", {"app": "jobledger", "version": 1, "jobs": jobs, "events": events})
+        self.restore_with_old_application(jobs, events)
         pg.reload()
         pg.click("[data-view=pulse]")
         self.assertIn("1 application this week, 2 last week.", pg.inner_text("section:has(h3:text('Applications per week'))"))
@@ -711,7 +724,7 @@ class UI(unittest.TestCase):
                          "posted_on": "", "description": "", "stage": 1, "max_stage": 1, "closed_reason": None,
                          "follow_up_on": None, "stage_changed_at": stamp, "created_at": stamp, "updated_at": stamp, "source": ""})
             events.append({"id": i, "job_id": i, "at": stamp, "kind": "created", "text": "Applied."})
-        self.s.call("POST", "/api/restore", {"app": "jobledger", "version": 1, "jobs": jobs, "events": events})
+        self.restore_with_old_application(jobs, events)
         pg.reload()
         pg.click("[data-view=pulse]")
         pg.wait_for_selector(".weeks")
