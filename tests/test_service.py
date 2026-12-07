@@ -3,7 +3,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-import csv, datetime as dt, io, json, unittest, zoneinfo
+import csv, datetime as dt, io, json, sqlite3, unittest, zoneinfo
 from jobledger.db import Database
 from jobledger.service import DAY, NotFound, Tracker, ValidationError, download_name
 from jobledger.reminders import details, interview_details, _posting_line
@@ -365,6 +365,22 @@ class Interviews(unittest.TestCase):
         for item in t.get_job(j["id"])["prep"]: t.set_prep_done(j["id"], item["id"], True)
         self.assertEqual(row(), (3, 3))  # all done
 
+    def test_upcoming_window_is_wall_clock_and_minute_exact(self):
+        # Issue #1164: the window ends on the same wall time `days` days on, through a clock change, and an
+        # interview is over once its wall-clock end has passed. The phone's upcoming() cuts the same way.
+        ny = zoneinfo.ZoneInfo("America/New_York")
+        db = Database()
+        self.addCleanup(db.close)
+        now = [dt.datetime(2027, 3, 14, 1, 0, tzinfo=ny).timestamp()]  # 01:00 New York, before the 02:00 spring-forward
+        t = Tracker(db, lambda: now[0], tz=ny)
+        j = t.add_job({"company": "Acme", "title": "Analyst", "stage": 1})["id"]
+        for starts_at, minutes in (("2027-03-15T01:00", 30), ("2027-03-15T01:01", 30), ("2027-03-14T01:30", 60)):
+            t.add_interview(j, {"starts_at": starts_at, "minutes": minutes})
+        # the cutoff is 01:00 on the 15th, to the minute: on it is in, a minute past is out; 01:30 on the 14th is still ahead
+        self.assertEqual([u["starts_at"] for u in t.upcoming_interviews(days=1)], ["2027-03-14T01:30", "2027-03-15T01:00"])
+        now[0] = dt.datetime(2027, 3, 14, 3, 0, tzinfo=ny).timestamp()  # after the change: 01:30 ended at 02:30 on the wall
+        self.assertEqual([u["starts_at"] for u in t.upcoming_interviews(days=1)], ["2027-03-15T01:00", "2027-03-15T01:01"])
+
     def test_upcoming_interview_pauses_the_nudge(self):
         t, c = make()
         j = t.add_job({"company": "A", "title": "x", "stage": 1})
@@ -671,3 +687,70 @@ class Extras(unittest.TestCase):
         self.assertEqual(len(got["prep"]), len(t.get_job(j["id"])["prep"]))
         snap["contacts"][0]["job_id"] = 999
         with self.assertRaises(ValidationError): t2.restore(snap)
+
+
+class FailingWrite:
+    """Stands in for the connection and makes one statement fail the way a full disk or a locked file does."""
+    def __init__(self, conn, statement):
+        self._conn, self._statement = conn, statement
+
+    def execute(self, sql, *args):
+        if self._statement in sql:
+            raise sqlite3.OperationalError("database or disk is full")
+        return self._conn.execute(sql, *args)
+
+    def __getattr__(self, name):
+        return getattr(self._conn, name)
+
+
+class WriteAtomicity(unittest.TestCase):
+    """Issue #1166: a write and its event are one transaction. If the event fails, the row stays as it was."""
+
+    def _failing(self, t, statement, call):
+        real = t.db.conn
+        t.db.conn = FailingWrite(real, statement)
+        try:
+            with self.assertRaises(sqlite3.OperationalError):
+                call()
+        finally:
+            t.db.conn = real
+
+    def test_a_failed_event_write_leaves_the_job_exactly_as_it_was(self):
+        t, _ = make()
+        jid = t.add_job({"company": "Acme", "title": "Cook", "stage": 1})["id"]
+        cases = {
+            "move": lambda: t.move(jid, 2),
+            "close": lambda: t.close(jid, "rejected"),
+            "add_note": lambda: t.add_note(jid, "Called them"),
+        }
+        for name, call in cases.items():
+            with self.subTest(method=name):
+                before = t.get_job(jid)
+                self._failing(t, "INSERT INTO events", call)
+                self.assertEqual(t.get_job(jid), before)
+        self.assertEqual(t.get_job(jid)["stage"], 1)
+        self.assertIsNone(t.get_job(jid)["closed_reason"])
+
+    def test_a_failed_touch_leaves_the_contact_writes_as_they_were(self):
+        t, _ = make()
+        jid = t.add_job({"company": "Acme", "title": "Cook", "stage": 1})["id"]
+        cid = t.add_contact(jid, {"name": "Dana", "email": "dana@example.com"})["contacts"][0]["id"]
+        cases = {
+            "add_contact": lambda: t.add_contact(jid, {"name": "Lee", "email": "lee@example.com"}),
+            "update_contact": lambda: t.update_contact(jid, cid, {"name": "Dana Q"}),
+        }
+        for name, call in cases.items():
+            with self.subTest(method=name):
+                before = t.get_job(jid)
+                self._failing(t, "UPDATE jobs SET updated_at", call)
+                self.assertEqual(t.get_job(jid), before)
+
+    def test_a_failed_checklist_write_leaves_the_checklist_as_it_was(self):
+        t, _ = make()
+        jid = t.add_job({"company": "Acme", "title": "Cook", "stage": 1})["id"]
+        iid = t.add_prep(jid, "Read the posting")["prep"][0]["id"]
+        before = t.get_job(jid)
+        self._failing(t, "INSERT INTO prep_items", lambda: t.add_prep(jid, "Bring references"))
+        self.assertEqual(t.get_job(jid), before)
+        self._failing(t, "UPDATE prep_items", lambda: t.set_prep_done(jid, iid, True))
+        self.assertEqual(t.get_job(jid), before)
