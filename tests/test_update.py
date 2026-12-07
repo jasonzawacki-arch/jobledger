@@ -9,6 +9,7 @@ Run against the phone build (dist/app), which is one of the builds that still ch
 feed; the Play build returns before any request (Issue #405, covered in tests/test_play.py).
 Skipped when Playwright or the built files are missing."""
 import functools, http.server, json, re, threading, unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -16,6 +17,8 @@ APP = ROOT / "dist" / "app"
 # A regex route pattern, not a glob: the glob form did not match the feed URL in
 # this environment (the unmocked request escaped to the network and failed).
 RELEASES_RE = re.compile(r"api\.github\.com/repos/jasonzawacki-arch/jobledger/releases")
+# The fake clock's start for the deadline test (Issue #846); any fixed instant works.
+CLOCK_START = datetime(2026, 12, 7, 12, 0, 0, tzinfo=timezone.utc)
 from tests._browser import browser_required, sync_playwright
 
 
@@ -67,17 +70,23 @@ class UpdatePrompt(unittest.TestCase):
         self.ctx = self.browser.new_context(viewport={"width": 390, "height": 844}, service_workers="block")
         self.feed = []          # mutable: a test can swap what the mocked feed returns
         self.feed_hits = 0
-        self.feed_mode = "json"  # "json" | "http500" | "abort"
+        self.feed_mode = "json"  # "json" | "http500" | "abort" | "hang"
 
     def tearDown(self):
         self.ctx.close()
 
-    def open(self):
+    def open(self, fake_clock=False):
         pg = self.ctx.new_page()
         pg.on("pageerror", lambda e: self.errors.append(str(e)))
+        if fake_clock:
+            # Issue #846: a frozen clock, so the 10 s feed deadline fires only when the test says so.
+            pg.clock.install(time=CLOCK_START)
+            pg.clock.pause_at(CLOCK_START + timedelta(seconds=1))
 
         def handle(route):
             self.feed_hits += 1
+            if self.feed_mode == "hang":
+                return  # never answered: the request stays pending until the page gives up
             if self.feed_mode == "abort":
                 route.abort()
             elif self.feed_mode == "http500":
@@ -207,6 +216,33 @@ class UpdatePrompt(unittest.TestCase):
         pg.wait_for_timeout(900)
         self.assertEqual(self.feed_hits, hits_after_first,
                          "a second launch the same day must not re-fetch the feed")
+
+    def test_hung_feed_gives_up_at_the_deadline_and_keeps_the_cache(self):
+        # Issue #846: a feed that never answers (captive portal, dead mobile link) must not
+        # hold the check open. At the 10 s deadline the request is aborted, the same as an
+        # offline failure: the revalidated cached release is shown and the cache is untouched.
+        self.feed = [release("v0.2.0")]
+        first = self.open()
+        first.wait_for_selector(".update-banner", timeout=5000)
+        cached_before = first.evaluate("localStorage.getItem('jobledger.update.cached')")
+        self.assertIsNotNone(cached_before)
+        first.evaluate("localStorage.removeItem('jobledger.update.lastCheck')")  # the next launch is a new day's check
+
+        self.feed_mode = "hang"
+        self.feed_hits = 0
+        pg = self.open(fake_clock=True)
+        pg.wait_for_timeout(300)  # let the launch check issue its request
+        self.assertEqual(self.feed_hits, 1, "the launch check makes exactly one feed request")
+        pg.clock.run_for(9_000)
+        self.assertIsNone(pg.query_selector(".update-banner"),
+                          "the check must still be waiting before the deadline")
+        pg.clock.run_for(1_000)  # the 10 s deadline passes
+        pg.wait_for_selector(".update-banner", timeout=5000)
+        self.assertIn("0.2.0", pg.inner_text(".update-banner"))
+        self.assertEqual(pg.evaluate("localStorage.getItem('jobledger.update.cached')"), cached_before,
+                         "a timed-out check must leave the cached release untouched")
+        self.assertEqual(self.feed_hits, 1)
+        self.assertFalse(self.errors, self.errors)
 
     def test_empty_feed_stays_silent(self):
         self.feed = []  # the repo's real state today: zero releases
