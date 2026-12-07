@@ -13,10 +13,7 @@ SHOTS = os.environ.get("JL_SHOTS")
 # the day the row is read on, so their boundaries can be proven without a browser — via the same
 # tools/ts_eval harness tests/test_engine_parity.py uses to drive a TypeScript helper from Python.
 NODE = shutil.which("node")
-try:
-    from playwright.sync_api import sync_playwright
-except ImportError:  # pragma: no cover
-    sync_playwright = None
+from tests._browser import browser_required, sync_playwright
 
 from tests.test_api import Server
 
@@ -106,7 +103,7 @@ class ContactedAgoHelper(unittest.TestCase):
         self.assertIsNone(got[1])
 
 
-@unittest.skipUnless(sync_playwright and DIST.exists(), "needs playwright and `npm run build`")
+@browser_required(DIST)
 class UI(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -233,6 +230,35 @@ class UI(unittest.TestCase):
         pg.click("[data-delete]"); pg.click("[data-delete-yes]")
         pg.wait_for_selector(".board")
         self.assertEqual(pg.locator(".card").count(), 0)
+        self.assertEqual(self.errors, [])
+
+    def test_job_deleted_behind_the_page_clears_the_view(self):
+        # Issue #1192: the job view is open, the job is deleted through the API, then a reload runs.
+        pg = self.page()
+        self.add(pg, "Gone Co", "Analyst")
+        pg.click(".card >> text=Gone Co")
+        pg.wait_for_selector(".hero h2")
+        self.assertEqual(self.s.call("DELETE", "/api/jobs/%d" % self.listed("Gone Co")["id"])[0], 204)
+        pg.evaluate("window.dispatchEvent(new Event('jobledger:data'))")
+        pg.wait_for_selector(".board")
+        pg.wait_for_selector("#toast >> text=That job is gone.")
+        self.assertEqual(pg.locator(".hero h2").count(), 0)
+        self.assertNotIn("Gone Co", pg.inner_text(".board"))
+        self.assertEqual(self.errors, [])
+
+    def test_note_on_a_deleted_job_says_it_is_gone(self):
+        # Issue #1192: a save on a stale job view answers a plain sentence, never a raw 404 error.
+        pg = self.page()
+        self.add(pg, "Gone Co", "Analyst")
+        pg.click(".card >> text=Gone Co")
+        pg.wait_for_selector(".hero h2")
+        self.assertEqual(self.s.call("DELETE", "/api/jobs/%d" % self.listed("Gone Co")["id"])[0], 204)
+        pg.fill("[data-note-form] textarea[name=text]", "Called them")
+        pg.click("[data-note-form] button")
+        pg.wait_for_selector("#toast >> text=That job is gone.")
+        self.assertNotIn("Not found", pg.inner_text("#toast"))
+        self.assertEqual(pg.locator(".hero h2").count(), 0)
+        pg.wait_for_selector(".board")
         self.assertEqual(self.errors, [])
 
     def test_closed_job_reads_as_no_response_everywhere(self):
@@ -1644,6 +1670,48 @@ class UI(unittest.TestCase):
         self.assertAlmostEqual(add_rect["left"], tb_rect["left"], delta=2)
         self.assertAlmostEqual(add_rect["right"], tb_rect["right"], delta=2)
         self.assertGreaterEqual(add_rect["height"], 48, "Add job is a 48px target")
+        self.assertEqual(self.errors, [])
+        pg.context.close()
+
+    def test_w3_strip_and_due_badge_above_the_fold_at_360x740(self):
+        # DESIGN W3 (glance test): the pipeline reads in two seconds, so on the cover screen the
+        # stage strip and the due badge end above the fold at 360x740 with 12 jobs and one follow-up
+        # due. Nothing in the default state may push them below 740: the board hint sits under the
+        # strip (it cannot push it), no banner is up by default, and an update banner that does
+        # appear sits above the view and must still leave the strip above the fold.
+        for i in range(12):
+            body = {"company": "Fold Co %d" % i, "title": "Role", "stage": i % 2}  # a new job starts at Saved or Applied
+            if i == 0:
+                body["follow_up_on"] = "2020-01-01"  # overdue, so it counts as due
+            _, raw = self.s.call("POST", "/api/jobs", body)
+            self.s.call("POST", "/api/jobs/%d/move" % json.loads(raw)["id"], {"stage": i % 5})
+        pg = self.page(w=360, h=740)
+
+        def bottom(sel):
+            return pg.evaluate("(s) => { const e = document.querySelector(s); return e ? e.getBoundingClientRect().bottom : Infinity; }", sel)
+
+        badge = "[data-view=pulse] .tabcount"
+        self.assertEqual(pg.locator(".board-hint").count(), 1, "the hint is up in the default state")
+        self.assertEqual(pg.locator(".banner").count(), 0, "no banner in the default state")
+        self.assertEqual(pg.inner_text(badge), "1")
+        self.assertLessEqual(bottom(".strip"), 740, "stage strip ends below the fold")
+        self.assertLessEqual(bottom(badge), 740, "due badge ends below the fold")
+        # the update banner is inserted above #view (app.ts renderUpdateBanner); it must not push
+        # the strip or the badge below the fold
+        pg.evaluate("""() => {
+          const b = document.createElement('div');
+          b.className = 'banner update-banner';
+          b.innerHTML = '<span>Update available</span><button class="update-dismiss" type="button">×</button>';
+          document.querySelector('.wrap').insertBefore(b, document.getElementById('view'));
+        }""")
+        self.assertLessEqual(bottom(".strip"), 740, "update banner pushes the strip below the fold")
+        self.assertLessEqual(bottom(badge), 740, "update banner pushes the due badge below the fold")
+        # opening a card retires the board hint, and the strip stays where it was
+        pg.click(".cardbody")
+        pg.wait_for_selector(".hero")
+        pg.click("[data-go=board]")
+        self.assertEqual(pg.locator(".board-hint").count(), 0)
+        self.assertLessEqual(bottom(".strip"), 740)
         self.assertEqual(self.errors, [])
         pg.context.close()
 
