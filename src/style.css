@@ -71,6 +71,18 @@ h1, h2, h3 { font-family: var(--display); margin: 0; letter-spacing: -0.015em; t
 
 /* board */
 .board { display: grid; grid-template-columns: repeat(5, minmax(220px, 1fr)); gap: 12px; overflow-x: auto; padding: 2px 2px 10px; }
+/* Issue #471 (DESIGN W4 / SPEC U-2): between the phone board (560px and below, one stage at a
+   time) and the full desktop row (901px and up, five columns), a Fold unfolded or a small tablet
+   has no room for five 220px columns. The board wraps here instead of scrolling sideways: auto-fit
+   lays two or three full columns per row and the remaining stages drop to a second row, so every
+   card stays readable. The stage strip keeps switching the board (its tiles stay a 44px target);
+   tokens only, no colours or glass of its own. */
+@media (min-width: 561px) and (max-width: 900px) {
+  .board { grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); overflow: visible; }
+  .strip div { min-height: 44px; }
+  .strip div[data-jump] { cursor: pointer; }
+  .strip div[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); border-top-color: var(--c); }
+}
 .col { background: var(--panel-2); border: 1px solid var(--line); border-radius: 14px; padding: 10px; display: flex; flex-direction: column; gap: 9px; min-width: 0; min-height: 190px; transition: background 0.15s, border-color 0.15s; }
 .col.over { border-color: var(--accent); background: var(--accent-soft); }
 .col h3 { font-size: 14px; display: flex; align-items: center; gap: 8px; padding: 2px 4px 2px; }
@@ -289,8 +301,11 @@ a.btn:not(.job-link) { color: var(--ink); } a.btn { display: inline-flex; align-
 @media (max-width: 560px) { .firstrun .btn.pri { min-height: 48px; padding-inline: 20px; } }
 
 /* Issue #212: the Data tab's last-backup line and its calm one-line reminder. The panel's own
-   gap spaces them, so neither carries the hint paragraph's bottom margin. */
-.panel .backup-when, .panel .backup-remind { margin: 0; }
+   gap spaces them, so neither carries the hint paragraph's bottom margin. Issue #474: the same
+   line now carries the job count, contact count and file name, and “No backup yet” before the
+   first one — the file name may be long, so it wraps instead of widening the panel. */
+.panel .backup-when, .panel .backup-none, .panel .backup-remind { margin: 0; }
+.panel .backup-when { overflow-wrap: anywhere; }
 
 /* Issue #67: the prep checklist row is one 48px tap target at phone widths (the label wraps the
    whole row, so a tap anywhere on it toggles the box) with a 24px box inside; above 560px the row

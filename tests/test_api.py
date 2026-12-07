@@ -1,6 +1,7 @@
-import json, re, threading, time, unittest, urllib.error, urllib.request
+import http.client, json, re, tempfile, threading, time, unittest, urllib.error, urllib.request
+from pathlib import Path
 import uvicorn
-from jobledger.api import make_app
+from jobledger.api import MAX_BODY, make_app
 
 
 class Server:
@@ -55,6 +56,48 @@ class Api(unittest.TestCase):
         self.assertEqual(j(c("POST", "/api/restore", snap))[0], 200)
         self.assertEqual(c("DELETE", f"/api/jobs/{i}")[0], 204)
         self.assertEqual(c("GET", f"/api/jobs/{i}")[0], 404)
+
+    def raw_post(self, headers, chunks=()):
+        """A POST whose headers and body are sent exactly as given, for size limits urllib cannot express."""
+        conn = http.client.HTTPConnection("127.0.0.1", int(self.s.base.rsplit(":", 1)[1]), timeout=10)
+        try:
+            conn.putrequest("POST", "/api/restore", skip_accept_encoding=True)
+            for k, v in headers.items(): conn.putheader(k, v)
+            conn.endheaders()
+            try:
+                for chunk in chunks: conn.send(chunk)
+            except OSError:
+                pass  # the server may answer and close before the rest of an oversized body is sent
+            r = conn.getresponse()
+            return r.status, json.loads(r.read() or b"null")
+        finally:
+            conn.close()
+
+    def test_body_over_limit_declared_is_refused_unread(self):
+        # The declared size alone is enough: no body bytes are sent, and the 413 still comes back.
+        st, out = self.raw_post({"Content-Type": "application/json", "Content-Length": str(MAX_BODY + 1)})
+        self.assertEqual((st, out), (413, {"error": "Request is too large"}))
+
+    def test_body_over_limit_streamed_is_refused(self):
+        # No Content-Length: the server must count the chunks as they arrive and stop at the limit.
+        piece = b" " * 100_000
+        def chunks():
+            sent = 0
+            while sent < MAX_BODY + 1:
+                sent += len(piece)
+                yield b"%x\r\n%s\r\n" % (len(piece), piece)
+            yield b"0\r\n\r\n"
+        st, out = self.raw_post({"Content-Type": "application/json", "Transfer-Encoding": "chunked"}, chunks())
+        self.assertEqual((st, out), (413, {"error": "Request is too large"}))
+
+    def test_body_exactly_at_limit_still_works(self):
+        # A valid backup padded with trailing spaces to exactly MAX_BODY bytes is accepted by /api/restore.
+        snap = j(self.s.call("GET", "/api/backup"))[1]
+        raw = json.dumps(snap).encode()
+        padded = raw + b" " * (MAX_BODY - len(raw))
+        self.assertEqual(len(padded), MAX_BODY)
+        st, out = self.raw_post({"Content-Type": "application/json", "Content-Length": str(MAX_BODY)}, [padded])
+        self.assertEqual(st, 200)
 
     def test_resume_and_match(self):
         c = self.s.call
@@ -229,6 +272,27 @@ class SearchAndCalendar(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertIn(b"Initech", raw); self.assertNotIn(b"Hooli", raw)
 
+    def test_download_names_carry_the_local_day_and_type(self):
+        # Issue #1041: every download names its file with the local day and sends the type that matches
+        # it, so a phone browser saves a .ics, .csv or .json rather than a bare name or text/plain.
+        from jobledger.service import calendar_name, download_name
+        c = self.s.call
+        today = self.s.app.state.tracker._today()
+        _, a = j(c("POST", "/api/jobs", {"company": "Globex", "title": "Clerk", "stage": 1}))
+        jobs = len(json.loads(c("GET", "/api/backup")[1])["jobs"])
+        cases = [
+            (f"/api/jobs/{a['id']}/calendar.ics", "text/calendar", calendar_name(a["id"], today)),
+            ("/api/calendar.ics", "text/calendar", calendar_name(None, today)),
+            ("/api/export.csv", "text/csv", download_name("export", today, jobs)),
+            ("/api/backup", "application/json", download_name("backup", today, jobs)),
+        ]
+        for path, ctype, name in cases:
+            with self.subTest(path=path):
+                with urllib.request.urlopen(urllib.request.Request(self.s.base + path)) as r:
+                    self.assertTrue(r.headers["Content-Type"].startswith(ctype), r.headers["Content-Type"])
+                    self.assertEqual(r.headers["Content-Disposition"], f'attachment; filename="{name}"')
+                    self.assertRegex(name, r"\d{4}-\d{2}-\d{2}")
+
 
 class PostingAndInterviews(unittest.TestCase):
     def test_posting_endpoint_and_interviews(self):
@@ -292,5 +356,144 @@ class PhoneAppOrigins(unittest.TestCase):
             make_app(origins=["https://me.github.io"])
 
 
+class AssetRoute(unittest.TestCase):
+    """The catch-all `/{name}` is the only route that reads files; it must serve the listed assets and nothing else."""
+    ASSETS = {"manifest.webmanifest": "application/manifest+json", "sw.js": "text/javascript", "icon-192.png": "image/png",
+              "icon-512.png": "image/png", "icon-maskable-512.png": "image/png"}
+    REFUSED = ["/secret.txt", "/sw-phone.js", "/index.html", "/%2e%2e%2fsecret.txt", "/..%2fjobledger%2fapi.py"]
+
+    def site(self, token=None):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        d = Path(tmp.name)
+        (d / "index.html").write_text("<!doctype html>home")
+        for name in self.ASSETS: (d / name).write_bytes(b"asset:" + name.encode())
+        (d / "secret.txt").write_bytes(b"TOP-SECRET")
+        s = Server(static_dir=str(d), token=token)
+        self.addCleanup(s.stop)
+        return s
+
+    def no_redirects(self, s, path):
+        """(status, headers, body) for a GET that is not followed to another address."""
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *a, **kw): return None
+        opener = urllib.request.build_opener(NoRedirect)
+        try:
+            with opener.open(s.base + path) as r: return r.status, r.headers, r.read()
+        except urllib.error.HTTPError as e: return e.code, e.headers, e.read()
+
+    def check_assets_and_refusals(self, s):
+        # Starlette answers a trailing slash with a 307 to the bare name (redirect_slashes), not a 404. The redirect
+        # carries no file content and points at the same public asset, so it is written down here as current behaviour.
+        status, headers, body = self.no_redirects(s, "/manifest.webmanifest/")
+        self.assertEqual(status, 307)
+        self.assertEqual(headers["Location"].rsplit("/", 1)[-1], "manifest.webmanifest")
+        self.assertEqual(body, b"")
+        for name, media in self.ASSETS.items():
+            with urllib.request.urlopen(s.base + "/" + name) as r:
+                self.assertEqual(r.status, 200, name)
+                self.assertEqual(r.headers["Content-Type"].split(";")[0], media, name)
+                self.assertEqual(r.headers["Cache-Control"], "no-cache", name)
+                self.assertEqual(r.read(), b"asset:" + name.encode(), name)
+        for path in self.REFUSED:
+            status, _, body = self.no_redirects(s, path)
+            self.assertEqual(status, 404, path)
+            self.assertNotIn(b"TOP-SECRET", body, path)  # no file content leaks, whatever the message says
+            self.assertNotIn(b"asset:", body, path)
+            self.assertNotIn(b"<!doctype html>home", body, path)
+            self.assertNotIn(b"def make_app", body, path)
+
+    def test_listed_assets_serve_and_everything_else_is_404(self):
+        self.check_assets_and_refusals(self.site())
+
+    def test_same_rules_with_a_token(self):
+        s = self.site(token="s3cret")
+        self.check_assets_and_refusals(s)
+        # Assets stay public with a token set; the API stays gated.
+        self.assertEqual(s.call("GET", "/api/jobs")[0], 401)
+        self.assertEqual(s.call("GET", "/api/jobs", token="s3cret")[0], 200)
+
+
+class EveryWriteRouteRefusesOddBodies(unittest.TestCase):
+    """Walks the route table, so a new write route that forgets the object check answers 400/404, never a 500."""
+
+    # Routes that answer 2xx to a body that is not an object, by method and path, with the reason.
+    # Neither handler reads the body, so there is nothing to refuse.
+    ALLOWED_2XX = {
+        ("POST", "/api/jobs/{id}/reopen"): "reopens the job without reading the body",
+        ("POST", "/api/jobs/{id}/prep/defaults"): "adds the default checklist without reading the body",
+    }
+    BODIES = [[], 5, "x", None, {"x": []}]
+
+    @classmethod
+    def setUpClass(cls):
+        cls.s = Server()
+        c = cls.s.call
+        job = j(c("POST", "/api/jobs", {"company": "Acme", "title": "Analyst"}))[1]
+        cls.ids = {"id": job["id"]}
+        cls.ids["contacts"] = j(c("POST", f"/api/jobs/{job['id']}/contacts", {"name": "Dana"}))[1]["contacts"][0]["id"]
+        cls.ids["interviews"] = j(c("POST", f"/api/jobs/{job['id']}/interviews", {"starts_at": "2031-05-06T10:00"}))[1]["interviews"][0]["id"]
+        cls.ids["prep"] = j(c("POST", f"/api/jobs/{job['id']}/prep", {"text": "Read the posting"}))[1]["prep"][0]["id"]
+
+    @classmethod
+    def tearDownClass(cls): cls.s.stop()
+
+    def fill(self, path):
+        """The route with a real job id and a real contact, interview or checklist id in each slot."""
+        path = path.replace("{id}", str(self.ids["id"]))
+        return re.sub(r"/(contacts|interviews|prep)/\{sid\}", lambda m: f"/{m.group(1)}/{self.ids[m.group(1)]}", path)
+
+    def test_every_write_route_refuses_odd_bodies_with_a_400_or_404(self):
+        seen, covered = 0, set()
+        for route in self.s.app.routes:
+            for method in sorted(set(getattr(route, "methods", None) or ()) & {"POST", "PUT", "PATCH"}):
+                seen += 1
+                key = (method, route.path)
+                for body in self.BODIES:
+                    with self.subTest(method=method, path=route.path, body=body):
+                        st, raw = self.s.call(method, self.fill(route.path), raw=json.dumps(body).encode())
+                        self.assertNotEqual(st, 500, f"{method} {route.path} crashed on {body!r}")
+                        if key in self.ALLOWED_2XX:
+                            covered.add(key)
+                        if 200 <= st < 300:
+                            # Only an object body may succeed (unknown fields are ignored), or an allow-listed route.
+                            self.assertTrue(isinstance(body, dict) or key in self.ALLOWED_2XX,
+                                            f"{method} {route.path} answered {st} to {body!r}")
+                            continue
+                        self.assertIn(st, (400, 404), f"{method} {route.path} answered {st}")
+                        self.assertIsInstance(json.loads(raw).get("error"), str)
+        self.assertGreater(seen, 0)
+        self.assertEqual(set(self.ALLOWED_2XX) - covered, set(), "allow-list names a route that no longer exists")
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class BlockingWorkLeavesTheLoopFree(unittest.TestCase):
+    """Issue #1153: a slow import (or restore, backup, export, search, pulse) runs in a worker thread,
+    so the phone's other requests are still answered while it works."""
+
+    def test_health_answers_while_a_slow_import_runs(self):
+        s = Server()
+        self.addCleanup(s.stop)
+        tracker = s.app.state.tracker
+        real = tracker.import_csv
+        started = threading.Event()
+
+        def slow(text):
+            started.set()
+            time.sleep(0.5)
+            return real(text)
+        tracker.import_csv = slow
+        done = {}
+        th = threading.Thread(target=lambda: done.update(res=s.call("POST", "/api/import", {"csv": "company,title\nAcme,Analyst\n"})))
+        th.start()
+        self.assertTrue(started.wait(2))
+        t0 = time.monotonic()
+        st, _ = s.call("GET", "/api/health")
+        took = time.monotonic() - t0
+        th.join(5)
+        self.assertEqual(st, 200)
+        self.assertLess(took, 0.2)
+        self.assertEqual(done["res"][0], 201)

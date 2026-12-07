@@ -1,17 +1,19 @@
 """Browser tests: drive the real UI against a real server. Skipped when Playwright or the built UI is missing."""
-import json, os, re, sys, tempfile, unittest
+import json, os, re, shutil, subprocess, sys, tempfile, unittest
 from pathlib import Path
 
 # `python3 tests/test_ui.py` puts tests/ (not the repo root) on sys.path; add the root so
 # `from tests.test_api import Server` resolves the same way it does under unittest discover.
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
 
-DIST = Path(__file__).resolve().parent.parent / "dist" / "index.html"
+DIST = ROOT / "dist" / "index.html"
 SHOTS = os.environ.get("JL_SHOTS")
-try:
-    from playwright.sync_api import sync_playwright
-except ImportError:  # pragma: no cover
-    sync_playwright = None
+# Issue #596: the contact row's "how long ago" words are a pure function of the stored day and
+# the day the row is read on, so their boundaries can be proven without a browser — via the same
+# tools/ts_eval harness tests/test_engine_parity.py uses to drive a TypeScript helper from Python.
+NODE = shutil.which("node")
+from tests._browser import browser_required, sync_playwright
 
 from tests.test_api import Server
 
@@ -52,7 +54,56 @@ def utc_stamp(pg, y, mo, d, h, mi):
     return dt.datetime(y, mo, d, h, mi, tzinfo=zoneinfo.ZoneInfo(tz)).astimezone(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
 
-@unittest.skipUnless(sync_playwright and DIST.exists(), "needs playwright and `npm run build`")
+@unittest.skipUnless(NODE, "needs node")
+class ContactedAgoHelper(unittest.TestCase):
+    """Issue #596: the words a contact row shows are a pure function of the stored day and the
+    day the row is read on, so a fixed clock pins every boundary of the rule without a browser —
+    today, yesterday, the 2-to-30-day window, the switch to the date beyond it, the year on a
+    previous-year day, a future day, and a blank one."""
+
+    CASES = [
+        ["2026-12-04", "2026-12-04"],  # 0 days
+        ["2026-12-03", "2026-12-04"],  # 1 day
+        ["2026-12-02", "2026-12-04"],  # 2 days
+        ["2026-11-04", "2026-12-04"],  # 30 days — still a count
+        ["2026-11-03", "2026-12-04"],  # 31 days — the date instead
+        ["2025-10-12", "2026-12-04"],  # a previous-year day names its year
+        ["2026-12-10", "2026-12-04"],  # a future day is the date, never a negative count
+        ["", "2026-12-04"],            # a blank day says nothing
+    ]
+
+    def _call(self, cases):
+        out = subprocess.run(
+            [NODE, str(ROOT / "tools" / "ts_eval.mjs"), str(ROOT / "src" / "util.ts"), "contactedAgo"],
+            input=json.dumps(cases), capture_output=True, text=True, timeout=120, cwd=ROOT,
+        )
+        if out.returncode:
+            raise AssertionError(out.stderr)
+        return json.loads(out.stdout)
+
+    def test_word_changes_at_every_boundary(self):
+        got = self._call(self.CASES)
+        self.assertEqual(got[0], {"text": "Contacted today", "exact": "4 Dec 2026"})
+        self.assertEqual(got[1], {"text": "Contacted yesterday", "exact": "3 Dec 2026"})
+        self.assertEqual(got[2], {"text": "Contacted 2 days ago", "exact": "2 Dec 2026"})
+        self.assertEqual(got[3], {"text": "Contacted 30 days ago", "exact": "4 Nov 2026"})
+        # past 30 days the row shows the day itself, naming a previous year (like Issue #331)
+        self.assertEqual(got[4], {"text": "Last contacted 3 Nov", "exact": "3 Nov 2026"})
+        self.assertEqual(got[5], {"text": "Last contacted 12 Oct 2025", "exact": "12 Oct 2025"})
+        # a day still ahead reads as that day, never as a negative count
+        self.assertEqual(got[6], {"text": "Last contacted 10 Dec", "exact": "10 Dec 2026"})
+        # a blank or unreadable day gives null, and the row then says nothing about contact
+        self.assertIsNone(got[7])
+
+    def test_an_unreadable_day_is_blank_too(self):
+        # 'asDay' refuses a day the calendar rolls over (2026-02-30) the same way it refuses a blank
+        # one, so a bad stored value never produces words or arithmetic.
+        got = self._call([["2026-02-30", "2026-12-04"], ["not a date", "2026-12-04"]])
+        self.assertIsNone(got[0])
+        self.assertIsNone(got[1])
+
+
+@browser_required(DIST)
 class UI(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -179,6 +230,35 @@ class UI(unittest.TestCase):
         pg.click("[data-delete]"); pg.click("[data-delete-yes]")
         pg.wait_for_selector(".board")
         self.assertEqual(pg.locator(".card").count(), 0)
+        self.assertEqual(self.errors, [])
+
+    def test_job_deleted_behind_the_page_clears_the_view(self):
+        # Issue #1192: the job view is open, the job is deleted through the API, then a reload runs.
+        pg = self.page()
+        self.add(pg, "Gone Co", "Analyst")
+        pg.click(".card >> text=Gone Co")
+        pg.wait_for_selector(".hero h2")
+        self.assertEqual(self.s.call("DELETE", "/api/jobs/%d" % self.listed("Gone Co")["id"])[0], 204)
+        pg.evaluate("window.dispatchEvent(new Event('jobledger:data'))")
+        pg.wait_for_selector(".board")
+        pg.wait_for_selector("#toast >> text=That job is gone.")
+        self.assertEqual(pg.locator(".hero h2").count(), 0)
+        self.assertNotIn("Gone Co", pg.inner_text(".board"))
+        self.assertEqual(self.errors, [])
+
+    def test_note_on_a_deleted_job_says_it_is_gone(self):
+        # Issue #1192: a save on a stale job view answers a plain sentence, never a raw 404 error.
+        pg = self.page()
+        self.add(pg, "Gone Co", "Analyst")
+        pg.click(".card >> text=Gone Co")
+        pg.wait_for_selector(".hero h2")
+        self.assertEqual(self.s.call("DELETE", "/api/jobs/%d" % self.listed("Gone Co")["id"])[0], 204)
+        pg.fill("[data-note-form] textarea[name=text]", "Called them")
+        pg.click("[data-note-form] button")
+        pg.wait_for_selector("#toast >> text=That job is gone.")
+        self.assertNotIn("Not found", pg.inner_text("#toast"))
+        self.assertEqual(pg.locator(".hero h2").count(), 0)
+        pg.wait_for_selector(".board")
         self.assertEqual(self.errors, [])
 
     def test_closed_job_reads_as_no_response_everywhere(self):
@@ -332,7 +412,10 @@ class UI(unittest.TestCase):
         pg.click("[data-contact-form] button")
         pg.wait_for_selector("text=dana@example.com")
         self.assertEqual(pg.locator("a[href='mailto:dana@example.com']").count(), 1)
-        pg.click("[data-contacted]"); pg.wait_for_selector("text=last contact")
+        # Issue #596: stamping today puts "Contacted today" on the row.
+        pg.click("[data-contacted]")
+        pg.wait_for_selector("[data-contact-when]")
+        self.assertIn("Contacted today", pg.inner_text("[data-contact-when]"))
         pg.click("[data-prep-defaults]"); pg.wait_for_selector("[data-prep]")
         n = pg.locator("[data-prep]").count(); self.assertGreater(n, 3)
         pg.check("[data-prep] >> nth=0")
@@ -344,6 +427,59 @@ class UI(unittest.TestCase):
         self.assertIn("Hi Dana", body); self.assertIn("Peopleco", pg.input_value("[data-draft-subject]"))
         self.assertIn("mailto:dana@example.com", pg.get_attribute("a:has-text('Open in email app')", "href"))
         pg.click("[data-draft-close]")
+        self.assertEqual(self.errors, [])
+
+    def test_contact_row_reads_how_long_ago_in_words(self):
+        # Issue #596: a bare date makes the person do the arithmetic to know whether a recruiter is
+        # due a nudge. The row now says how long ago in words — 'Contacted today', 'Contacted 2 days
+        # ago', then the day itself ('Last contacted 12 Oct 2025') past 30 days — while the exact
+        # day stays on the row's title and is folded into its accessible name. A blank date shows
+        # nothing about contact, and the text holds the DESIGN floor of 13px.
+        import datetime as dt
+        pg = self.page()
+        today = dt.date.today()
+        two_days = (today - dt.timedelta(days=2)).isoformat()
+        prior = dt.date(today.year - 1, 10, 12)
+        self.add(pg, "Words Co", "Analyst")
+        pg.click(".card >> text=Words Co"); pg.wait_for_selector("[data-contact-form]")
+
+        def add_contact(name, when=None):
+            pg.fill("[data-contact-form] input[name=name]", name)
+            if when is not None:
+                pg.fill("[data-contact-form] input[name=last_contacted_on]", when)
+            pg.click("[data-contact-form] button[type=submit]")
+            pg.wait_for_selector("[data-contact-row]:has-text('%s')" % name)
+
+        add_contact("Blank Person")  # no last_contacted_on at all
+        add_contact("Today Person", today.isoformat())
+        add_contact("Two Days Person", two_days)
+        add_contact("Prior Year Person", prior.isoformat())
+
+        rows = pg.eval_on_selector_all("[data-contact-row]", """els => els.map((e) => {
+          const b = e.querySelector('b');
+          const w = e.querySelector('[data-contact-when]');
+          return {
+            name: b ? b.textContent.trim() : '',
+            text: w ? w.textContent.trim() : '',
+            title: w ? w.getAttribute('title') : null,
+            fontSize: w ? parseFloat(getComputedStyle(w).fontSize) || 0 : 0,
+          };
+        })""")
+        by = {r["name"]: r for r in rows}
+        # today
+        self.assertTrue(by["Today Person"]["text"].startswith("Contacted today"), by["Today Person"]["text"])
+        self.assertIsNotNone(by["Today Person"]["title"], "exact date must ride on the title")
+        self.assertIn("(%s)" % by["Today Person"]["title"], by["Today Person"]["text"], "exact date must reach the accessible name")
+        self.assertGreaterEqual(by["Today Person"]["fontSize"], 13, "contact row text floor")
+        # 2 days ago
+        self.assertIn("Contacted 2 days ago", by["Two Days Person"]["text"])
+        # past 30 days: the day itself, naming a previous year (as Issue #331 does)
+        self.assertIn("Last contacted 12 Oct %d" % prior.year, by["Prior Year Person"]["text"])
+        self.assertEqual(by["Prior Year Person"]["title"], "12 Oct %d" % prior.year)
+        self.assertIn("(12 Oct %d)" % prior.year, by["Prior Year Person"]["text"])
+        # a blank day shows nothing about contact
+        self.assertEqual(by["Blank Person"]["text"], "")
+        self.assertIsNone(by["Blank Person"]["title"])
         self.assertEqual(self.errors, [])
 
     def test_duplicate_contact_offers_open_without_saving(self):
@@ -805,6 +941,54 @@ class UI(unittest.TestCase):
         self.assertEqual(pg.locator(".backup-when").count(), 0)
         self.assertEqual(self.errors, [])
 
+    def test_backup_summary_line_and_copy(self):
+        # Issue #474: after a backup the person has a file and a toast and nothing durable that says
+        # what the file held. The Data tab keeps the job count, the people count and the file name
+        # beside the last-backup date, and Copy summary puts that one plain line on the clipboard so
+        # it can be pasted next to the file. Before the first backup the line says so and there is
+        # nothing to copy. The copied line is exactly the line on screen, and it never carries a job,
+        # a person, the resume or the API key.
+        pg = self.page()
+        pg.click("[data-view=data]")
+        pg.wait_for_selector("[data-backup]")
+        # before the first backup: one plain line, and no button to copy it
+        self.assertEqual(pg.inner_text("[data-backup-facts]"), "No backup yet")
+        self.assertEqual(pg.locator("[data-copy-backup]").count(), 0)
+        # a job with a person on it, and a resume on file that must never reach the copied line
+        pg.click("[data-view=board]")
+        self.add(pg, "Summary Co", "Analyst")
+        pg.click(".card >> text=Summary Co")
+        pg.wait_for_selector("[data-contact-form]")
+        pg.fill("[data-contact-form] input[name=name]", "Dana Lee")
+        pg.click("[data-contact-form] button")
+        pg.wait_for_selector("text=Dana Lee")
+        pg.click("[data-go=board]")
+        pg.click("[data-view=data]")
+        pg.fill("[data-resume-form] textarea", "- Secret resume line")
+        pg.click("[data-resume-form] button")
+        pg.wait_for_selector("#toast >> text=Resume saved.")
+        # after a backup the line names the date, the job count, the people count and the file
+        with pg.expect_download() as dl:
+            pg.click("[data-backup]")
+        name = dl.value.suggested_filename
+        self.assertRegex(name, r"^jobledger-backup-\d{4}-\d{2}-\d{2}-1job\.json$")
+        pg.wait_for_selector("[data-copy-backup]")
+        line = pg.inner_text("[data-backup-facts]")
+        self.assertTrue(line.startswith("Last backup: "), line)
+        self.assertIn("1 job", line)
+        self.assertIn("1 person", line)
+        self.assertIn(name, line)
+        # the copy goes through the clipboard API: spy on it so the assertion is about what we wrote,
+        # not about the test browser's clipboard permission, and prove it is the line on screen
+        pg.evaluate("() => { window.__copied = null; navigator.clipboard.writeText = (t) => { window.__copied = t; return Promise.resolve(); }; }")
+        pg.click("[data-copy-backup]")
+        pg.wait_for_selector("#toast >> text=Summary copied.")
+        copied = pg.evaluate("() => window.__copied")
+        self.assertEqual(copied, line)
+        for secret in ("Summary Co", "Analyst", "Dana", "Secret resume", "sk-ant"):
+            self.assertNotIn(secret, copied)
+        self.assertEqual(self.errors, [])
+
     def test_downloads_toast_their_result(self):
         # Issue #111: on a phone the tap alone gives no feedback, so both download handlers
         # have to confirm. A failed export must still show the server's error, not a success.
@@ -835,6 +1019,48 @@ class UI(unittest.TestCase):
         pg.set_input_files("[data-restore-file]", str(bad))
         pg.wait_for_selector(".err")
         self.assertEqual(pg.locator("[data-restore-yes]").count(), 0)
+
+    def test_restore_confirm_names_the_backup_before_replacing(self):
+        # Issue #488: with three similar backup files on a phone, the confirm step has to name
+        # which one this is before a stray tap replaces everything. It reads the file's own
+        # exported_at as the day it was saved ("Backup saved 3 Dec 2026"), says how many jobs
+        # and contacts it brings, and says what it replaces. A file saved before the field
+        # existed, or written with a value that is not a real time, is 'Backup of unknown
+        # date' — never a guessed day. Cancel takes the focus, so nothing is replaced until
+        # the second tap.
+        pg = self.page()
+        self.add(pg, "Current Co", "Analyst")
+        pg.click("[data-view=data]")
+
+        def pick(doc):
+            f = Path(tempfile.mkdtemp()) / "backup.json"
+            f.write_text(json.dumps(doc))
+            pg.set_input_files("[data-restore-file]", str(f))
+            pg.wait_for_selector("[data-restore-yes]")
+            return pg.inner_text("[data-restore-summary]")
+
+        # Local noon on 3 Dec 2026 in the browser's own zone: unambiguously that day everywhere.
+        stamp = pg.evaluate("() => Math.floor(new Date(2026, 11, 3, 12).getTime() / 1000)")
+        jobs = [{"id": i + 1, "company": "C%d" % (i + 1), "title": "Analyst"} for i in range(12)]
+        contacts = [{"name": "Person %d" % i} for i in range(4)]
+        summary = pick({"app": "jobledger", "version": 1, "exported_at": stamp, "jobs": jobs, "contacts": contacts})
+        self.assertIn("Backup saved 3 Dec 2026: 12 jobs, 4 contacts. This replaces your current 1 job.", summary)
+        # Cancel is the default focus, and nothing is replaced until the second tap
+        self.assertTrue(pg.evaluate("document.activeElement.matches('[data-restore-no]')"))
+        self.assertEqual([j["company"] for j in json.loads(self.s.call("GET", "/api/jobs")[1])], ["Current Co"])
+        pg.click("[data-restore-no]")
+        pg.wait_for_selector("[data-restore-yes]", state="detached")
+        self.assertEqual([j["company"] for j in json.loads(self.s.call("GET", "/api/jobs")[1])], ["Current Co"])
+
+        # A file without exported_at names no day, not a made-up one
+        summary = pick({"app": "jobledger", "version": 1, "jobs": jobs[:1], "contacts": []})
+        self.assertIn("Backup of unknown date: 1 job, 0 contacts. This replaces your current 1 job.", summary)
+        self.assertTrue(pg.evaluate("document.activeElement.matches('[data-restore-no]')"))
+
+        # A value that is not a Unix time in seconds is unknown too, never a guessed day
+        summary = pick({"app": "jobledger", "version": 1, "exported_at": "2026-12-03", "jobs": jobs[:1]})
+        self.assertTrue(summary.startswith("Backup of unknown date:"), summary)
+        self.assertEqual(self.errors, [])
 
     def test_rejected_restore_keeps_confirm_and_resets_input(self):
         # Issue #110: a restore the server rejects (here: a backup with no events array) used
@@ -1014,6 +1240,7 @@ class UI(unittest.TestCase):
         self.add_with_follow_up(pg, "Future Co", "Analyst", future.isoformat())
         pg.click(".card >> text=Future Co")
         pg.wait_for_selector("[data-next]")
+        self.assertTrue(pg.locator("[data-next]").evaluate("el => !!(el.compareDocumentPosition(document.querySelector('.hero')) & Node.DOCUMENT_POSITION_FOLLOWING)"))
         self.assertIn("Follow up %s" % self.week_name(pg, future), pg.inner_text("[data-next]"))
         self.assertEqual(pg.locator("[data-next] .pill").count(), 0)  # text, not a colour-only chip
         pg.click("[data-go=board]")
@@ -1446,6 +1673,48 @@ class UI(unittest.TestCase):
         self.assertEqual(self.errors, [])
         pg.context.close()
 
+    def test_w3_strip_and_due_badge_above_the_fold_at_360x740(self):
+        # DESIGN W3 (glance test): the pipeline reads in two seconds, so on the cover screen the
+        # stage strip and the due badge end above the fold at 360x740 with 12 jobs and one follow-up
+        # due. Nothing in the default state may push them below 740: the board hint sits under the
+        # strip (it cannot push it), no banner is up by default, and an update banner that does
+        # appear sits above the view and must still leave the strip above the fold.
+        for i in range(12):
+            body = {"company": "Fold Co %d" % i, "title": "Role", "stage": i % 2}  # a new job starts at Saved or Applied
+            if i == 0:
+                body["follow_up_on"] = "2020-01-01"  # overdue, so it counts as due
+            _, raw = self.s.call("POST", "/api/jobs", body)
+            self.s.call("POST", "/api/jobs/%d/move" % json.loads(raw)["id"], {"stage": i % 5})
+        pg = self.page(w=360, h=740)
+
+        def bottom(sel):
+            return pg.evaluate("(s) => { const e = document.querySelector(s); return e ? e.getBoundingClientRect().bottom : Infinity; }", sel)
+
+        badge = "[data-view=pulse] .tabcount"
+        self.assertEqual(pg.locator(".board-hint").count(), 1, "the hint is up in the default state")
+        self.assertEqual(pg.locator(".banner").count(), 0, "no banner in the default state")
+        self.assertEqual(pg.inner_text(badge), "1")
+        self.assertLessEqual(bottom(".strip"), 740, "stage strip ends below the fold")
+        self.assertLessEqual(bottom(badge), 740, "due badge ends below the fold")
+        # the update banner is inserted above #view (app.ts renderUpdateBanner); it must not push
+        # the strip or the badge below the fold
+        pg.evaluate("""() => {
+          const b = document.createElement('div');
+          b.className = 'banner update-banner';
+          b.innerHTML = '<span>Update available</span><button class="update-dismiss" type="button">×</button>';
+          document.querySelector('.wrap').insertBefore(b, document.getElementById('view'));
+        }""")
+        self.assertLessEqual(bottom(".strip"), 740, "update banner pushes the strip below the fold")
+        self.assertLessEqual(bottom(badge), 740, "update banner pushes the due badge below the fold")
+        # opening a card retires the board hint, and the strip stays where it was
+        pg.click(".cardbody")
+        pg.wait_for_selector(".hero")
+        pg.click("[data-go=board]")
+        self.assertEqual(pg.locator(".board-hint").count(), 0)
+        self.assertLessEqual(bottom(".strip"), 740)
+        self.assertEqual(self.errors, [])
+        pg.context.close()
+
     def test_phone_toolbar_at_390px(self):
         # Issue #76: same stacking rules hold at 390px, without injecting the Play-build-only counter.
         pg = self.page(w=390, h=800)
@@ -1656,7 +1925,7 @@ class UI(unittest.TestCase):
     def test_screenshots(self):
         from jobledger.__main__ import load_demo
         load_demo(self.s.app.state.tracker)
-        for name, w, h, sch in (("desktop-light", 1280, 900, "light"), ("desktop-dark", 1280, 900, "dark"), ("phone-dark", 390, 844, "dark")):
+        for name, w, h, sch in (("desktop-light", 1280, 900, "light"), ("desktop-dark", 1280, 900, "dark"), ("phone-dark", 390, 844, "dark"), ("phone-375-light", 375, 812, "light"), ("phone-375-dark", 375, 812, "dark")):
             pg = self.page(w, h, sch)
             pg.screenshot(path=f"{SHOTS}/{name}-board.png")
             pg.click("[data-open='1']"); pg.wait_for_selector(".hero")

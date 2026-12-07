@@ -3,7 +3,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-import csv, datetime as dt, io, json, unittest, zoneinfo
+import csv, datetime as dt, io, json, sqlite3, unittest, zoneinfo
 from jobledger.db import Database
 from jobledger.service import DAY, NotFound, Tracker, ValidationError, download_name
 from jobledger.reminders import details, interview_details, _posting_line
@@ -365,6 +365,22 @@ class Interviews(unittest.TestCase):
         for item in t.get_job(j["id"])["prep"]: t.set_prep_done(j["id"], item["id"], True)
         self.assertEqual(row(), (3, 3))  # all done
 
+    def test_upcoming_window_is_wall_clock_and_minute_exact(self):
+        # Issue #1164: the window ends on the same wall time `days` days on, through a clock change, and an
+        # interview is over once its wall-clock end has passed. The phone's upcoming() cuts the same way.
+        ny = zoneinfo.ZoneInfo("America/New_York")
+        db = Database()
+        self.addCleanup(db.close)
+        now = [dt.datetime(2027, 3, 14, 1, 0, tzinfo=ny).timestamp()]  # 01:00 New York, before the 02:00 spring-forward
+        t = Tracker(db, lambda: now[0], tz=ny)
+        j = t.add_job({"company": "Acme", "title": "Analyst", "stage": 1})["id"]
+        for starts_at, minutes in (("2027-03-15T01:00", 30), ("2027-03-15T01:01", 30), ("2027-03-14T01:30", 60)):
+            t.add_interview(j, {"starts_at": starts_at, "minutes": minutes})
+        # the cutoff is 01:00 on the 15th, to the minute: on it is in, a minute past is out; 01:30 on the 14th is still ahead
+        self.assertEqual([u["starts_at"] for u in t.upcoming_interviews(days=1)], ["2027-03-14T01:30", "2027-03-15T01:00"])
+        now[0] = dt.datetime(2027, 3, 14, 3, 0, tzinfo=ny).timestamp()  # after the change: 01:30 ended at 02:30 on the wall
+        self.assertEqual([u["starts_at"] for u in t.upcoming_interviews(days=1)], ["2027-03-15T01:00", "2027-03-15T01:01"])
+
     def test_upcoming_interview_pauses_the_nudge(self):
         t, c = make()
         j = t.add_job({"company": "A", "title": "x", "stage": 1})
@@ -391,6 +407,39 @@ class Interviews(unittest.TestCase):
         self.assertEqual(t.get_job(j["id"])["interviews"][0]["label"], "Panel")
         bad = json.loads(json.dumps(b)); bad["interviews"][0]["starts_at"] = "nope"
         with self.assertRaises(ValidationError): t.restore(bad)
+
+
+class InterviewCalendar(unittest.TestCase):
+    """Issue #1113: an interview's Google link and .ics event end at the right time, including when the
+    interview runs past midnight (the end rolls into the next day) or runs most of a day."""
+
+    def _tracker(self, tz=dt.timezone.utc):
+        t, c = make(tz=tz)
+        c.t = dt.datetime(2026, 12, 1, 12, tzinfo=dt.timezone.utc).timestamp()  # well before the interviews
+        j = t.add_job({"company": "Acme", "title": "Analyst", "stage": 1})
+        return t, j["id"]
+
+    def test_an_interview_at_2330_for_90_minutes_ends_the_next_day(self):
+        from urllib.parse import parse_qs, urlsplit
+        t, jid = self._tracker()
+        iv = t.add_interview(jid, {"starts_at": "2026-12-06T23:30", "minutes": 90, "label": "Final"})["interviews"][0]
+        self.assertEqual(parse_qs(urlsplit(iv["calendar_link"]).query)["dates"], ["20261206T233000/20261207T010000"])
+        self.assertIn("DTSTART:20261206T233000Z\r\nDTEND:20261207T010000Z\r\n", t.calendar(jid, "UTC"))
+        # New York is UTC-5 in December: 23:30 -> 04:30Z, 01:00 -> 06:00Z, both on the 7th
+        self.assertIn("DTSTART:20261207T043000Z\r\nDTEND:20261207T060000Z\r\n", t.calendar(jid, "America/New_York"))
+        # no zone known: the wall-clock times are written as "floating", so DTEND is the 7th at 01:00
+        floating, fid = self._tracker(tz=None)
+        floating.add_interview(fid, {"starts_at": "2026-12-06T23:30", "minutes": 90})
+        self.assertIn("DTEND:20261207T010000\r\n", floating.calendar(fid))
+
+    def test_a_600_minute_interview_at_0900_ends_the_same_day_at_1900(self):
+        from urllib.parse import parse_qs, urlsplit
+        t, jid = self._tracker()
+        iv = t.add_interview(jid, {"starts_at": "2026-12-06T09:00", "minutes": 600})["interviews"][0]
+        self.assertEqual(parse_qs(urlsplit(iv["calendar_link"]).query)["dates"], ["20261206T090000/20261206T190000"])
+        # 19:00 in New York is midnight UTC, so the zone-adjusted end is the next UTC day
+        ics = t.calendar(jid, "America/New_York")
+        self.assertIn("DTSTART:20261206T140000Z\r\nDTEND:20261207T000000Z\r\n", ics)
 
 
 class Source(unittest.TestCase):
@@ -514,6 +563,25 @@ class Extras(unittest.TestCase):
         self.assertEqual(len(t.add_contact(j["id"], {"name": "Also no email"})["contacts"]), 3)
         self.assertEqual(len(t.add_contact(other["id"], {"name": "Different job", "email": "dana@example.com"})["contacts"]), 1)
 
+    def test_contact_email_update_refuses_a_taken_email(self):
+        # Issue #483: a PATCH that would leave two rows for one person is refused with the same words
+        # in both engines, and the contact is left exactly as it was; keeping its own email or
+        # clearing it still goes through.
+        t, _ = make()
+        j = t.add_job({"company": "A", "title": "x"})
+        added = t.add_contact(j["id"], {"name": "Dana Ruiz", "email": "dana@example.com"})
+        cid = added["contacts"][0]["id"]
+        other = t.add_contact(j["id"], {"name": "Sam", "email": "sam@example.com"})["contacts"][1]["id"]
+        before = t.get_job(j["id"])
+        with self.assertRaises(ValidationError) as cm:
+            t.update_contact(j["id"], other, {"email": "  DANA@example.COM  "})
+        self.assertEqual(str(cm.exception), "That email is already on Dana Ruiz")
+        self.assertEqual(t.get_job(j["id"])["contacts"], before["contacts"])  # contact unchanged
+        # keeping the contact's own email, up to case, is not a duplicate of itself
+        self.assertEqual(t.update_contact(j["id"], cid, {"email": "DANA@example.com"})["contacts"][0]["email"], "DANA@example.com")
+        # clearing it is never a duplicate
+        self.assertEqual(t.update_contact(j["id"], other, {"email": ""})["contacts"][1]["email"], "")
+
     def test_prep_checklist(self):
         t, _ = make()
         j = t.add_job({"company": "A", "title": "x"})
@@ -619,3 +687,70 @@ class Extras(unittest.TestCase):
         self.assertEqual(len(got["prep"]), len(t.get_job(j["id"])["prep"]))
         snap["contacts"][0]["job_id"] = 999
         with self.assertRaises(ValidationError): t2.restore(snap)
+
+
+class FailingWrite:
+    """Stands in for the connection and makes one statement fail the way a full disk or a locked file does."""
+    def __init__(self, conn, statement):
+        self._conn, self._statement = conn, statement
+
+    def execute(self, sql, *args):
+        if self._statement in sql:
+            raise sqlite3.OperationalError("database or disk is full")
+        return self._conn.execute(sql, *args)
+
+    def __getattr__(self, name):
+        return getattr(self._conn, name)
+
+
+class WriteAtomicity(unittest.TestCase):
+    """Issue #1166: a write and its event are one transaction. If the event fails, the row stays as it was."""
+
+    def _failing(self, t, statement, call):
+        real = t.db.conn
+        t.db.conn = FailingWrite(real, statement)
+        try:
+            with self.assertRaises(sqlite3.OperationalError):
+                call()
+        finally:
+            t.db.conn = real
+
+    def test_a_failed_event_write_leaves_the_job_exactly_as_it_was(self):
+        t, _ = make()
+        jid = t.add_job({"company": "Acme", "title": "Cook", "stage": 1})["id"]
+        cases = {
+            "move": lambda: t.move(jid, 2),
+            "close": lambda: t.close(jid, "rejected"),
+            "add_note": lambda: t.add_note(jid, "Called them"),
+        }
+        for name, call in cases.items():
+            with self.subTest(method=name):
+                before = t.get_job(jid)
+                self._failing(t, "INSERT INTO events", call)
+                self.assertEqual(t.get_job(jid), before)
+        self.assertEqual(t.get_job(jid)["stage"], 1)
+        self.assertIsNone(t.get_job(jid)["closed_reason"])
+
+    def test_a_failed_touch_leaves_the_contact_writes_as_they_were(self):
+        t, _ = make()
+        jid = t.add_job({"company": "Acme", "title": "Cook", "stage": 1})["id"]
+        cid = t.add_contact(jid, {"name": "Dana", "email": "dana@example.com"})["contacts"][0]["id"]
+        cases = {
+            "add_contact": lambda: t.add_contact(jid, {"name": "Lee", "email": "lee@example.com"}),
+            "update_contact": lambda: t.update_contact(jid, cid, {"name": "Dana Q"}),
+        }
+        for name, call in cases.items():
+            with self.subTest(method=name):
+                before = t.get_job(jid)
+                self._failing(t, "UPDATE jobs SET updated_at", call)
+                self.assertEqual(t.get_job(jid), before)
+
+    def test_a_failed_checklist_write_leaves_the_checklist_as_it_was(self):
+        t, _ = make()
+        jid = t.add_job({"company": "Acme", "title": "Cook", "stage": 1})["id"]
+        iid = t.add_prep(jid, "Read the posting")["prep"][0]["id"]
+        before = t.get_job(jid)
+        self._failing(t, "INSERT INTO prep_items", lambda: t.add_prep(jid, "Bring references"))
+        self.assertEqual(t.get_job(jid), before)
+        self._failing(t, "UPDATE prep_items", lambda: t.set_prep_done(jid, iid, True))
+        self.assertEqual(t.get_job(jid), before)
