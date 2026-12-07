@@ -660,8 +660,7 @@ function syncPanel(): string {
    someone preparing a spreadsheet by hand cannot discover them (source and description were read
    but never named). The words sit beside the header names here so the two cannot drift apart one
    way; tests/test_ui.py holds this list to the columns the importer itself reads
-   (jobledger/service.py, src/engine/local.ts) the other way. furthest_stage is named too: the
-   app's own export writes it. */
+   (jobledger/service.py, src/engine/local.ts) the other way. */
 const IMPORT_COLUMNS: { header: string; plain: string; required?: boolean }[] = [
   { header: 'company', plain: 'company', required: true },
   { header: 'title', plain: 'title', required: true },
@@ -669,12 +668,12 @@ const IMPORT_COLUMNS: { header: string; plain: string; required?: boolean }[] = 
   { header: 'pay', plain: 'pay' },
   { header: 'url', plain: 'posting link' },
   { header: 'posted_on', plain: 'posted date' },
+  { header: 'applied_on', plain: 'date applied' },
   { header: 'source', plain: 'where you found it' },
   { header: 'description', plain: 'posting text' },
   { header: 'stage', plain: 'current stage' },
   { header: 'status', plain: 'status' },
   { header: 'follow_up_on', plain: 'follow-up date' },
-  { header: 'furthest_stage', plain: 'furthest stage' },
 ];
 function importHint(): string {
   const words = (required: boolean) => IMPORT_COLUMNS.filter((c) => !!c.required === required).map((c) => c.plain);

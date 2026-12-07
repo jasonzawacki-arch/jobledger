@@ -522,13 +522,11 @@ class UI(unittest.TestCase):
         self.assertEqual(set(IMPORT_LABELS), read, "the importer's error labels name every column it reads")
         plain = {
             "company": "company", "title": "title", "location": "location", "pay": "pay",
-            "url": "posting link", "posted_on": "posted date", "source": "where you found it",
+            "url": "posting link", "posted_on": "posted date", "applied_on": "date applied", "source": "where you found it",
             "description": "posting text", "stage": "current stage", "status": "status",
             "follow_up_on": "follow-up date",
-            # not read on import yet: the app's own export writes it (the round-trip item reads it)
-            "furthest_stage": "furthest stage",
         }
-        self.assertEqual(set(plain), read | {"furthest_stage"}, "the hint's columns and the importer's have drifted")
+        self.assertEqual(set(plain), read, "the hint's columns and the importer's have drifted")
         pg = self.page(w=390, h=800)
         pg.click("[data-view=data]")
         hint = pg.locator("[data-import-hint]")
