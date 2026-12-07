@@ -1,19 +1,23 @@
 """Google Drive sync in the phone app, against a stand-in for Google (sign-in and Drive are faked in the browser):
 not offered without a client ID or in the demo, turn on, jobs sync between devices both ways, deletes travel,
-records from two devices with the same id are renumbered on the first Combine, conflicting edits resolve
-per-record last-writer-wins (ties go to the remote copy, as mergeItems() implements), and expired access shows
-a Sync button, an unreadable Drive file aborts the sync without an upload, and a file deleted in Drive (404 on
-read or upload) is created again from this device. Skipped when Playwright or the built files are missing.
+records from two devices with the same id are renumbered on the first Combine (each to an id no other record in
+that table or in Drive holds, even with 300 conflicting events, Issue #507), restored child records get distinct
+ids so an unrelated remote item at the same small id cannot replace them, conflicting edits resolve per-record
+last-writer-wins (ties go to the remote copy, as mergeItems() implements), expired access shows a Sync
+button, a copy in Drive that does not parse stops the sync with a message and uploads nothing, and a sync file
+deleted in Drive (before or during a sync) is created again. Skipped when Playwright or the built files are missing.
 
 Standalone-run prerequisite: the demo check in test_not_offered_without_client_id_or_in_demo loads
 `demo/` served next to the phone app, and that folder only exists after `python preview/build_preview.py`
 (which itself needs `npm run build` first). Run `npm run build && python preview/build_preview.py` before
 running this module on its own. CI's browser job does exactly that, then runs this module with the others."""
-import json, os, re, unittest
+import json, os, re, sys, unittest
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # `tests` is importable when run as a script
 from tests.test_phone import APP, ROOT, Static, sync_playwright
+from tests._browser import browser_required
 
 FAKE_GSI = """window.google = { accounts: { oauth2: {
   initTokenClient(cfg) { return { requestAccessToken(o) { window.__gsi = (window.__gsi || 0) + 1;
@@ -25,16 +29,33 @@ CORS = {"access-control-allow-origin": "*", "access-control-allow-headers": "aut
 class FakeDrive:
     def __init__(self):
         self.files = {}
-        self.next_id = 1
-        self.gone_on_next_patch = False  # the next PATCH finds the file deleted, as a real Drive would answer
-
-    def remote_body(self):
-        f = [x for x in self.files.values() if x["name"] == "jobledger-sync.json"]
-        return f[0]["body"] if f else None
+        self.vanish_on_patch = False  # the next PATCH finds the file deleted, as if removed mid-sync
 
     def items(self):
         f = [x for x in self.files.values() if x["name"] == "jobledger-sync.json"]
         return json.loads(f[0]["body"])["items"] if f else {}
+
+    def raw(self):
+        """The sync file's exact bytes in the fake Drive, or None when it is gone."""
+        f = [x for x in self.files.values() if x["name"] == "jobledger-sync.json"]
+        return f[0]["body"] if f else None
+
+    def seed(self, items):
+        """Put the sync file in the fake Drive as another device left it."""
+        self.files["f0"] = {"name": "jobledger-sync.json",
+                            "body": json.dumps({"app": "jobledger", "version": 1, "at": 0, "items": items})}
+
+    def corrupt(self, body):
+        """Replace the sync file's bytes with something that does not parse, as a cut-off or garbled download."""
+        for f in self.files.values():
+            if f["name"] == "jobledger-sync.json":
+                f["body"] = body
+                return
+        raise AssertionError("no sync file in the fake Drive")
+
+    def delete_sync_file(self):
+        """Delete the sync file in the fake Drive, as if the user removed it from Drive."""
+        self.files = {k: f for k, f in self.files.items() if f["name"] != "jobledger-sync.json"}
 
     def route(self, route):
         req = route.request
@@ -56,8 +77,8 @@ class FakeDrive:
             return route.fulfill(status=200, headers={**CORS, "content-type": "application/json"}, body=self.files[m.group(1)]["body"])
         m = re.match(r"^/upload/drive/v3/files/([^/]+)$", u.path)
         if m and req.method == "PATCH":
-            if self.gone_on_next_patch:
-                self.gone_on_next_patch = False
+            if self.vanish_on_patch:
+                self.vanish_on_patch = False
                 self.files.pop(m.group(1), None)
             if m.group(1) not in self.files:
                 return route.fulfill(status=404, headers=CORS, body="{}")
@@ -68,14 +89,13 @@ class FakeDrive:
             parts = [p for p in req.post_data.split("--" + b) if p.strip() and p.strip() != "--"]
             meta = json.loads(parts[0].split("\r\n\r\n", 1)[1].strip())
             assert meta["parents"] == ["appDataFolder"], meta
-            fid = "f%d" % self.next_id
-            self.next_id += 1
+            fid = "f%d" % (len(self.files) + 1)
             self.files[fid] = {"name": meta["name"], "body": parts[1].split("\r\n\r\n", 1)[1].rstrip("\r\n")}
             return j({"id": fid})
         return route.fulfill(status=404, headers=CORS, body="{}")
 
 
-@unittest.skipUnless(sync_playwright and (APP / "index.html").exists(), "needs playwright and `npm run build`")
+@browser_required(APP / "index.html")
 class GoogleDriveSync(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -149,6 +169,43 @@ class GoogleDriveSync(unittest.TestCase):
                 f["body"] = json.dumps(doc)
                 return
         raise AssertionError("no sync file in the fake Drive")
+
+    @staticmethod
+    def job_record(id, company, at):
+        """A job in the shape the phone stores it."""
+        return {"id": id, "company": company, "title": "Analyst", "location": "", "pay": "", "url": "",
+                "posted_on": "", "description": "", "source": "", "stage": 1, "max_stage": 1,
+                "closed_reason": None, "follow_up_on": None, "stage_changed_at": at,
+                "created_at": at, "updated_at": at}
+
+    def seed_record(self, pg, record):
+        """Save a phone record as the app would have, then reload so the engine loads it."""
+        pg.evaluate("""(d) => new Promise((resolve, reject) => {
+            const req = indexedDB.open('jobledger', 1);
+            req.onupgradeneeded = () => req.result.createObjectStore('state');
+            req.onsuccess = () => {
+                const db = req.result, tx = db.transaction('state', 'readwrite');
+                tx.objectStore('state').put(d, 'data');
+                tx.oncomplete = () => { db.close(); resolve(true); };
+                tx.onerror = () => reject(tx.error);
+            };
+            req.onerror = () => reject(req.error);
+        })""", record)
+        pg.reload()
+        pg.wait_for_selector(".board")
+
+    def saved_record(self, pg):
+        """The phone database's data record, read the way the engine does."""
+        return pg.evaluate("""() => new Promise((resolve, reject) => {
+          const req = indexedDB.open('jobledger', 1);
+          req.onupgradeneeded = () => req.result.createObjectStore('state');
+          req.onsuccess = () => {
+            const get = req.result.transaction('state', 'readonly').objectStore('state').get('data');
+            get.onsuccess = () => resolve(get.result);
+            get.onerror = () => reject(get.error);
+          };
+          req.onerror = () => reject(req.error);
+        })""")
 
     def edit_description(self, pg, company, text):
         pg.click("[data-view=board]")
@@ -289,6 +346,102 @@ class GoogleDriveSync(unittest.TestCase):
         # Gamma's own history moved with it
         c.click(".card >> text=Gamma"); c.wait_for_selector(".tl")
         self.assertIn("Saved the posting", c.inner_text(".tl"))
+        self.assertEqual(self.errors, [])
+
+    def test_combine_renumbers_300_conflicting_events_to_distinct_ids(self):
+        # Issue #507: renumber() drew each new id at random from about 1,100 values, so 300 local
+        # events whose ids each clashed with a different remote event almost surely shared new ids.
+        # Sync items are keyed by table:id, so the second of a pair overwrote the first and the event
+        # was lost. The ids now come from a counter, so all 300 survive, each with an id of its own.
+        pin = 2000000000000
+        remote = {"jobs:1": {"t": pin, "v": self.job_record(1, "Remote Co", pin)}}
+        for i in range(1, 301):
+            remote["events:%d" % i] = {"t": pin, "v": {"id": i, "job_id": 1, "at": pin, "kind": "note",
+                                                          "text": "remote event %d" % i}}
+        self.drive.seed(remote)
+        b = self.device(pin=pin)
+        self.seed_record(b, {
+            "app": "jobledger", "version": 1, "resume": "", "contacts": [], "prep": [], "interviews": [],
+            "jobs": [self.job_record(1, "Local Co", pin + 1000)],
+            "events": [{"id": i, "job_id": 1, "at": pin + 1000, "kind": "note", "text": "local event %d" % i}
+                       for i in range(1, 301)],
+        })
+        self.turn_on(b)
+        self.assertEqual(b.locator("[data-gs-ch]").count(), 3)  # this device has data and so does Drive
+        b.click("[data-gs-ch=combine]")
+        for _ in range(75):  # the Combine uploads the merged set once both copies are applied
+            if len([k for k in self.drive.items() if k.startswith("events:")]) == 600:
+                break
+            b.wait_for_timeout(200)
+
+        events = self.saved_record(b)["events"]
+        self.assertEqual(len(events), 600)  # 300 from here and 300 from Drive: none lost
+        self.assertEqual(len({e["id"] for e in events}), 600)  # and no two records share an id
+        local = [e for e in events if e["text"].startswith("local event ")]
+        self.assertEqual(len(local), 300)
+        self.assertEqual(len({e["id"] for e in local}), 300)  # the 300 conflicting events kept distinct ids
+        self.assertEqual(len([e for e in local if e["id"] > 10**12]), 300)  # the large ids sync hands out
+        jobs = {j["company"]: j["id"] for j in self.saved_record(b)["jobs"]}
+        self.assertEqual(sorted(jobs), ["Local Co", "Remote Co"])
+        self.assertEqual({e["job_id"] for e in local}, {jobs["Local Co"]})  # they moved with their job
+        pushed = {v["v"]["text"] for k, v in self.drive.items().items() if k.startswith("events:")}
+        self.assertEqual(pushed, {e["text"] for e in events})  # every one of them reached Drive too
+        self.assertEqual(self.errors, [])
+
+    def test_combine_moves_child_records_with_a_renumbered_job_and_keeps_identical_records(self):
+        # Local job 1 means another job in Drive, so it gets a new id; its contacts, interviews, prep and events
+        # must follow it there, and every child with a colliding id is renumbered separately. Job 2 and its event
+        # are the same on both sides, so they keep their ids.
+        pin = 2000000000000
+        shared_job = self.job_record(2, "Shared Co", pin + 5)
+        shared_event = {"id": 2, "job_id": 2, "at": pin, "kind": "note", "text": "shared note"}
+        remote = {
+            "jobs:1": {"t": pin, "v": self.job_record(1, "Remote Co", pin)},
+            "jobs:2": {"t": pin, "v": shared_job},
+            "events:1": {"t": pin, "v": {"id": 1, "job_id": 1, "at": pin, "kind": "note", "text": "remote note"}},
+            "events:2": {"t": pin, "v": shared_event},
+            "contacts:1": {"t": pin, "v": {"id": 1, "job_id": 1, "name": "Remote Person", "role": "", "email": "", "last_contacted_on": ""}},
+            "interviews:1": {"t": pin, "v": {"id": 1, "job_id": 1, "starts_at": "2030-01-01T10:00", "minutes": 30, "label": "Remote call", "place": ""}},
+            "prep:1": {"t": pin, "v": {"id": 1, "job_id": 1, "text": "remote prep", "done": False, "position": 1}},
+        }
+        self.drive.seed(remote)
+        b = self.device(pin=pin)
+        self.seed_record(b, {
+            "app": "jobledger", "version": 1, "resume": "",
+            "jobs": [self.job_record(1, "Local Co", pin + 1000), shared_job],
+            "events": [{"id": 1, "job_id": 1, "at": pin + 1000, "kind": "note", "text": "local note"}, shared_event],
+            "contacts": [{"id": 1, "job_id": 1, "name": "Local Person", "role": "", "email": "", "last_contacted_on": ""}],
+            "interviews": [{"id": 1, "job_id": 1, "starts_at": "2030-02-01T10:00", "minutes": 45, "label": "Local call", "place": ""}],
+            "prep": [{"id": 1, "job_id": 1, "text": "local prep", "done": False, "position": 1}],
+        })
+        self.turn_on(b)
+        self.assertEqual(b.locator("[data-gs-ch]").count(), 3)
+        b.click("[data-gs-ch=combine]")
+        expected = {"jobs": 3, "events": 3, "contacts": 2, "interviews": 2, "prep": 2}  # Drive after the Combine
+        for _ in range(75):
+            items = self.drive.items()
+            if all(len([k for k in items if k.startswith(t + ":")]) == n for t, n in expected.items()):
+                break
+            b.wait_for_timeout(200)
+
+        data = self.saved_record(b)
+        for t in expected:
+            ids = [r["id"] for r in data[t]]
+            self.assertEqual(len(ids), len(set(ids)), "ids repeat in " + t)  # no id is used twice in any table
+        jobs = {j["company"]: j["id"] for j in data["jobs"]}
+        self.assertEqual(sorted(jobs), ["Local Co", "Remote Co", "Shared Co"])
+        self.assertEqual(jobs["Remote Co"], 1)  # Drive's job 1 keeps id 1
+        self.assertEqual(jobs["Shared Co"], 2)  # identical on both sides: keeps its id
+        new = jobs["Local Co"]
+        self.assertGreater(new, 10**12)  # the local job that conflicted got a fresh id
+        self.assertEqual({e["text"]: e["job_id"] for e in data["events"]}, {"remote note": 1, "shared note": 2, "local note": new})
+        self.assertEqual([(e["id"], e["text"]) for e in data["events"] if e["text"] == "shared note"], [(2, "shared note")])
+        self.assertEqual({c["name"]: c["job_id"] for c in data["contacts"]}, {"Remote Person": 1, "Local Person": new})
+        self.assertEqual({i["label"]: i["job_id"] for i in data["interviews"]}, {"Remote call": 1, "Local call": new})
+        self.assertEqual({p["text"]: p["job_id"] for p in data["prep"]}, {"remote prep": 1, "local prep": new})
+        pushed = self.drive.items()
+        self.assertEqual(pushed["jobs:%d" % new]["v"]["company"], "Local Co")  # the renumbered job reached Drive
+        self.assertEqual({v["v"]["job_id"] for k, v in pushed.items() if k.startswith("contacts:") and v["v"]["name"] == "Local Person"}, {new})
         self.assertEqual(self.errors, [])
 
     def test_restore_does_not_clobber_newer_synced_changes(self):
@@ -441,6 +594,43 @@ class GoogleDriveSync(unittest.TestCase):
         self.assertEqual(a.evaluate("localStorage.getItem('jobledger.data.mt')"), "{}")
         self.assertEqual(self.errors, [])
 
+    def test_restore_keeps_restored_child_records_distinct_from_remote_ids(self):
+        # Issue #43: B restores a backup whose events overlap A's remote ids, then syncs.
+        # The restored event must survive even when A's Drive copy has an unrelated event
+        # at the same small key (from before unique ids switched on).
+        PIN1, PIN2 = 2000000000000, 2000000060000
+        a = self.device(pin=PIN1)
+        self.add(a, "Acme")
+        self.turn_on(a)
+        a.wait_for_timeout(1500)
+        self.assertEqual(self.drive.items()["events:1"]["v"]["text"], "Saved the posting.")
+        a.click("[data-view=data]")
+        with a.expect_download() as dl:
+            a.click("[data-backup]")
+        backup = Path(dl.value.path())
+
+        b = self.device(pin=PIN2)
+        self.turn_on(b)
+        b.wait_for_timeout(1500)  # B first sync downloads A's data
+
+        # A's remote events:1 becomes a different record (an old note, after ids stopped matching).
+        unrelated = dict(self.drive.items()["events:1"]["v"])
+        unrelated["text"] = "an unrelated legacy event from A"
+        self.set_remote("events:1", PIN1, unrelated)
+
+        # B restores the backup (child records renumber to fresh ids with sync on) and syncs.
+        b.click("[data-view=data]")
+        b.set_input_files("[data-restore-file]", str(backup))
+        b.click("[data-restore-yes]")
+        b.wait_for_selector("#toast >> text=Restored")
+        self.sync_now(b)
+
+        # The restored event survived: Acme's timeline still shows the original created note.
+        b.click("[data-view=board]")
+        b.click(".card >> text=Acme")
+        self.assertIn("Saved the posting.", b.inner_text(".tl"))
+        self.assertEqual(self.errors, [])
+
     def test_conflicting_edits_resolve_per_record_lww_tie_goes_remote(self):
         PIN1, PIN2 = 2000000000000, 2000000060000
         a = self.device(pin=PIN1)
@@ -475,49 +665,37 @@ class GoogleDriveSync(unittest.TestCase):
         self.assertEqual(a.input_value("textarea[name=description]"), "remote tie text")
         self.assertEqual(self.errors, [])
 
-    def test_corrupt_remote_file_aborts_sync_and_uploads_nothing(self):
-        # The Drive copy is unreadable (here: cut off mid-write). The sync must stop with a visible
-        # message and leave the Drive copy byte-for-byte alone, instead of uploading this device over it.
+    def test_failed_apply_save_does_not_stop_later_edits_from_syncing(self):
+        # A pulled change whose save rejects once must not leave the sync stuck in its applying
+        # state: no jobledger:data on the failed apply, and the next edit still reaches sync.changed().
         a = self.device()
         self.add(a, "Acme")
         self.turn_on(a)
-        corrupt = '{"app": "jobledger", "version": 1, "items": {"jobs:1": {"t": 12'
-        self.drive.files[next(iter(self.drive.files))]["body"] = corrupt
-        self.sync_now(a)
-        self.assertEqual(self.drive.remote_body(), corrupt)
-        self.assertIn("could not be read", a.inner_text("section:has(h3:text('Sync with Google Drive'))"))
-        self.assertIn("Acme", self.board(a))  # this device keeps its own data
-        self.assertEqual(self.errors, [])
+        a.wait_for_timeout(1500)  # first sync uploads the starting records
+        a.evaluate("""() => {
+          window.__failSave = false; window.__failSaveFired = false; window.__dataEvents = 0; window.__changed = 0;
+          const stringify = JSON.stringify;
+          JSON.stringify = function (v, ...rest) {  // save() rejects on the one whole-dataset write after arming
+            if (window.__failSave && v && Array.isArray(v.jobs)) {
+              window.__failSave = false; window.__failSaveFired = true;
+              throw new Error('forced save failure for test');
+            }
+            return stringify.call(this, v, ...rest);
+          };
+          window.addEventListener('jobledger:data', () => window.__dataEvents++);
+          const s = window.__JL_SYNC__, changed = s.changed.bind(s);
+          s.changed = () => { window.__changed++; changed(); };
+        }""")
+        self.set_remote("jobs:9001", 2000000000000, self.job_record(9001, "Remote Co", 2000000000000))
+        a.evaluate("window.__failSave = true")
+        self.sync_now(a)  # the pull applies the remote job; its save rejects
+        self.assertTrue(a.evaluate("window.__failSaveFired"))
+        self.assertEqual(a.evaluate("window.__dataEvents"), 0)
 
-    def test_remote_file_deleted_in_drive_is_created_again(self):
-        # The saved file id answers 404 (the file was deleted in Drive): the sync forgets the id,
-        # finds nothing, and uploads this device's data as a new file.
-        a = self.device()
-        self.add(a, "Acme")
-        self.turn_on(a)
-        old_id = next(iter(self.drive.files))
-        self.drive.files.clear()
-        self.add(a, "Zeta")
-        self.sync_now(a)
-        self.assertEqual(len(self.drive.files), 1)
-        self.assertNotIn(old_id, self.drive.files)
-        names = sorted(v["v"]["company"] for k, v in self.drive.items().items() if k.startswith("jobs:") and v["v"])
-        self.assertEqual(names, ["Acme", "Zeta"])
-        self.assertNotIn("could not be", a.inner_text("section:has(h3:text('Sync with Google Drive'))"))
-        self.assertEqual(self.errors, [])
-
-    def test_remote_file_deleted_before_upload_is_created_again(self):
-        # The file is still there when read, but gone when the upload is sent (a 404 on PATCH):
-        # the same recovery applies, and the merged data lands in a new file.
-        a = self.device()
-        self.add(a, "Acme")
-        self.turn_on(a)
-        self.drive.gone_on_next_patch = True
-        self.add(a, "Zeta")
-        self.sync_now(a)
-        names = sorted(v["v"]["company"] for k, v in self.drive.items().items() if k.startswith("jobs:") and v["v"])
-        self.assertEqual(names, ["Acme", "Zeta"])
-        self.assertEqual(len(self.drive.files), 1)
+        self.edit_description(a, "Acme", "edit after the failed save")
+        a.wait_for_timeout(600)
+        self.assertGreaterEqual(a.evaluate("window.__changed"), 1)
+        self.assertEqual(a.evaluate("window.__dataEvents"), 0)
         self.assertEqual(self.errors, [])
 
     def test_expired_access_shows_sync_button(self):
@@ -531,6 +709,60 @@ class GoogleDriveSync(unittest.TestCase):
         self.assertEqual(a.evaluate("window.__gsi"), before + 1)
         self.assertIn("Initech", [v["v"]["company"] for k, v in self.drive.items().items() if k.startswith("jobs:") and v["v"]])
         self.assertNotIn("tok", a.evaluate("JSON.stringify(localStorage)"))
+        self.assertEqual(self.errors, [])
+
+    def sync_panel(self, pg):
+        return pg.locator("section.panel").filter(has_text="Sync with Google Drive").inner_text()
+
+    def test_corrupt_remote_file_aborts_sync_and_uploads_nothing(self):
+        # A copy in Drive that does not parse must stop the sync with a visible message. Before, the read
+        # returned null and the merge uploaded this device's data over the other device's history.
+        a = self.device()
+        self.add(a, "Acme")
+        self.turn_on(a)
+        a.wait_for_timeout(1500)  # first sync uploads Acme
+        self.drive.corrupt('{"app": "jobledger", "version": 1, "at": 0, "items": {"jobs:1": {"t": 1')
+        corrupt = self.drive.raw()
+        self.add(a, "Globex")  # a local change that a merge would upload
+        self.sync_now(a)
+        self.assertIn("could not be read", self.sync_panel(a))
+        self.assertEqual(self.drive.raw(), corrupt)
+        a.wait_for_timeout(4500)  # the change-triggered sync also stops, not uploads
+        self.assertEqual(self.drive.raw(), corrupt)
+        self.assertEqual(self.errors, [])
+
+    def test_deleted_remote_file_is_recreated_on_next_sync(self):
+        # The file was deleted in Drive: the saved file id is stale. Sync must clear it, find nothing,
+        # and create the file again with this device's data instead of failing on every sync.
+        a = self.device()
+        self.add(a, "Acme")
+        self.turn_on(a)
+        a.wait_for_timeout(1500)  # first sync uploads Acme
+        self.drive.delete_sync_file()
+        self.add(a, "Initech")
+        self.sync_now(a)
+        self.assertNotIn("Sync failed", self.sync_panel(a))
+        companies = sorted(v["v"]["company"] for k, v in self.drive.items().items() if k.startswith("jobs:") and v["v"])
+        self.assertEqual(companies, ["Acme", "Initech"])
+        new_id = [k for k, f in self.drive.files.items() if f["name"] == "jobledger-sync.json"]
+        self.assertEqual(len(new_id), 1)
+        saved = a.evaluate("JSON.parse(localStorage.getItem('jobledger.gsync')).fileId")
+        self.assertEqual(saved, new_id[0])
+        self.assertEqual(self.errors, [])
+
+    def test_file_deleted_during_upload_is_recreated(self):
+        # The file is there for the read and gone for the write (a 404 on PATCH): the saved id is
+        # cleared, the sync runs again from find(), and the data is uploaded to a new file.
+        a = self.device()
+        self.add(a, "Acme")
+        self.turn_on(a)
+        a.wait_for_timeout(1500)  # first sync uploads Acme
+        self.drive.vanish_on_patch = True
+        self.add(a, "Initech")
+        self.sync_now(a)
+        self.assertNotIn("Sync failed", self.sync_panel(a))
+        companies = sorted(v["v"]["company"] for k, v in self.drive.items().items() if k.startswith("jobs:") and v["v"])
+        self.assertEqual(companies, ["Acme", "Initech"])
         self.assertEqual(self.errors, [])
 
 

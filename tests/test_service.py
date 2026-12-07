@@ -1,6 +1,12 @@
-import csv, datetime as dt, io, json, unittest, zoneinfo
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import csv, datetime as dt, io, json, sqlite3, unittest, zoneinfo
 from jobledger.db import Database
-from jobledger.service import DAY, NotFound, Tracker, ValidationError
+from jobledger.service import DAY, NotFound, Tracker, ValidationError, download_name
+from jobledger.reminders import details, interview_details, _posting_line
 
 T0 = 1_800_000_000.0  # fixed start
 
@@ -30,6 +36,8 @@ class Rules(unittest.TestCase):
         with self.assertRaises(ValidationError): t.add_job({"company": "", "title": "x"})
         with self.assertRaises(ValidationError): t.add_job({"company": "A", "title": "x", "url": "javascript:alert(1)"})
         with self.assertRaises(ValidationError): t.add_job({"company": "A", "title": "x", "posted_on": "tomorrow"})
+        # Issue #288: the url rule is case-insensitive, so a job may be saved with an uppercase scheme
+        self.assertEqual(t.add_job({"company": "A", "title": "x", "url": "HTTPS://example.com/job"})["url"], "HTTPS://example.com/job")
 
     def test_stage_moves_log_events_and_track_max(self):
         t, c = make()
@@ -41,6 +49,26 @@ class Rules(unittest.TestCase):
         self.assertEqual([e["kind"] for e in got["events"]], ["stage", "stage", "created"])
         with self.assertRaises(ValidationError): t.move(j["id"], 5)
         with self.assertRaises(ValidationError): t.move(j["id"], True)
+
+    def test_rejected_patch_changes_nothing(self):
+        # Reproduces item #37: PATCH {company: 'B', stage: 9} answered 400 but had already saved company.
+        t, c = make()
+        j = t.add_job({"company": "A", "title": "Analyst", "stage": 1})
+        before = t.get_job(j["id"])
+        for bad in ({"company": "B", "stage": 9}, {"company": "B", "stage": True}, {"company": "B", "stage": None},
+                    {"title": "Changed", "follow_up_on": "tomorrow"}, {"company": "B", "stage": 2, "url": "javascript:x"}):
+            with self.assertRaises(ValidationError, msg=bad): t.update_job(j["id"], bad)
+        after = t.get_job(j["id"])
+        self.assertEqual((after["company"], after["title"], after["stage"]), ("A", "Analyst", 1))
+        self.assertEqual(after["stage"], before["stage"])
+        self.assertEqual(after["updated_at"], before["updated_at"])  # not even a timestamp write
+        self.assertEqual([(e["id"], e["kind"], e["text"]) for e in after["events"]],
+                         [(e["id"], e["kind"], e["text"]) for e in before["events"]])  # no stage/follow-up event
+        # a patch that is entirely valid still applies, fields and stage together
+        c.advance(1)
+        got = t.update_job(j["id"], {"company": "B", "stage": 2})
+        self.assertEqual((got["company"], got["stage"]), ("B", 2))
+        self.assertEqual([e["text"] for e in got["events"]][:2], ["Moved from Applied to Screen.", "Applied."])
 
     def test_close_and_reopen(self):
         t, _ = make()
@@ -98,7 +126,7 @@ class Rules(unittest.TestCase):
         t.add_job({"company": "=HYPERLINK(\"http://x\")", "title": "+cmd", "stage": 1})
         rows = list(csv.reader(io.StringIO(t.export_csv())))
         self.assertTrue(rows[1][rows[0].index("company")].startswith("'="))
-        self.assertTrue(rows[1][rows[0].index("title")].startswith("'+"))
+        self.assertTrue(rows[1][rows[0].index("title")].startswith("'+ ".strip()))
 
     def test_backup_round_trip(self):
         t, c = make()
@@ -142,6 +170,36 @@ class Rules(unittest.TestCase):
             tomorrow_utc = dt.datetime.fromtimestamp(c(), dt.timezone.utc).date().isoformat()
             t.update_job(j["id"], {"follow_up_on": tomorrow_utc})
             self.assertEqual(t.get_job(j["id"])["follow_up_due"], expect, tz)
+
+    def test_download_name_pins_n_jobs_for_one_or_more(self):
+        # Issue #411: the name builder takes the day and the job count (closed jobs included by the
+        # callers) and writes 1 job as "1job": jobledger-backup-2026-12-03-1job.json.
+        d = dt.date(2026, 12, 3)
+        self.assertEqual(download_name("backup", d, 1), "jobledger-backup-2026-12-03-1job.json")
+        self.assertEqual(download_name("backup", d, 0), "jobledger-backup-2026-12-03-0jobs.json")
+        self.assertEqual(download_name("backup", d, 4), "jobledger-backup-2026-12-03-4jobs.json")
+        self.assertEqual(download_name("export", d, 4), "jobledger-export-2026-12-03-4jobs.csv")
+        with self.assertRaises(ValueError):
+            download_name("other", d, 4)
+
+    def test_backup_and_export_names_use_local_day_and_total_count(self):
+        # Issue #411: the backup and the spreadsheet both carry the local day the download was made,
+        # not UTC's. T0 is 08:00 UTC = 03:00 the same day in New York; 18 hours later it is 02:00 UTC
+        # the next day but still 21:00 the evening before in New York, so a UTC builder writes
+        # tomorrow's date. Closed jobs count too: they ride in the backup and the spreadsheet.
+        ny = zoneinfo.ZoneInfo("America/New_York")
+        t, c = make(ny)
+        a = t.add_job({"company": "A", "title": "x", "stage": 1})
+        c.advance(18 / 24)
+        ny_day = dt.datetime.fromtimestamp(c(), ny).date()
+        utc_day = dt.datetime.fromtimestamp(c(), dt.timezone.utc).date()
+        self.assertNotEqual(ny_day, utc_day)  # the premise of the test: the two days differ here
+        self.assertEqual(t.backup_filename(), f"jobledger-backup-{ny_day.isoformat()}-1job.json")
+        self.assertEqual(t.export_filename(), f"jobledger-export-{ny_day.isoformat()}-1job.csv")
+        t.add_job({"company": "B", "title": "y"})
+        t.close(a["id"], "rejected")
+        self.assertTrue(t.backup_filename().endswith("-2jobs.json"), t.backup_filename())
+        self.assertTrue(t.export_filename().endswith("-2jobs.csv"), t.export_filename())
 
 
 class Search(unittest.TestCase):
@@ -207,9 +265,37 @@ class Reminders(unittest.TestCase):
         unfolded = text.replace("\r\n ", "")
         self.assertIn("SUMMARY:Follow up: Analyst\\; Data \\\\ Ops at Acme\\, Inc.", unfolded)
         self.assertIn("Contact: Zoë Ångström-Nakamura\\, Recruiter\\, Talent\\, z@example.com.", unfolded)
+        self.assertIn("Posting: https://example.com/job", unfolded)  # the posting link is in the details
         self.assertEqual(t.calendar(a["id"]).count("BEGIN:VEVENT"), 1)
         with self.assertRaises(ValidationError): t.calendar(2)  # saved job with no date
         with self.assertRaises(NotFound): t.calendar(99)
+
+    def test_posting_link_survives_any_case_of_the_scheme(self):
+        # Issue #288: the url field accepts any case of the scheme (see _clean), so the calendar
+        # details builders have to as well. HTTPS://example.com/job keeps its Posting line in the
+        # follow-up ics, the interview ics and both Google Calendar links.
+        from urllib.parse import parse_qs, urlsplit
+        t, _ = make()
+        url = "HTTPS://example.com/job"
+        want = f"Posting: {url}"
+        # follow-up ics and its Google link
+        fu = t.add_job({"company": "Fu", "title": "Analyst", "stage": 1, "url": url, "follow_up_on": "2027-02-01"})
+        self.assertIn(want, t.calendar(fu["id"]).replace("\r\n ", ""))
+        self.assertIn(want, parse_qs(urlsplit(t.get_job(fu["id"])["calendar_link"]).query)["details"][0])
+        # interview ics and its Google link
+        iv = t.add_job({"company": "Iv", "title": "Analyst", "stage": 1, "url": url})
+        t.add_interview(iv["id"], {"starts_at": "2027-01-18T14:30"})
+        self.assertIn(want, t.calendar(iv["id"]).replace("\r\n ", ""))
+        self.assertIn(want, parse_qs(urlsplit(t.get_job(iv["id"])["interviews"][0]["calendar_link"]).query)["details"][0])
+
+    def test_a_url_that_is_not_http_or_https_is_still_left_out(self):
+        # Issue #288: only http(s) urls become a Posting line — the same rule the url field enforces
+        # (see _clean). A legacy value that is not http(s) (a restored backup written before the
+        # rule tightened, say) is dropped from both details builders, not shown as a broken link.
+        self.assertIsNone(_posting_line("javascript:alert(1)"))
+        self.assertIsNone(_posting_line(""))
+        self.assertNotIn("Posting:", details({"title": "x", "company": "A", "stage_name": "Applied", "url": "javascript:x"}))
+        self.assertNotIn("Posting:", interview_details({}, {"title": "x", "company": "A", "url": "javascript:x"}))
 
     def test_calendar_uses_the_viewers_zone(self):
         t, _ = make()
@@ -264,6 +350,37 @@ class Interviews(unittest.TestCase):
             with self.assertRaises(ValidationError, msg=bad): t.add_interview(j["id"], bad)
         with self.assertRaises(NotFound): t.add_interview(99, {"starts_at": "2027-01-18T14:30"})
 
+    def test_upcoming_carries_the_prep_checklist_count(self):
+        t, _ = make()
+        j = t.add_job({"company": "Acme", "title": "Analyst", "stage": 1})
+        t.add_interview(j["id"], {"starts_at": "2027-01-18T14:30"})
+        def row(): return (t.upcoming_interviews()[0]["prep_done"], t.upcoming_interviews()[0]["prep_total"])
+        self.assertEqual(row(), (0, 0))  # no checklist: the row shows nothing
+        g = t.add_prep(j["id"], "Research the team")
+        t.add_prep(j["id"], "Practise STAR stories")
+        t.add_prep(j["id"], "Prepare questions")
+        self.assertEqual(row(), (0, 3))  # none done
+        t.set_prep_done(j["id"], g["prep"][0]["id"], True)
+        self.assertEqual(row(), (1, 3))  # partial
+        for item in t.get_job(j["id"])["prep"]: t.set_prep_done(j["id"], item["id"], True)
+        self.assertEqual(row(), (3, 3))  # all done
+
+    def test_upcoming_window_is_wall_clock_and_minute_exact(self):
+        # Issue #1164: the window ends on the same wall time `days` days on, through a clock change, and an
+        # interview is over once its wall-clock end has passed. The phone's upcoming() cuts the same way.
+        ny = zoneinfo.ZoneInfo("America/New_York")
+        db = Database()
+        self.addCleanup(db.close)
+        now = [dt.datetime(2027, 3, 14, 1, 0, tzinfo=ny).timestamp()]  # 01:00 New York, before the 02:00 spring-forward
+        t = Tracker(db, lambda: now[0], tz=ny)
+        j = t.add_job({"company": "Acme", "title": "Analyst", "stage": 1})["id"]
+        for starts_at, minutes in (("2027-03-15T01:00", 30), ("2027-03-15T01:01", 30), ("2027-03-14T01:30", 60)):
+            t.add_interview(j, {"starts_at": starts_at, "minutes": minutes})
+        # the cutoff is 01:00 on the 15th, to the minute: on it is in, a minute past is out; 01:30 on the 14th is still ahead
+        self.assertEqual([u["starts_at"] for u in t.upcoming_interviews(days=1)], ["2027-03-14T01:30", "2027-03-15T01:00"])
+        now[0] = dt.datetime(2027, 3, 14, 3, 0, tzinfo=ny).timestamp()  # after the change: 01:30 ended at 02:30 on the wall
+        self.assertEqual([u["starts_at"] for u in t.upcoming_interviews(days=1)], ["2027-03-15T01:00", "2027-03-15T01:01"])
+
     def test_upcoming_interview_pauses_the_nudge(self):
         t, c = make()
         j = t.add_job({"company": "A", "title": "x", "stage": 1})
@@ -290,6 +407,39 @@ class Interviews(unittest.TestCase):
         self.assertEqual(t.get_job(j["id"])["interviews"][0]["label"], "Panel")
         bad = json.loads(json.dumps(b)); bad["interviews"][0]["starts_at"] = "nope"
         with self.assertRaises(ValidationError): t.restore(bad)
+
+
+class InterviewCalendar(unittest.TestCase):
+    """Issue #1113: an interview's Google link and .ics event end at the right time, including when the
+    interview runs past midnight (the end rolls into the next day) or runs most of a day."""
+
+    def _tracker(self, tz=dt.timezone.utc):
+        t, c = make(tz=tz)
+        c.t = dt.datetime(2026, 12, 1, 12, tzinfo=dt.timezone.utc).timestamp()  # well before the interviews
+        j = t.add_job({"company": "Acme", "title": "Analyst", "stage": 1})
+        return t, j["id"]
+
+    def test_an_interview_at_2330_for_90_minutes_ends_the_next_day(self):
+        from urllib.parse import parse_qs, urlsplit
+        t, jid = self._tracker()
+        iv = t.add_interview(jid, {"starts_at": "2026-12-06T23:30", "minutes": 90, "label": "Final"})["interviews"][0]
+        self.assertEqual(parse_qs(urlsplit(iv["calendar_link"]).query)["dates"], ["20261206T233000/20261207T010000"])
+        self.assertIn("DTSTART:20261206T233000Z\r\nDTEND:20261207T010000Z\r\n", t.calendar(jid, "UTC"))
+        # New York is UTC-5 in December: 23:30 -> 04:30Z, 01:00 -> 06:00Z, both on the 7th
+        self.assertIn("DTSTART:20261207T043000Z\r\nDTEND:20261207T060000Z\r\n", t.calendar(jid, "America/New_York"))
+        # no zone known: the wall-clock times are written as "floating", so DTEND is the 7th at 01:00
+        floating, fid = self._tracker(tz=None)
+        floating.add_interview(fid, {"starts_at": "2026-12-06T23:30", "minutes": 90})
+        self.assertIn("DTEND:20261207T010000\r\n", floating.calendar(fid))
+
+    def test_a_600_minute_interview_at_0900_ends_the_same_day_at_1900(self):
+        from urllib.parse import parse_qs, urlsplit
+        t, jid = self._tracker()
+        iv = t.add_interview(jid, {"starts_at": "2026-12-06T09:00", "minutes": 600})["interviews"][0]
+        self.assertEqual(parse_qs(urlsplit(iv["calendar_link"]).query)["dates"], ["20261206T090000/20261206T190000"])
+        # 19:00 in New York is midnight UTC, so the zone-adjusted end is the next UTC day
+        ics = t.calendar(jid, "America/New_York")
+        self.assertIn("DTSTART:20261206T140000Z\r\nDTEND:20261207T000000Z\r\n", ics)
 
 
 class Source(unittest.TestCase):
@@ -399,6 +549,39 @@ class Extras(unittest.TestCase):
         with self.assertRaises(NotFound): t.delete_contact(other["id"], cid)  # cannot reach another job's contact
         self.assertEqual(t.delete_contact(j["id"], cid)["contacts"], [])
 
+    def test_contact_email_duplicate_scope_and_blank(self):
+        t, _ = make()
+        j = t.add_job({"company": "A", "title": "x"})
+        other = t.add_job({"company": "B", "title": "y"})
+        added = t.add_contact(j["id"], {"name": "Dana Ruiz", "email": "  Dana@Example.com  "})
+        before = added["updated_at"]
+        duplicate = t.add_contact(j["id"], {"name": "Dana", "email": "dana@example.COM"})
+        self.assertEqual(duplicate["duplicate_contact"]["name"], "Dana Ruiz")
+        self.assertEqual(len(duplicate["contacts"]), 1)
+        self.assertEqual(duplicate["updated_at"], before)
+        self.assertFalse(t.add_contact(j["id"], {"name": "No email"}).get("duplicate_contact"))
+        self.assertEqual(len(t.add_contact(j["id"], {"name": "Also no email"})["contacts"]), 3)
+        self.assertEqual(len(t.add_contact(other["id"], {"name": "Different job", "email": "dana@example.com"})["contacts"]), 1)
+
+    def test_contact_email_update_refuses_a_taken_email(self):
+        # Issue #483: a PATCH that would leave two rows for one person is refused with the same words
+        # in both engines, and the contact is left exactly as it was; keeping its own email or
+        # clearing it still goes through.
+        t, _ = make()
+        j = t.add_job({"company": "A", "title": "x"})
+        added = t.add_contact(j["id"], {"name": "Dana Ruiz", "email": "dana@example.com"})
+        cid = added["contacts"][0]["id"]
+        other = t.add_contact(j["id"], {"name": "Sam", "email": "sam@example.com"})["contacts"][1]["id"]
+        before = t.get_job(j["id"])
+        with self.assertRaises(ValidationError) as cm:
+            t.update_contact(j["id"], other, {"email": "  DANA@example.COM  "})
+        self.assertEqual(str(cm.exception), "That email is already on Dana Ruiz")
+        self.assertEqual(t.get_job(j["id"])["contacts"], before["contacts"])  # contact unchanged
+        # keeping the contact's own email, up to case, is not a duplicate of itself
+        self.assertEqual(t.update_contact(j["id"], cid, {"email": "DANA@example.com"})["contacts"][0]["email"], "DANA@example.com")
+        # clearing it is never a duplicate
+        self.assertEqual(t.update_contact(j["id"], other, {"email": ""})["contacts"][1]["email"], "")
+
     def test_prep_checklist(self):
         t, _ = make()
         j = t.add_job({"company": "A", "title": "x"})
@@ -428,6 +611,71 @@ class Extras(unittest.TestCase):
         with self.assertRaises(ValidationError): t2.import_csv("company,title\nGood,Row\n,Bad\n")
         self.assertEqual(len(t2.list_jobs(include_closed=True)), before)  # all or nothing
 
+    def test_import_undoes_only_the_formula_guard(self):
+        # Issue #168: export prefixes a quote only when a cell starts with = + - or @ (the formula
+        # guard), so import must take off only that quote. A company named 'Tis Hiring used to lose
+        # its apostrophe, and a title starting with = or - its first character, on every round trip.
+        from jobledger.service import _csv_safe, _csv_unsafe
+        for original in ("'Tis Hiring", "=Lead", "-Dash", "+Plus", "@At", "Tis Hiring", ""):
+            self.assertEqual(_csv_unsafe(_csv_safe(original)), original, original)
+        self.assertEqual(_csv_unsafe("'"), "'")  # a lone quote is a value of its own
+        self.assertEqual(_csv_unsafe("' Tis"), "' Tis")  # only the guard's own quote comes off
+        t, _ = make()
+        t.add_job({"company": "'Tis Hiring", "title": "=Lead Analyst", "stage": 1})
+        t.add_job({"company": "Plain", "title": "-Dash Role"})
+        text = t.export_csv()
+        self.assertIn("'Tis Hiring,'=Lead Analyst", text)  # not a formula: written as typed
+        self.assertIn("Plain,'-Dash Role", text)
+        t2, _ = make()
+        self.assertEqual(t2.import_csv(text)["imported"], 2)
+        self.assertEqual(sorted((j["company"], j["title"]) for j in t2.list_jobs(include_closed=True)),
+                         [("'Tis Hiring", "=Lead Analyst"), ("Plain", "-Dash Role")])
+
+    def test_formula_guard_covers_tab_and_carriage_return(self):
+        # Issue #209: a cell that starts with a tab or a carriage return also runs as a formula in a
+        # spreadsheet (OWASP's CSV injection list), the same as = + - @. Export prefixes one quote;
+        # import takes off only that quote, so a real apostrophe ('Tis Hiring) stays.
+        from jobledger.service import _csv_safe, _csv_unsafe
+        for original in ("\tTabbed", "\rReturned", "\t", "\r", "\t=cmd", "\r=cmd"):
+            self.assertEqual(_csv_safe(original), "'" + original, repr(original))
+            self.assertEqual(_csv_unsafe(_csv_safe(original)), original, repr(original))
+        self.assertEqual(_csv_unsafe("'Tis Hiring"), "'Tis Hiring")
+        self.assertEqual(_csv_unsafe("' Tis"), "' Tis")
+        t, _ = make()
+        j = t.add_job({"company": "Acme", "title": "Analyst", "stage": 1})
+        # The field rules trim a pasted value, so the export only meets one that starts with a
+        # control when an older build wrote it; the guard still has to cover both ways round.
+        t.db.conn.execute("UPDATE jobs SET company = ?, source = ? WHERE id = ?", ("\tGlobex", "\rReferral", j["id"]))
+        text = t.export_csv()
+        row = next(csv.DictReader(io.StringIO(text)))
+        self.assertEqual(row["company"], "'\tGlobex")
+        self.assertEqual(row["source"], "'\rReferral")  # a CR makes the writer quote the cell, as it must
+        t2, _ = make()
+        self.assertEqual(t2.import_csv(text)["imported"], 1)
+        got = t2.list_jobs()[0]
+        # import removes the guard's quote; the field's own trim then drops the leading control
+        self.assertEqual((got["company"], got["source"]), ("Globex", "Referral"))
+        t3, _ = make()
+        t3.import_csv("company,title\r\n'\tTabbed Co,Analyst\r\n")
+        self.assertEqual(t3.list_jobs()[0]["company"], "Tabbed Co")  # the quote goes, nothing else
+
+    def test_import_errors_name_the_row_and_column(self):
+        # Issue #139: a rejected import says which 1-based row and which column to fix, so a reader
+        # with a 40-row export finds the cell instead of guessing. Nothing is imported either way.
+        t, _ = make()
+        t.add_job({"company": "Keep", "title": "Me", "stage": 1})
+        before = t.backup()["jobs"]
+        for text, want in (
+            ("company,title,stage\nAcme,Analyst,Interviewed\n",
+             "Row 2: Stage is not one of Saved, Applied, Screen, Interview, Offer"),
+            ("company,title\nAcme,Analyst\n,Bad\n", "Row 3: Company is required"),
+            ("company,title\nAcme,Analyst\n" + "x" * 121 + ",Bad\n", "Row 3: Company is too long (limit 120 characters)"),
+        ):
+            with self.assertRaises(ValidationError) as cm:
+                t.import_csv(text)
+            self.assertEqual(str(cm.exception), want)
+            self.assertEqual(t.backup()["jobs"], before)  # all or nothing, after every rejected file
+
     def test_backup_includes_contacts_and_prep(self):
         t, _ = make()
         j = t.add_job({"company": "A", "title": "x"})
@@ -439,3 +687,70 @@ class Extras(unittest.TestCase):
         self.assertEqual(len(got["prep"]), len(t.get_job(j["id"])["prep"]))
         snap["contacts"][0]["job_id"] = 999
         with self.assertRaises(ValidationError): t2.restore(snap)
+
+
+class FailingWrite:
+    """Stands in for the connection and makes one statement fail the way a full disk or a locked file does."""
+    def __init__(self, conn, statement):
+        self._conn, self._statement = conn, statement
+
+    def execute(self, sql, *args):
+        if self._statement in sql:
+            raise sqlite3.OperationalError("database or disk is full")
+        return self._conn.execute(sql, *args)
+
+    def __getattr__(self, name):
+        return getattr(self._conn, name)
+
+
+class WriteAtomicity(unittest.TestCase):
+    """Issue #1166: a write and its event are one transaction. If the event fails, the row stays as it was."""
+
+    def _failing(self, t, statement, call):
+        real = t.db.conn
+        t.db.conn = FailingWrite(real, statement)
+        try:
+            with self.assertRaises(sqlite3.OperationalError):
+                call()
+        finally:
+            t.db.conn = real
+
+    def test_a_failed_event_write_leaves_the_job_exactly_as_it_was(self):
+        t, _ = make()
+        jid = t.add_job({"company": "Acme", "title": "Cook", "stage": 1})["id"]
+        cases = {
+            "move": lambda: t.move(jid, 2),
+            "close": lambda: t.close(jid, "rejected"),
+            "add_note": lambda: t.add_note(jid, "Called them"),
+        }
+        for name, call in cases.items():
+            with self.subTest(method=name):
+                before = t.get_job(jid)
+                self._failing(t, "INSERT INTO events", call)
+                self.assertEqual(t.get_job(jid), before)
+        self.assertEqual(t.get_job(jid)["stage"], 1)
+        self.assertIsNone(t.get_job(jid)["closed_reason"])
+
+    def test_a_failed_touch_leaves_the_contact_writes_as_they_were(self):
+        t, _ = make()
+        jid = t.add_job({"company": "Acme", "title": "Cook", "stage": 1})["id"]
+        cid = t.add_contact(jid, {"name": "Dana", "email": "dana@example.com"})["contacts"][0]["id"]
+        cases = {
+            "add_contact": lambda: t.add_contact(jid, {"name": "Lee", "email": "lee@example.com"}),
+            "update_contact": lambda: t.update_contact(jid, cid, {"name": "Dana Q"}),
+        }
+        for name, call in cases.items():
+            with self.subTest(method=name):
+                before = t.get_job(jid)
+                self._failing(t, "UPDATE jobs SET updated_at", call)
+                self.assertEqual(t.get_job(jid), before)
+
+    def test_a_failed_checklist_write_leaves_the_checklist_as_it_was(self):
+        t, _ = make()
+        jid = t.add_job({"company": "Acme", "title": "Cook", "stage": 1})["id"]
+        iid = t.add_prep(jid, "Read the posting")["prep"][0]["id"]
+        before = t.get_job(jid)
+        self._failing(t, "INSERT INTO prep_items", lambda: t.add_prep(jid, "Bring references"))
+        self.assertEqual(t.get_job(jid), before)
+        self._failing(t, "UPDATE prep_items", lambda: t.set_prep_done(jid, iid, True))
+        self.assertEqual(t.get_job(jid), before)

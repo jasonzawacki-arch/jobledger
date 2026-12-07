@@ -83,17 +83,15 @@ class DriveFile {
     const r = await (await this.call(`${API}/drive/v3/files?spaces=appDataFolder&q=${q}&fields=files(id)&orderBy=modifiedTime desc`)).json();
     return (r.files && r.files[0] && r.files[0].id) || null;
   }
-  /** Throws when the file is not a readable sync file: the caller must not overwrite what it could not read. */
   async read(id: string): Promise<SyncFile> {
     const r = await this.call(`${API}/drive/v3/files/${id}?alt=media`);
-    let doc: any;
+    let doc: any = null;
     try {
       doc = await r.json();
-    } catch (e) {
-      doc = null;
-    }
+    } catch (e) {}
+    // Never treat an unreadable copy as empty: merging with nothing would upload this device over the copy in Drive.
     if (!doc || typeof doc !== 'object' || !doc.items || typeof doc.items !== 'object') {
-      throw new Error('The sync file in your Google Drive could not be read. Nothing was changed; try Sync again.');
+      throw new Error('Google Drive sent a copy of the sync file that could not be read. Nothing was changed; try Sync again.');
     }
     return doc as SyncFile;
   }
@@ -261,6 +259,11 @@ export class Sync {
       }
       this.set({ busy: false, last: Date.now(), tap: false, msg: '' });
     } catch (e: any) {
+      // The file vanished mid-choice: start over from find() so the question is asked again on the current copy.
+      if (e && e.status === 404) {
+        this.fileId = null;
+        return this.run();
+      }
       this.fail(e);
     }
   }
@@ -271,26 +274,8 @@ export class Sync {
     }
     this.set({ busy: false, msg: 'Sync failed: ' + ((e && e.message) || e) });
   }
-  /** Runs one Drive call on the saved file. A 404 means the file is gone (deleted in Drive, or the saved id is stale): forget the id, look the file up again and run the call once more (none found: the call creates it). */
-  private async onFile<T>(op: (id: string | null) => Promise<T>): Promise<T> {
-    try {
-      return await op(this.fileId);
-    } catch (e: any) {
-      if (!e || e.status !== 404) throw e;
-      this.fileId = null;
-      this.save();
-      this.fileId = await this.file.find();
-      this.save();
-      return op(this.fileId);
-    }
-  }
-  private async readRemote(): Promise<SyncFile | null> {
-    if (!this.fileId) this.fileId = await this.file.find();
-    return this.onFile(async (id) => (id ? this.file.read(id) : null));
-  }
   private async upload(items: Items) {
-    const body: SyncFile = { app: this.app, version: 1, at: Date.now(), items };
-    this.fileId = await this.onFile((id) => this.file.write(id, body));
+    this.fileId = await this.file.write(this.fileId, { app: this.app, version: 1, at: Date.now(), items });
   }
   private async merge(remote: SyncFile | null) {
     const local = await this.adapter.items();
@@ -298,12 +283,15 @@ export class Sync {
     if (r.toLocal.length) await this.adapter.apply(r.merged, r.toLocal);
     if (r.toRemote || !remote) await this.upload(r.merged);
   }
-  private async run() {
+  private async run(again = true): Promise<void> {
     this.set({ busy: true, msg: 'Syncing...' });
     try {
-      // A read that fails (unreadable file, network, Drive error) throws here, before anything is written.
-      const remote = await this.readRemote();
-      if (remote && remote.app !== this.app) throw new Error('The file in Drive belongs to another app.');
+      if (!this.fileId) this.fileId = await this.file.find();
+      let remote: SyncFile | null = null;
+      if (this.fileId) {
+        remote = await this.file.read(this.fileId);
+        if (remote && remote.app !== this.app) throw new Error('The file in Drive belongs to another app.');
+      }
       if (remote && !this.state.last && this.adapter.hasData() && Object.keys(remote.items || {}).length) {
         this.pendingRemote = remote;
         return this.set({ busy: false, choose: true, msg: '' });
@@ -311,6 +299,11 @@ export class Sync {
       await this.merge(remote);
       this.set({ busy: false, last: Date.now(), tap: false, msg: '' });
     } catch (e: any) {
+      // The saved file id is stale (the file was deleted in Drive): forget it and start again from find(), once.
+      if (again && e && e.status === 404) {
+        this.fileId = null;
+        return this.run(false);
+      }
       this.fail(e);
     }
   }

@@ -1,17 +1,138 @@
 """Browser tests for the Google Play build (dist/play): no service worker is registered, the
-server-connect / install-instructions / API-key / sync panels are hidden (N-5, Req. 6), and the
-free-tier Pro gate fires at addJob in the Play build only (Req. 5). Skipped when Playwright or
-the built files are missing."""
-import functools, http.server, threading, unittest
+server-connect / install-instructions / API-key / sync panels are hidden (N-5, Req. 6), the
+free-tier Pro gate fires at addJob in the Play build only (Req. 5), and no update check runs
+there (Req. 2, Issue #405). Skipped when Playwright or the built files are missing."""
+import functools, http.server, json, re, subprocess, threading, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PLAY = ROOT / "dist" / "play"
 PHONE = ROOT / "dist" / "app"
-try:
-    from playwright.sync_api import sync_playwright
-except ImportError:  # pragma: no cover
-    sync_playwright = None
+from tests._browser import browser_required, sync_playwright
+
+LISTING = ROOT / "docs" / "play-listing-copy.md"
+PRO_SRC = ROOT / "src" / "pro.ts"
+
+
+# Every HTTPS host literal in the built Play bundle has a reason. The TODO
+# entries are embedded in shared code/interface text but are not Play egress.
+PLAY_HOSTS = {
+    "calendar.google.com": "User-tapped calendar links carry the event details to Google Calendar.",
+    "api.github.com": "Shared release-check code literal (src/update.ts); the Play build never calls it (checkUpdateAtBoot returns early, Issue #405).",
+    "api.anthropic.com": "Shared wording-suggestion code literal; that feature is unavailable in Play and makes no request.",
+    "your-computer.tail1234.ts.net": "Example server-address placeholder in shared UI; Play does not connect to it.",
+}
+
+# Direct fetch() call sites are tracked separately because a call can use a
+# computed URL and therefore add no https:// literal of its own.
+PLAY_FETCH_CALLS = {
+    "fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });":
+        "The in-page API transport uses relative /api paths handled locally in the Play build.",
+}
+
+# The public GitHub Releases feed the server/phone/demo builds check for updates.
+GITHUB_RELEASES_RE = re.compile(r"api\.github\.com/repos/jasonzawacki-arch/jobledger/releases")
+
+
+class PlayBundleEgress(unittest.TestCase):
+    """Keep the built Play bundle's URL literals and direct fetch call sites visible."""
+
+    def test_whats_new_v1_exists_and_is_within_play_limit(self):
+        listing = (ROOT / "docs" / "play-listing-copy.md").read_text(encoding="utf-8")
+        match = re.search(r"^## What's new \(v1\)\s*\n(.*?)(?=^## |\Z)", listing, re.MULTILINE | re.DOTALL)
+        self.assertIsNotNone(match, "listing must include a What's new (v1) section")
+        self.assertLessEqual(len(match.group(1).strip()), 500, "What's new (v1) must be at most 500 characters")
+
+    def test_promo_line_exists_and_is_short(self):
+        listing = (ROOT / "docs" / "play-listing-copy.md").read_text(encoding="utf-8")
+        match = re.search(r"^## Promo line\s*\n(.*?)(?=^## |\Z)", listing, re.MULTILINE | re.DOTALL)
+        self.assertIsNotNone(match, "listing must include a promo line")
+        self.assertTrue(match.group(1).strip(), "promo line must not be empty")
+        self.assertLessEqual(len(match.group(1).strip()), 170, "promo line must be short")
+
+    def test_built_bundle_hosts_and_fetch_sites_match_policy(self):
+        subprocess.run(["npm", "run", "build"], cwd=ROOT, check=True, capture_output=True, text=True)
+        bundle = (PLAY / "index.html").read_text(encoding="utf-8")
+        policy = (ROOT / "src" / "privacy.html").read_text(encoding="utf-8")
+
+        hosts = set(re.findall(r"https://([a-zA-Z0-9.-]+)", bundle))
+        fetch_sites = set(re.findall(r"\bfetch\s*\([^;]*?\);", bundle, re.DOTALL))
+        policy_hosts = set(re.findall(r"https://([a-zA-Z0-9.-]+)", policy))
+
+        self.assertTrue(fetch_sites, "no fetch( call sites were extracted from the built Play bundle")
+        self.assertEqual(
+            hosts,
+            set(PLAY_HOSTS),
+            "built Play HTTPS hosts differ from tests/test_play.py allow list; "
+            f"missing allow-list entries: {sorted(hosts - set(PLAY_HOSTS))}; "
+            f"stale allow-list entries: {sorted(set(PLAY_HOSTS) - hosts)}",
+        )
+        self.assertEqual(
+            hosts,
+            policy_hosts,
+            "built Play HTTPS hosts and src/privacy.html differ; "
+            f"missing from privacy policy: {sorted(hosts - policy_hosts)}; "
+            f"missing from built bundle: {sorted(policy_hosts - hosts)}",
+        )
+        unexplained_sites = sorted(fetch_sites - set(PLAY_FETCH_CALLS))
+        self.assertFalse(
+            unexplained_sites,
+            "unreviewed fetch( call sites in built Play bundle: " + repr(unexplained_sites),
+        )
+
+
+def store_copy(listing):
+    """The listing text a shopper reads: everything before the internal 'Notes for pickup' section,
+    which names the banned phrase on purpose."""
+    return listing.split("\n## Notes for pickup", 1)[0]
+
+
+class PlayListingCopy(unittest.TestCase):
+    """docs/play-listing-copy.md must not promise a free cap or Pro price that differs from the code
+    (DESIGN.md section 2), and must avoid the off-limits wording in DESIGN.md section 5."""
+
+    def setUp(self):
+        self.listing = LISTING.read_text(encoding="utf-8")
+        self.code = PRO_SRC.read_text(encoding="utf-8")
+
+    def code_const(self, name):
+        m = re.search(rf"^export const {name} = ([\d.]+);", self.code, re.MULTILINE)
+        self.assertIsNotNone(m, f"src/pro.ts must export a numeric constant {name}")
+        return float(m.group(1))
+
+    def free_and_pro_paragraph(self):
+        m = re.search(r"^\*\*Free and Pro\.\*\*(.*?)(?=\n\s*\n|\Z)", self.listing, re.MULTILINE | re.DOTALL)
+        self.assertIsNotNone(m, "listing must include the '**Free and Pro.**' paragraph")
+        return " ".join(m.group(0).split())
+
+    def test_free_cap_and_price_match_code(self):
+        paragraph = self.free_and_pro_paragraph()
+        cap_code = self.code_const("FREE_JOB_CAP")
+        price_code = self.code_const("PRO_PRICE_USD")
+
+        caps = [int(c) for c in re.findall(r"up to (\d+) tracked", paragraph)]
+        self.assertEqual(len(caps), 1, f"expected one free cap in the Free and Pro paragraph, found {caps}")
+        self.assertEqual(
+            caps[0], cap_code,
+            f"docs/play-listing-copy.md says {caps[0]} free applications, but src/pro.ts FREE_JOB_CAP is {int(cap_code)}",
+        )
+
+        prices = [float(p) for p in re.findall(r"\$(\d+(?:\.\d+)?)", paragraph)]
+        self.assertEqual(len(prices), 1, f"expected one price in the Free and Pro paragraph, found {prices}")
+        self.assertEqual(
+            prices[0], price_code,
+            f"docs/play-listing-copy.md says ${prices[0]:.2f}, but src/pro.ts PRO_PRICE_USD is ${price_code:.2f}",
+        )
+
+    def test_store_copy_avoids_subscription_and_ai_powered(self):
+        copy = store_copy(self.listing)
+        self.assertNotIn("ai-powered", copy.lower(), "docs/play-listing-copy.md must not say 'AI-powered' (DESIGN.md section 5)")
+        # 'no subscription' states the opposite of a subscription, so only an affirmative mention fails.
+        for m in re.finditer(r"subscription", copy, re.IGNORECASE):
+            before = copy[max(0, m.start() - 12):m.start()]
+            if re.search(r"\b(?:no|not|without)\s+(?:(?:a|an|any)\s+)?$", before, re.IGNORECASE):
+                continue
+            self.fail(f"docs/play-listing-copy.md mentions a subscription without negating it: ...{before}{m.group(0)}...")
 
 
 class Static:
@@ -28,6 +149,19 @@ class Static:
         self.httpd.shutdown(); self.httpd.server_close()
 
 
+def track_update_checks(pg):
+    """Route the GitHub Releases feed and return the list of requests the page made to it.
+    Every request is aborted, so a run that does check stays offline and shows no banner."""
+    hits = []
+
+    def handle(route):
+        hits.append(route.request.url)
+        route.abort()
+
+    pg.route(GITHUB_RELEASES_RE, handle)
+    return hits
+
+
 def add_jobs(pg, n, start=0):
     """Add n jobs through the in-page engine (same /api the UI uses)."""
     return pg.evaluate("""([n, start]) => Promise.all(
@@ -40,6 +174,20 @@ def add_jobs(pg, n, start=0):
 
 def job_count(pg):
     return pg.evaluate("fetch('/api/jobs?closed=1').then(r => r.json()).then(j => j.length)")
+
+
+def wait_saved(pg, n):
+    """Wait until the Play build's IndexedDB record holds n jobs. The engine answers /api writes
+    before its IndexedDB save commits, so a reload right after the adds can race that save."""
+    pg.wait_for_function("""n => new Promise(res => {
+      const r = indexedDB.open('jobledger');
+      r.onerror = () => res(false);
+      r.onsuccess = () => {
+        const q = r.result.transaction('state').objectStore('state').get('data');
+        q.onerror = () => res(false);
+        q.onsuccess = () => res(((q.result || {}).jobs || []).length === n);
+      };
+    })""", arg=n, polling=100, timeout=10000)
 
 
 def import_csv(pg, csv_text):
@@ -61,7 +209,19 @@ def csv_of(n, prefix="Imp"):
     return "company,title\n" + "".join(f"{prefix} Co {i},Role {i}\n" for i in range(n))
 
 
-@unittest.skipUnless(sync_playwright and (PLAY / "index.html").exists(), "needs playwright and `npm run build`")
+def backup_of(n, prefix="Bak"):
+    """A valid JobLedger backup holding n jobs, shaped like the one the Data tab's restore picker reads."""
+    jobs = [{
+        "id": i + 1, "company": f"{prefix} Co {i}", "title": f"Role {i}",
+        "location": "", "pay": "", "url": "", "posted_on": "", "description": "",
+        "stage": 0, "max_stage": 0, "closed_reason": None, "follow_up_on": None,
+        "stage_changed_at": 1.0, "created_at": 1.0, "updated_at": 1.0,
+    } for i in range(n)]
+    return {"app": "jobledger", "version": 1, "jobs": jobs, "events": [],
+            "contacts": [], "prep": [], "interviews": [], "resume": ""}
+
+
+@browser_required(PLAY / "index.html")
 class Play(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -139,6 +299,7 @@ class Play(unittest.TestCase):
     def test_board_shows_free_tier_counter(self):
         pg = self.open()
         add_jobs(pg, 3)
+        wait_saved(pg, 3)  # the engine's IndexedDB save is fire-and-forget; reloading earlier can drop a job
         pg.reload(); pg.wait_for_selector(".board")
         self.assertIn("free tier: 3/20", pg.evaluate("document.querySelector('.toolbar').innerText").lower())
 
@@ -157,6 +318,7 @@ class Play(unittest.TestCase):
         self.assertFalse(any(c.startswith("Imp") for c in after["companies"]))
         # Nothing hidden in memory either: a reload and a later successful add
         # (the 20th slot) must not persist any of the rejected rows.
+        wait_saved(pg, 19)
         pg.reload(); pg.wait_for_selector(".board")
         self.assertEqual(job_count(pg), 19)
         self.assertTrue(all(r["status"] == 201 for r in add_jobs(pg, 1, start=100)))
@@ -196,6 +358,36 @@ class Play(unittest.TestCase):
         self.assertFalse(any(c == "Good Co" for c in counts["companies"]))
         self.assertFalse(self.errors, self.errors)
 
+    def test_restore_over_cap_warns_but_keeps_every_job(self):
+        # Issue #172: a free user on the Play build can restore a backup over the cap. The confirm
+        # step names the count and says adding new jobs then needs Pro; the restore itself keeps
+        # every job, and only a new add is refused.
+        pg = self.open()
+        pg.click("[data-view=data]")
+        pg.wait_for_selector("text=Restore from a backup")
+        pg.set_input_files("[data-restore-file]", files=[{
+            "name": "backup.json", "mimeType": "application/json",
+            "buffer": json.dumps(backup_of(25)).encode("utf-8"),
+        }])
+        pg.wait_for_selector(".confirm")
+        confirm = " ".join(pg.evaluate("document.querySelector('.confirm').innerText").lower().split())
+        self.assertIn("25", confirm, "the confirm step must name the backup's job count")
+        self.assertIn("free tier", confirm)
+        self.assertIn("adding new jobs needs pro", confirm)
+        pg.click("[data-restore-yes]")
+        pg.wait_for_function("() => fetch('/api/jobs?closed=1').then(r => r.json()).then(j => j.length === 25)")
+        counts = backup_counts(pg)
+        self.assertEqual(counts["jobs"], 25, "the restore keeps every job in the backup")
+        self.assertEqual(len(counts["companies"]), 25)
+        self.assertTrue(all(c.startswith("Bak") for c in counts["companies"]))
+        denied = pg.evaluate("""fetch('/api/jobs', {method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({company: 'Sneaky', title: 'Role'})})
+          .then(r => r.json().then(j => ({status: r.status, error: j.error})))""")
+        self.assertEqual(denied["status"], 400)
+        self.assertIn("free tier", denied["error"].lower())
+        self.assertFalse(self.errors, self.errors)
+
     def test_csv_import_unrestricted_in_phone_build(self):
         # The phone PWA shares the engine but is never gated: a 21-row import succeeds whole.
         site = Static(PHONE)
@@ -225,6 +417,41 @@ class Play(unittest.TestCase):
             self.assertFalse(self.errors, self.errors)
         finally:
             site.stop()
+
+    def test_play_build_makes_no_update_request(self):
+        # Issue #405: Play policy forbids a sideloaded self-update, so the Play build must not
+        # reach the GitHub Releases feed at all — not even the throttled launch check — and no
+        # "Update available" banner may be created.
+        pg = self.ctx.new_page()
+        pg.on("pageerror", lambda e: self.errors.append(str(e)))
+        hits = track_update_checks(pg)
+        pg.goto(self.site.base)
+        pg.wait_for_selector(".board")
+        pg.wait_for_timeout(900)  # the launch check would have fired by now in a build that checks
+        self.assertEqual(hits, [], "the Play build must not request the GitHub Releases feed")
+        self.assertIsNone(pg.query_selector("#update-banner"), "the Play build must not create an update banner")
+        self.assertIsNone(pg.evaluate("localStorage.getItem('jobledger.update.lastCheck')"),
+                          "the Play build must return before recording an update-check attempt")
+        self.assertFalse(self.errors, self.errors)
+
+    def test_phone_build_still_checks_the_feed_once(self):
+        # The gate is Play-only: the phone build makes its one launch check, as before.
+        site = Static(PHONE)
+        # The phone build registers a service worker, and a request a worker controls is not
+        # routable by page.route(); block it so the check stays visible and offline.
+        ctx = self.browser.new_context(viewport={"width": 390, "height": 844}, service_workers="block")
+        try:
+            pg = ctx.new_page()
+            pg.on("pageerror", lambda e: self.errors.append(str(e)))
+            hits = track_update_checks(pg)
+            pg.goto(site.base)
+            pg.wait_for_selector(".board")
+            pg.wait_for_timeout(900)
+            self.assertEqual(len(hits), 1, f"the phone build's launch check makes one feed request, got: {hits}")
+            self.assertIsNone(pg.query_selector("#update-banner"), "an unreachable feed shows no banner")
+            self.assertFalse(self.errors, self.errors)
+        finally:
+            ctx.close(); site.stop()
 
 
 PRIVACY = ROOT / "dist" / "app" / "privacy.html"

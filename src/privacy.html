@@ -24,7 +24,7 @@
 <main>
 <h1>Job Ledger privacy policy</h1>
 <p class="draft"><strong>Draft.</strong> This policy describes the Job Ledger Android app and takes
-effect when it launches on Google Play. Last updated October 21, 2026.</p>
+effect when it launches on Google Play. Last updated December 3, 2026.</p>
 
 <p>Job Ledger (Android) is made by an independent developer. This policy explains what the app does
 with your information. Questions or requests: the support email shown on the Play Store listing.</p>
@@ -32,14 +32,14 @@ with your information. Questions or requests: the support email shown on the Pla
 <h2>The short version</h2>
 <ul>
   <li>There is no account and no sign-in. You don't give your name or email to use the app.</li>
-  <li>Everything you enter is stored on your phone, in the app's own storage. Nothing is sent anywhere
-      by the app itself.</li>
+  <li>Everything you enter is stored on your phone, in the app's own storage. The app makes no
+      update check and contacts no service of its own; Google Play delivers updates.</li>
   <li>No ads, no analytics, no tracking, and no selling of data.</li>
-  <li>Information leaves your phone only when you send it: a backup or CSV file you save or share, or
-      an "Add to calendar" link you tap — which opens Google Calendar carrying the event details you typed.</li>
-  <li>The Android app does not sync to Google Drive and does not send wording requests anywhere; those
-      features exist only in other builds, not on Play. (Drive sync is planned for a later release; this
-      policy will be updated if it ships.)</li>
+  <li>Backup and restore are file-only: you download a JSON backup or export a CSV from the app, keep the
+      file yourself, and restore it when you need it. There is no Google sign-in and no cloud sync.</li>
+  <li>Your information leaves your phone only when you send it: a backup or CSV file you save or share,
+      or an "Add to calendar" link to <code>https://calendar.google.com</code> that you tap — it carries the
+      event details you typed.</li>
   <li>You can delete everything by uninstalling the app or clearing its storage.</li>
 </ul>
 
@@ -60,15 +60,20 @@ real gap a match (misses lean cautious) — a rough guide, not a guarantee, and 
 real application.</p>
 
 <h2>When information leaves your phone</h2>
-<p>Only in these cases, each started by you:</p>
+<p>Your data leaves the phone only in these cases:</p>
 <p><strong>Backups and exports.</strong> The JSON backup and CSV export are created on your phone from
 your data. They go wherever you save or send them (your files, an email, a messaging app). The developer
 never receives them. Treat the files as private: a backup contains everything you entered, including
 your resume text.</p>
 <p><strong>"Add to calendar" links.</strong> On an interview or follow-up reminder you can tap
-"Add to Google Calendar" (or "Add to calendar"). That opens a Google Calendar page carrying the event
+"Add to Google Calendar" (or "Add to calendar"). That opens <code>https://calendar.google.com</code> carrying the event
 details you entered — title, company, date and time, and any notes — so Google receives that text when
 you tap. Nothing is sent before you tap.</p>
+<p><strong>Release check (phone web app and computer server only).</strong> The phone web app and the
+computer server check <code>https://api.github.com</code> at most once a day for public release
+information; that request carries no application data and nothing you entered. The Android app makes
+no such request — Google Play updates it — and the address appears only in code shared from those
+versions.</p>
 <p><strong>Optional one-time Pro upgrade.</strong> Job Ledger is free for up to 20 tracked applications
 (closed jobs count), including the resume matcher, backup/restore, and calendar export. A single
 one-time Pro purchase unlocks unlimited applications. Payment is handled entirely by Google Play; the
@@ -81,10 +86,14 @@ nothing you entered in the app.</p>
   <li>No tracking across apps or websites, and no profiling.</li>
   <li>No selling or renting of your data, and no sharing of it beyond what you send yourself (above).</li>
   <li>No automatic crash reporting from the app itself.</li>
-  <li>No account, no sign-in, and no server of mine that stores your data.</li>
-  <li>In the Android app: no Google Drive sync and no wording-suggestion requests. (The phone web app
-      and computer server versions offer optional Drive sync to your own Drive and optional wording
-      suggestions using an API key you provide; those are not in the Android app.)</li>
+  <li>No account and no server of mine that stores your data.</li>
+  <li>In v1 there is no Google Drive sync, no Google sign-in and no cloud sync. Backup and restore use
+      files you save and restore yourself.</li>
+  <li>In the Android app: no wording-suggestion requests. (The phone web app and computer server versions
+      offer optional wording suggestions using an API key you provide; that is not in the Android app.)</li>
+  <li><code>https://api.anthropic.com</code> appears only in shared wording-suggestion code, which the
+      Android app does not call. <code>https://your-computer.tail1234.ts.net</code> is an example server
+      address in shared interface text; the Android app does not connect to it.</li>
 </ul>
 
 <h2>Google Play and Android</h2>
@@ -97,7 +106,8 @@ only to find and fix problems.</p>
 <ul>
   <li><strong>On your phone:</strong> delete single entries in the app, or delete everything by
       uninstalling Job Ledger or going to Android Settings &gt; Apps &gt; Job Ledger &gt; Storage &gt;
-      Clear storage (called Clear data on some phones). This can't be undone, so save a backup first if
+      Clear storage (called Clear data on some phones). To erase only the app's data, open its Data tab and
+      tap Erase everything on this phone. This can't be undone, so save a backup first if
       you want to keep anything.</li>
   <li><strong>Backup and CSV files</strong> you saved: delete them where you saved them.</li>
 </ul>

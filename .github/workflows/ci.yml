@@ -5,9 +5,6 @@ on:
       - "**.md"
       - "docs/**"
   pull_request:
-    paths-ignore:
-      - "**.md"
-      - "docs/**"
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -30,9 +27,11 @@ jobs:
       - uses: actions/setup-python@v6
         with: { python-version: "${{ matrix.python }}", cache: pip }
       - run: pip install -r requirements.txt
-      - run: python -m unittest tests.test_service tests.test_api tests.test_rewrite tests.test_eval tests.test_main tests.test_posting tests.test_matcher -v
+      - run: python -m unittest tests.test_service tests.test_api tests.test_rewrite tests.test_eval tests.test_main tests.test_posting tests.test_matcher tests.test_browser_gate tests.test_db_private -v
   browser:
     runs-on: ubuntu-24.04
+    env:
+      JL_REQUIRE_BROWSER: "1"
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
@@ -40,6 +39,7 @@ jobs:
       - uses: actions/setup-python@v6
         with: { python-version: "3.13", cache: pip }
       - run: npm ci && npm run build
+      - run: python -m unittest tests.test_size_budget -v
       - run: pip install -r requirements.txt playwright
       - uses: actions/cache@v4
         with:
