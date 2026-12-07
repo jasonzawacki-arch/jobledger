@@ -884,5 +884,35 @@ class DateYearBoundaryParity(DateYearMixin, unittest.TestCase):
                     self.assertEqual(python[f"{field}|{value}"][route], "ok", (field, value, route))
 
 
+@unittest.skipUnless(NODE, "needs node")
+class DownloadNamesParity(unittest.TestCase):
+    """Issue #1041: the phone engine names each download the way the server does — the local day it was
+    made, the job count for the backup and spreadsheet, the job id for one follow-up — with a type that
+    matches the file. Both run in UTC, on the clock the other parity tests pin."""
+
+    def test_phone_engine_download_names_match_the_server_names(self):
+        script = r'''
+const e = new __engine.Engine(__engine.emptyData(), { now: () => 1800000000 });
+(async () => {
+  const at = new URLSearchParams(), h = new Headers();
+  const made = await e.handle('POST', '/api/jobs', at, { company: 'Globex', title: 'Clerk', stage: 1 }, h);
+  const id = made.json.id;
+  const names = {};
+  for (const p of ['/api/export.csv', '/api/backup', '/api/calendar.ics', `/api/jobs/${id}/calendar.ics`]) {
+    const r = await e.handle('GET', p, at, null, h);
+    names[p] = { filename: r.filename, type: r.type };
+  }
+  console.log(JSON.stringify({ id, names }));
+})();
+'''
+        out = run_engine(script, env={**os.environ, "TZ": "UTC"})
+        day = "2027-01-15"  # 1800000000 is 08:00 UTC that day
+        self.assertEqual(out["names"]["/api/export.csv"], {"filename": f"jobledger-export-{day}-1job.csv", "type": "text/csv"})
+        self.assertEqual(out["names"]["/api/backup"], {"filename": f"jobledger-backup-{day}-1job.json", "type": "application/json"})
+        self.assertEqual(out["names"]["/api/calendar.ics"], {"filename": f"jobledger-follow-ups-{day}.ics", "type": "text/calendar"})
+        self.assertEqual(out["names"][f"/api/jobs/{out['id']}/calendar.ics"],
+                         {"filename": f"jobledger-follow-up-{out['id']}-{day}.ics", "type": "text/calendar"})
+
+
 if __name__ == "__main__":
     unittest.main()
