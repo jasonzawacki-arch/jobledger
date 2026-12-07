@@ -2,6 +2,9 @@
   "name": "JobLedger",
   "short_name": "JobLedger",
   "description": "A local-first job application tracker.",
+  "categories": ["productivity", "business"],
+  "id": "./",
+  "lang": "en",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
@@ -11,5 +14,13 @@
     { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
     { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" },
     { "src": "icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "screenshots": [
+    { "src": "screenshots/pulse-phone.png", "sizes": "400x1200", "type": "image/png", "form_factor": "narrow" },
+    { "src": "screenshots/board-light.png", "sizes": "1280x900", "type": "image/png", "form_factor": "wide" }
+  ],
+  "shortcuts": [
+    { "name": "Add job", "url": "./?add=1", "icons": [{ "src": "icon-192.png", "sizes": "192x192", "type": "image/png" }] },
+    { "name": "Pulse", "url": "./?tab=pulse", "icons": [{ "src": "icon-192.png", "sizes": "192x192", "type": "image/png" }] }
   ]
 }
