@@ -9,6 +9,8 @@ repo-relative path to exist on disk. Also fails on the words "glass" and
 docs is a stale description, not a feature note.
 
 Run with ``python tools/check_images.py``; exits 0 when green, 1 otherwise.
+CI's python job runs it, and ``tests/test_check_images.py`` exercises it against
+a temporary copy of the docs.
 """
 from __future__ import annotations
 
@@ -31,20 +33,26 @@ def image_refs(text: str) -> list[str]:
     return refs
 
 
-def main() -> int:
+def violations(root: Path = ROOT) -> list[str]:
+    """Every problem the docs under ``root`` have: missing image, stale look word."""
     failures: list[str] = []
     for rel in DOCS:
-        text = (ROOT / rel).read_text(encoding="utf-8")
+        text = (root / rel).read_text(encoding="utf-8")
         for ref in image_refs(text):
             # Absolute URLs and protocol-relative links are not repo paths.
             if REMOTE.match(ref) or ref.startswith("//"):
                 continue
-            if not (ROOT / ref).exists():
+            if not (root / ref).exists():
                 failures.append(f"{rel}: missing image {ref}")
         lower = text.lower()
         for word in FORBIDDEN:
             if word in lower:
                 failures.append(f'{rel}: describes the removed look (found "{word}")')
+    return failures
+
+
+def main(root: Path = ROOT) -> int:
+    failures = violations(root)
     for failure in failures:
         print(failure, file=sys.stderr)
     return 1 if failures else 0
