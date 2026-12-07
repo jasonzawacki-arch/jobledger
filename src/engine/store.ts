@@ -6,6 +6,8 @@ import { Data, emptyData } from './local';
 const DB = 'jobledger', STORE = 'state', KEY = 'data', LS = 'jobledger.data';
 /** When each copy was saved: the record's companion key in IndexedDB, and its own localStorage key. */
 const AT = 'saved_at', LS_AT = 'jobledger.data.at';
+/** The same for the change times (the 'mt' record): their companion key in IndexedDB and their localStorage key. */
+const MT_AT = 'mt_at', LS_MT = LS + '.mt', LS_MT_AT = LS + '.mt.at';
 /** Where a saved record that could not be read is kept, untouched, so the next save cannot lose it. */
 const CORRUPT = 'jobledger.data.corrupt';
 
@@ -46,10 +48,10 @@ function timeOf(raw: unknown): number {
   return typeof raw === 'number' && Number.isFinite(raw) ? raw : 0;
 }
 
-/** The time the localStorage copy was saved, or 0 when it carries none: a copy from before saves were
+/** The time a localStorage copy was saved, or 0 when it carries none: a copy from before saves were
  * time-stamped is older than any IndexedDB record that has a time. */
-function localTime(): number {
-  try { return timeOf(Number(localStorage.getItem(LS_AT))); } catch { return 0; }
+function localTime(key: string = LS_AT): number {
+  try { return timeOf(Number(localStorage.getItem(key))); } catch { return 0; }
 }
 
 /** A saved record the engine can use, or undefined when it is partial, from another version, or not a
@@ -164,17 +166,37 @@ export function save(d: Data): Promise<void> {
   return pending;
 }
 
+/** The change times kept in localStorage, or {} when that copy cannot be read. */
+function localMeta(): Record<string, number> {
+  try { return JSON.parse(localStorage.getItem(LS_MT) || '{}') as Record<string, number>; } catch { return {}; }
+}
+
 /** Change times per record, for Google Drive sync (a second record next to the data). */
 export async function loadMeta(): Promise<Record<string, number>> {
+  let fromDb: Record<string, number> | undefined;
+  let dbAt = 0;
   try {
-    return await withDb((db) => new Promise<Record<string, number>>((resolve, reject) => {
-      const req = db.transaction(STORE, 'readonly').objectStore(STORE).get('mt');
-      req.onsuccess = () => resolve((req.result as Record<string, number>) || {});
-      req.onerror = () => reject(req.error);
+    const [raw, savedAt] = await withDb((db) => new Promise<[unknown, unknown]>((resolve, reject) => {
+      const store = db.transaction(STORE, 'readonly').objectStore(STORE);
+      const get = store.get('mt'), getAt = store.get(MT_AT);
+      get.onsuccess = () => {
+        getAt.onsuccess = () => resolve([get.result, getAt.result]);
+        getAt.onerror = () => reject(getAt.error);
+      };
+      get.onerror = () => reject(get.error);
     }));
+    if (raw !== undefined) fromDb = (raw as Record<string, number>) || {};
+    dbAt = timeOf(savedAt);
   } catch {
-    try { return JSON.parse(localStorage.getItem(LS + '.mt') || '{}') as Record<string, number>; } catch { return {}; }
+    return localMeta();
   }
+  // As for the data record: a fallback from a failed IndexedDB write holds change times the database never
+  // got, so it wins whenever it was saved after that copy. Sync reads these times, so a stale copy would
+  // let an older change overwrite or resurrect a record.
+  const lsAt = localTime(LS_MT_AT);
+  lastStamp = Math.max(lastStamp, dbAt, lsAt);
+  if (!fromDb || lsAt > dbAt) return localMeta();
+  return fromDb;
 }
 let pendingMeta: Promise<void> = Promise.resolve();
 /** Writes change times in order, like save(): a delayed earlier write (e.g. from just before a
@@ -185,14 +207,21 @@ export function saveMeta(mt: Record<string, number>): Promise<void> {
   const copy = { ...mt };
   pendingMeta = pendingMeta.then(async () => {
     try {
+      const at = stamp();
       await withDb((db) => new Promise<void>((resolve, reject) => {
         const tx = db.transaction(STORE, 'readwrite');
         tx.objectStore(STORE).put(copy, 'mt');
+        tx.objectStore(STORE).put(at, MT_AT);
         tx.oncomplete = () => resolve();
         tx.onerror = () => reject(tx.error);
       }));
+      // A successful write retires the fallback, which is now the older copy (as save() does for the data).
+      try { localStorage.removeItem(LS_MT); localStorage.removeItem(LS_MT_AT); } catch { /* nothing to retire */ }
     } catch {
-      try { localStorage.setItem(LS + '.mt', JSON.stringify(copy)); } catch { /* best effort */ }
+      try {
+        localStorage.setItem(LS_MT, JSON.stringify(copy));
+        localStorage.setItem(LS_MT_AT, String(stamp()));
+      } catch { /* best effort */ }
     }
   });
   return pendingMeta;

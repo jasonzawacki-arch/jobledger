@@ -478,6 +478,48 @@ class Phone(unittest.TestCase):
         self.assertEqual(pg.locator(".board .card").count(), 3)
         self.assertEqual((self.errors, self.api_calls), ([], []))
 
+    def test_newer_change_times_survive_a_transient_idb_failure(self):
+        # Item #1022: after one IndexedDB write of the change times fails, saveMeta keeps them in localStorage,
+        # but loadMeta used to return the older IndexedDB copy, so sync saw stale times for the job added since.
+        pg = self.open()
+        self.add(pg, "Initech", "Analyst")
+        pg.wait_for_timeout(300)
+        # only the next change-time write fails, the way a transient failure does; the data write still lands
+        pg.evaluate("""() => {
+            const put = IDBObjectStore.prototype.put;
+            IDBObjectStore.prototype.put = function (value, key) {
+                if (key === 'mt') { IDBObjectStore.prototype.put = put; throw new DOMException('transient failure', 'UnknownError'); }
+                return put.call(this, value, key);
+            };
+        }""")
+        self.add(pg, "Hooli", "PM")
+        pg.wait_for_timeout(300)
+        ids = {j["company"]: j["id"] for j in self.saved_record(pg)["jobs"]}
+        hooli = "jobs:%d" % ids["Hooli"]
+        fallback = json.loads(pg.evaluate("localStorage.getItem('jobledger.data.mt')"))
+        self.assertIn(hooli, fallback)
+        self.assertNotIn("jobs:%d" % ids["Initech"], fallback)  # the fallback holds only the change it missed
+        # a fresh launch loads the newer fallback, so the next change-time write still carries Hooli's time
+        pg.reload(); pg.wait_for_selector(".card >> text=Hooli")
+        self.add(pg, "Globex", "QA")
+        pg.wait_for_timeout(300)
+        persisted = pg.evaluate("""() => new Promise((resolve, reject) => {
+            const req = indexedDB.open('jobledger', 1);
+            req.onupgradeneeded = () => req.result.createObjectStore('state');
+            req.onsuccess = () => {
+                const get = req.result.transaction('state', 'readonly').objectStore('state').get('mt');
+                get.onsuccess = () => resolve(get.result);
+                get.onerror = () => reject(get.error);
+            };
+            req.onerror = () => reject(req.error);
+        })""")
+        self.assertIn(hooli, persisted)
+        self.assertIn("jobs:%d" % ids["Initech"], persisted)
+        # and that successful write retires the localStorage fallback
+        self.assertIsNone(pg.evaluate("localStorage.getItem('jobledger.data.mt')"))
+        self.assertIsNone(pg.evaluate("localStorage.getItem('jobledger.data.mt.at')"))
+        self.assertEqual((self.errors, self.api_calls), ([], []))
+
     def test_rejected_patch_changes_nothing_in_the_phone_engine(self):
         # Item #37: the engine used to assign the fields onto the row before move() rejected the stage,
         # so PATCH {company: 'Changed', stage: 9} answered 400 with company already changed.
