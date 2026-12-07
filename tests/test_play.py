@@ -477,7 +477,7 @@ class PrivacyPage(unittest.TestCase):
 
 # Drive sync is not in v1 (docs/DESIGN.md decision log, 2026-12-02): the sync code stays in the
 # bundle behind an empty GSYNC_CLIENT_ID, so no screen of the Play build may show sign-in or sync wording.
-SYNC_WORDING_RE = re.compile(r"drive|google|sign.?in|sync|server address|tailscale", re.IGNORECASE)
+SYNC_WORDING_RE = re.compile(r"drive|google|sign.?in|sync|server|tailscale", re.IGNORECASE)
 # The one Google mention allowed: the calendar link on an interview, which opens the user's own calendar.
 CALENDAR_LINK_TEXT = "Add to Google Calendar"
 
@@ -491,7 +491,7 @@ def visible_copy(pg):
 
 @browser_required(PLAY / "index.html")
 class PlayVisibleCopy(unittest.TestCase):
-    """Every visible string on the Play build's main screens (Board, empty Board, Pulse, Data, Add job)
+    """Every visible string on the Play build's main screens (Board, empty Board, Pulse, empty and filled Data, Add job, Pro gate)
     and every aria-label stays free of Drive, sign-in and sync wording (Play review reads these screens)."""
 
     @classmethod
@@ -523,6 +523,13 @@ class PlayVisibleCopy(unittest.TestCase):
         def scan(name):
             screens.append((name, visible_copy(pg)))
 
+        # Empty Data tab first, before any job exists.
+        pg.click("[data-view=data]")
+        pg.wait_for_selector("text=Your data")
+        scan("Data (empty)")
+        pg.click("[data-view=board]")
+        pg.wait_for_selector(".board")
+
         # Empty Board, then the Add job form opened from its first-run button.
         scan("Board (empty)")
         pg.click("[data-add]")
@@ -541,6 +548,16 @@ class PlayVisibleCopy(unittest.TestCase):
         pg.click("[data-view=data]")
         pg.wait_for_selector("text=Your data")
         scan("Data")
+
+        # Fill the free tier (one job is already in), then try one more: the Pro gate.
+        self.assertTrue(all(r["status"] == 201 for r in add_jobs(pg, 19)))
+        pg.reload()
+        pg.wait_for_selector(".board")
+        pg.click("[data-add]")
+        pg.fill("input[name=company]", "Over Cap"); pg.fill("input[name=title]", "Analyst")
+        pg.click("form[data-form=add] button[type=submit]")
+        pg.wait_for_selector("text=Go Pro")
+        scan("Pro gate")
 
         hits = []
         for screen, items in screens:
