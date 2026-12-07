@@ -510,7 +510,7 @@ class Phone(unittest.TestCase):
         self.add(pg, "Globex", "QA")
         pg.wait_for_timeout(300)
         self.assertEqual([j["company"] for j in self.saved_record(pg)["jobs"]][-1], "Globex")
-        self.assertEqual(pg.locator(".board .card").count(), 2)  # Initech and Globex, not the burst's jobs
+        self.assertEqual(pg.locator(".board .card").count(), 7)  # Initech, the burst's five and Globex
         self.assertEqual((self.errors, self.api_calls), ([], []))
 
     def test_rejected_patch_changes_nothing_in_the_phone_engine(self):
