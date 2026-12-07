@@ -48,6 +48,7 @@ TEXT = [
     (".tile small", "--mute", ("--panel",)),
     (".srct th", "--mute", ("--panel",)),
     (".empty", "--mute", ("--panel", "--panel-2")),
+    (".fu.past > span", "--mute", ("--panel",)),
     (".col h3", "--ink", ("--panel-2",)),
     (".sug", "--ink", ("--panel-2",)),
     (".sug.accepted", "--ink", ("--good-soft",)),
@@ -116,6 +117,24 @@ def contrast(fg, bg):
     return (lighter + 0.05) / (darker + 0.05)
 
 
+def opacity_of(selector):
+    """The opacity src/style.css sets on selector, 1.0 when it sets none or the rule is gone (the last declaration wins)."""
+    alpha = 1.0
+    for selectors, body in RULES:
+        if selector not in [part.strip() for part in selectors.split(",")]:
+            continue
+        for prop, value in DECLARATION.findall(body):
+            if prop == "opacity":
+                alpha = float(value.strip())
+    return alpha
+
+
+def blend(fg, bg, alpha):
+    """The 6-digit hex colour fg reaches the eye as when painted at alpha over bg."""
+    mixed = [round(alpha * int(fg[i:i + 2], 16) + (1 - alpha) * int(bg[i:i + 2], 16)) for i in (1, 3, 5)]
+    return "#" + "".join("%02x" % channel for channel in mixed)
+
+
 class TextContrast(unittest.TestCase):
     def test_table_matches_the_stylesheet(self):
         for selector, fg, surfaces in TEXT:
@@ -135,6 +154,21 @@ class TextContrast(unittest.TestCase):
                     if ratio < 4.5:
                         failures.append("%s: %s on %s is %.2f:1 in the %s theme, needs 4.5:1"
                                         % (selector, fg, surface, ratio, theme))
+        self.assertEqual([], failures, "\n".join(failures))
+
+    def test_faded_rows_clear_4_5_in_both_themes(self):
+        # Issue #1305: a faded row paints its text through its opacity, so the text is measured as the
+        # colour that reaches the eye, blended over the panel the row sits on. .fu.past used to fade to
+        # 0.6, which put its small mute text at 2.5:1 light and 3.4:1 dark.
+        selector = ".fu.past"
+        alpha = opacity_of(selector)
+        failures = []
+        for theme, tokens in THEMES.items():
+            for fg in ("--ink", "--mute"):
+                ratio = contrast(blend(tokens[fg], tokens["--panel"], alpha), tokens["--panel"])
+                if ratio < 4.5:
+                    failures.append("%s: %s at opacity %.2f on --panel is %.2f:1 in the %s theme, needs 4.5:1"
+                                    % (selector, fg, alpha, ratio, theme))
         self.assertEqual([], failures, "\n".join(failures))
 
     def test_a_selector_missing_from_the_stylesheet_raises(self):
