@@ -430,9 +430,12 @@ export class Engine {
       contacts: contacts.map(({ id: cid, name, role, email, last_contacted_on }) => ({ id: cid, name, role, email, last_contacted_on })),
       prep: this.d.prep.filter((p) => p.job_id === id).sort((a, b) => a.position - b.position || a.id - b.id).map((p) => ({ id: p.id, text: p.text, done: !!p.done })),
       calendar_link: null as string | null,
-      interviews: this.d.interviews.filter((i) => i.job_id === id).sort((a, b) => (a.starts_at < b.starts_at ? -1 : a.starts_at > b.starts_at ? 1 : a.id - b.id))
+      // Issue #1193: upcoming first, soonest first; then the past ones, newest first (the twin is get_job in jobledger/service.py)
+      interviews: this.d.interviews.filter((i) => i.job_id === id)
         .map((i) => ({ id: i.id, starts_at: i.starts_at, minutes: i.minutes, label: i.label, place: i.place,
-          past: new Date(parseLocal(i.starts_at).getTime() + i.minutes * 60000) < t, calendar_link: this.interviewLink(i, r) })),
+          past: new Date(parseLocal(i.starts_at).getTime() + i.minutes * 60000) < t, calendar_link: this.interviewLink(i, r) }))
+        .sort((a, b) => (a.past !== b.past ? (a.past ? 1 : -1)
+          : (a.starts_at < b.starts_at ? -1 : a.starts_at > b.starts_at ? 1 : a.id - b.id) * (a.past ? -1 : 1))),
     };
     if (v.reminder_on) {
       const s = reminderStart(v.reminder_on, this.now());

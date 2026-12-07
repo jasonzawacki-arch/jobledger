@@ -427,7 +427,7 @@ function interviewsPanel(j: Job): string {
     const cal = !iv.past && calLink(iv.calendar_link) ? `<a class="btn" href="${esc(calLink(iv.calendar_link))}" target="_blank" rel="noopener noreferrer">Add to Google Calendar</a>` : '';
     const nudge = iv.past && !j.closed_reason && (!j.follow_up_on || j.follow_up_on <= today)
       ? '<button class="btn" data-follow-up-tomorrow>Set follow-up for tomorrow</button>' : '';
-    return `<div class="fu${iv.past ? ' past' : ''}"><span><b>${esc(iv.label || 'Interview')}</b><br><small class="mute">${esc(whenLocal(iv.starts_at))} · ${iv.minutes} min${place ? ' · ' + place : ''}${iv.past ? ' · done' : ''}</small></span>
+    return `<div class="fu${iv.past ? ' past' : ''}"><span><b>${esc(iv.label || 'Interview')}</b>${iv.past ? ' <span class="pill">Done</span>' : ''}<br><small class="mute">${esc(whenLocal(iv.starts_at))} · ${iv.minutes} min${place ? ' · ' + place : ''}</small></span>
       <span class="btns">${nudge}${cal}<button class="btn danger" data-del-interview="${iv.id}" aria-label="Remove ${esc(iv.label || 'interview')}">Remove</button></span></div>`;
   }).join('');
   return `<section class="panel"><h3>Interviews</h3>${list || '<div class="empty">No interviews scheduled yet.</div>'}

@@ -233,8 +233,11 @@ class Tracker:
             out["contacts"] = [dict(r) for r in self.db.conn.execute("SELECT id, name, role, email, last_contacted_on FROM contacts WHERE job_id = ? ORDER BY id", (job_id,))]
             out["prep"] = [dict(r) | {"done": bool(r["done"])} for r in self.db.conn.execute("SELECT id, text, done FROM prep_items WHERE job_id = ? ORDER BY position, id", (job_id,))]
             out["calendar_link"] = reminders.google_link(out, self.clock(), self.tz)
-            out["interviews"] = [self._interview_view(dict(r), out) for r in self.db.conn.execute(
+            ivs = [self._interview_view(dict(r), out) for r in self.db.conn.execute(
                 "SELECT id, starts_at, minutes, label, place FROM interviews WHERE job_id = ? ORDER BY starts_at, id", (job_id,))]
+            # Issue #1193: upcoming first, soonest first; then the past ones, newest first (the twin is in src/engine/local.ts)
+            out["interviews"] = sorted((i for i in ivs if not i["past"]), key=lambda i: (i["starts_at"], i["id"])) \
+                + sorted((i for i in ivs if i["past"]), key=lambda i: (i["starts_at"], i["id"]), reverse=True)
             return out
 
     def calendar(self, job_id: Optional[int] = None, tz_name: Optional[str] = None) -> str:

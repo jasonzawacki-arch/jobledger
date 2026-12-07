@@ -391,6 +391,19 @@ class Interviews(unittest.TestCase):
         t.update_job(j["id"], {"follow_up_on": "2027-02-01"})  # a date you set still counts
         self.assertTrue(t.get_job(j["id"])["follow_up_due"])
 
+    def test_interview_order_and_past_flag_on_a_fixed_clock(self):
+        # Issue #1193: upcoming first, soonest first; then the past ones, newest first. A running interview
+        # (started, not yet ended) is not past. The clock is fixed at 2027-01-15 08:00 UTC.
+        t, c = make()
+        j = t.add_job({"company": "Acme", "title": "Analyst", "stage": 1})["id"]
+        for starts_at, minutes in (("2027-01-10T10:00", 60), ("2027-01-15T06:00", 60),
+                                   ("2027-01-15T07:30", 60), ("2027-01-16T09:00", 45)):
+            t.add_interview(j, {"starts_at": starts_at, "minutes": minutes})
+        ivs = t.get_job(j)["interviews"]
+        self.assertEqual([(i["starts_at"], i["past"]) for i in ivs], [
+            ("2027-01-15T07:30", False), ("2027-01-16T09:00", False),
+            ("2027-01-15T06:00", True), ("2027-01-10T10:00", True)])
+
     def test_interviews_in_calendar_backup_and_search(self):
         t, _ = make()
         j = t.add_job({"company": "A", "title": "x"})  # saved: no follow-up of its own
