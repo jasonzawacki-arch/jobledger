@@ -368,48 +368,6 @@ class Phone(unittest.TestCase):
         pg.reload(); pg.wait_for_selector("[data-first-run]")  # and it stays erased after a relaunch
         self.assertEqual((self.errors, self.api_calls), ([], []))
 
-    def corrupt_the_record(self, pg, bad):
-        # replaces the phone record with a partial one, as an interrupted write leaves it
-        pg.evaluate("""(bad) => new Promise((resolve, reject) => {
-            const req = indexedDB.open('jobledger', 1);
-            req.onupgradeneeded = () => req.result.createObjectStore('state');
-            req.onsuccess = () => {
-                const db = req.result, tx = db.transaction('state', 'readwrite');
-                tx.objectStore('state').put(bad, 'data');
-                tx.oncomplete = () => { db.close(); resolve(true); };
-                tx.onerror = () => reject(tx.error);
-            };
-            req.onerror = () => reject(req.error);
-        })""", bad)
-
-    def test_a_downloaded_copy_can_be_removed_from_the_phone(self):
-        # Item #1032: after the download the line offers to remove the copy; one confirm clears it and the
-        # line goes. "Keep it" at the confirm leaves the copy where it is.
-        pg = self.open()
-        self.add(pg, "Initech", "Analyst")
-        pg.wait_for_timeout(300)
-        bad = {"app": "jobledger", "version": 1}
-        self.corrupt_the_record(pg, bad)
-        pg.reload()
-        pg.wait_for_selector("#corrupt-banner")
-        self.assertEqual(pg.locator("[data-corrupt-remove]").count(), 0)  # nothing to remove before the download
-        with pg.expect_download():
-            pg.click("[data-corrupt-download]")
-        pg.click("[data-corrupt-remove]")
-        pg.click("[data-corrupt-remove-no]")
-        self.assertEqual(json.loads(pg.evaluate("localStorage.getItem('jobledger.data.corrupt')")), bad)
-        pg.click("[data-corrupt-remove]")
-        pg.click("[data-corrupt-remove-yes]")
-        self.assertEqual(pg.locator("#corrupt-banner").count(), 0)
-        self.assertIsNone(pg.evaluate("localStorage.getItem('jobledger.data.corrupt')"))
-        # using the app saves over the bad record; a reload then has nothing to set aside or show
-        self.add(pg, "Hooli", "PM")
-        pg.wait_for_timeout(300)
-        pg.reload(); pg.wait_for_selector(".card >> text=Hooli")
-        self.assertEqual(pg.locator("#corrupt-banner").count(), 0)
-        self.assertIsNone(pg.evaluate("localStorage.getItem('jobledger.data.corrupt')"))
-        self.assertEqual((self.errors, self.api_calls), ([], []))
-
     def test_unreadable_phone_record_is_kept_and_the_app_boots(self):
         # Item #109: a partial record (an interrupted write) used to reach local.ts and blank the app,
         # and the next save overwrote it. It is now refused at load, kept whole, and offered back.
@@ -417,7 +375,7 @@ class Phone(unittest.TestCase):
         self.add(pg, "Initech", "Analyst")
         pg.wait_for_timeout(300)
         bad = {"app": "jobledger", "version": 1}  # no jobs or events: what a half-finished write leaves
-        self.corrupt_the_record(pg, bad)
+        self.break_phone_record(pg, bad)
         pg.reload()
         pg.wait_for_selector("#corrupt-banner")  # one line, not a blank page
         self.assertIn("could not be read", pg.inner_text("#corrupt-banner"))
@@ -445,6 +403,49 @@ class Phone(unittest.TestCase):
         self.assertEqual(json.loads(pg.evaluate("localStorage.getItem('jobledger.data.corrupt')")), bad)
         pg.reload(); pg.wait_for_selector(".card >> text=Hooli")
         self.assertEqual(pg.locator("#corrupt-banner").count(), 0)  # a good record loads quietly
+        self.assertEqual((self.errors, self.api_calls), ([], []))
+
+    def break_phone_record(self, pg, bad):
+        # Writes an unreadable record over the phone's saved one, the way an interrupted save leaves it.
+        pg.evaluate("""(bad) => new Promise((resolve, reject) => {
+            const req = indexedDB.open('jobledger', 1);
+            req.onupgradeneeded = () => req.result.createObjectStore('state');
+            req.onsuccess = () => {
+                const db = req.result, tx = db.transaction('state', 'readwrite');
+                tx.objectStore('state').put(bad, 'data');
+                tx.oncomplete = () => { db.close(); resolve(true); };
+                tx.onerror = () => reject(tx.error);
+            };
+            req.onerror = () => reject(req.error);
+        })""", bad)
+
+    def test_a_downloaded_copy_can_be_removed_from_the_phone(self):
+        # Once the kept copy is downloaded the banner offers to remove it: one confirm, then the key and
+        # the line are gone. Dismiss alone keeps the copy. The next save overwrites the unreadable record
+        # (as in the test above), so a reload after that shows no banner.
+        pg = self.open()
+        self.add(pg, "Initech", "Analyst")
+        pg.wait_for_timeout(300)
+        bad = {"app": "jobledger", "version": 1}
+        self.break_phone_record(pg, bad)
+        pg.reload()
+        pg.wait_for_selector("#corrupt-banner")
+        self.assertEqual(pg.locator("[data-corrupt-remove]").count(), 0)  # not offered before a download
+        pg.click("[data-corrupt-dismiss]")  # dismiss keeps the copy, as before
+        self.assertEqual(json.loads(pg.evaluate("localStorage.getItem('jobledger.data.corrupt')")), bad)
+        pg.reload()
+        pg.wait_for_selector("#corrupt-banner")
+        with pg.expect_download():
+            pg.click("[data-corrupt-download]")
+        pg.wait_for_selector("[data-corrupt-remove]")
+        pg.once("dialog", lambda d: d.accept())
+        pg.click("[data-corrupt-remove]")
+        pg.wait_for_selector("#corrupt-banner", state="detached")
+        self.assertIsNone(pg.evaluate("localStorage.getItem('jobledger.data.corrupt')"))
+        self.add(pg, "Hooli", "PM")  # the next save replaces the unreadable record
+        pg.wait_for_timeout(300)
+        pg.reload(); pg.wait_for_selector(".card >> text=Hooli")
+        self.assertEqual(pg.locator("#corrupt-banner").count(), 0)
         self.assertEqual((self.errors, self.api_calls), ([], []))
 
     def test_a_good_local_storage_copy_is_used_when_the_phone_record_is_bad(self):
