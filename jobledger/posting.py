@@ -16,6 +16,7 @@ import html
 import http.client
 import ipaddress
 import json
+import math
 import re
 import socket
 import ssl
@@ -327,6 +328,19 @@ def _money(n: float) -> str:
     return f"{n / 1000:g}k" if n >= 1000 else f"{n:g}"
 
 
+def _amount(v) -> Optional[float]:
+    """A pay figure from the page: a number, or text like '85,000' or '$85000'. Zero, negative and unreadable give None."""
+    if isinstance(v, str):
+        v = re.sub(r"[\s,$£€]", "", v)
+    if isinstance(v, bool) or not isinstance(v, (int, float, str)):
+        return None
+    try:
+        n = float(v)
+    except ValueError:
+        return None
+    return n if math.isfinite(n) and n > 0 else None
+
+
 def _pay(jp: dict) -> str:
     bs = jp.get("baseSalary") or jp.get("estimatedSalary")
     if isinstance(bs, list):
@@ -339,19 +353,20 @@ def _pay(jp: dict) -> str:
     unit = ""
     if isinstance(v, dict):
         unit = _s(v.get("unitText"))
-        lo, hi, one = v.get("minValue"), v.get("maxValue"), v.get("value")
+        lo, hi, one = _amount(v.get("minValue")), _amount(v.get("maxValue")), _amount(v.get("value"))
     else:
         lo = hi = None
-        one = v
-    try:
-        lo, hi, one = (float(x) if x not in (None, "") else None for x in (lo, hi, one))
-    except (TypeError, ValueError):
-        return ""
+        one = _amount(v)
     per = {"HOUR": "/hr", "DAY": "/day", "WEEK": "/wk", "MONTH": "/mo", "YEAR": "/yr"}.get(unit.upper(), "")
-    if lo and hi and lo != hi:
-        return f"{sym}{_money(lo)}-{_money(hi)}{per}"
-    n = lo or hi or one
-    return f"{sym}{_money(n)}{per}" if n else ""
+    if lo is not None and hi is not None:
+        if lo == hi:
+            return f"{sym}{_money(lo)}{per}"
+        return f"{sym}{_money(min(lo, hi))}-{_money(max(lo, hi))}{per}"
+    if hi is not None:
+        return f"up to {sym}{_money(hi)}{per}"
+    if lo is not None:
+        return f"from {sym}{_money(lo)}{per}"
+    return f"{sym}{_money(one)}{per}" if one is not None else ""
 
 
 def _date(v) -> str:

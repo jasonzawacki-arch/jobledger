@@ -62,6 +62,49 @@ class Read(unittest.TestCase):
         self.assertEqual(len(p.read(big)["fields"]["title"]), 160)
 
 
+def salary(value=None, unit="YEAR", currency="USD", **bounds):
+    v = {"@type": "QuantitativeValue", "unitText": unit, **bounds}
+    if value is not None:
+        v["value"] = value
+    return {"baseSalary": {"@type": "MonetaryAmount", "currency": currency, "value": v}}
+
+
+class Pay(unittest.TestCase):
+    def test_numbers_with_commas_and_symbols(self):
+        self.assertEqual(p._pay(salary(value="85,000")), "$85k/yr")
+        self.assertEqual(p._pay(salary(value="$85000")), "$85k/yr")
+        self.assertEqual(p._pay(salary(minValue="85,000", maxValue="$85000")), "$85k/yr")
+        self.assertEqual(p._pay(salary(minValue="85,000", maxValue=85000)), "$85k/yr")
+
+    def test_only_a_maximum_reads_as_an_upper_limit(self):
+        self.assertEqual(p._pay(salary(maxValue=90000)), "up to $90k/yr")
+        self.assertEqual(p._pay(salary(maxValue="90,000")), "up to $90k/yr")
+
+    def test_only_a_minimum_reads_as_a_floor(self):
+        self.assertEqual(p._pay(salary(minValue=60000)), "from $60k/yr")
+        self.assertEqual(p._pay(salary(minValue="60,000")), "from $60k/yr")
+
+    def test_zero_or_negative_figures_are_ignored(self):
+        self.assertEqual(p._pay(salary(value=0)), "")
+        self.assertEqual(p._pay(salary(value=-5000)), "")
+        self.assertEqual(p._pay(salary(minValue=0, maxValue=0)), "")
+        self.assertEqual(p._pay(salary(minValue=0, maxValue=90000)), "up to $90k/yr")
+        self.assertEqual(p._pay(salary(minValue=-1, maxValue=90000)), "up to $90k/yr")
+        self.assertEqual(p._pay(salary(minValue=0, maxValue=100000)), "up to $100k/yr")
+
+    def test_unreadable_figures_are_ignored(self):
+        self.assertEqual(p._pay(salary(value="negotiable")), "")
+        self.assertEqual(p._pay(salary(minValue="NaN", maxValue="inf")), "")
+        self.assertEqual(p._pay(salary(minValue=True)), "")
+        self.assertEqual(p._pay({"baseSalary": {"value": {"minValue": {"x": 1}}}}), "")
+
+    def test_range_and_unit_still_read_as_before(self):
+        self.assertEqual(p._pay(salary(minValue="85,000", maxValue="100,000")), "$85k-100k/yr")
+        self.assertEqual(p._pay(salary(minValue=100000, maxValue=85000)), "$85k-100k/yr")
+        self.assertEqual(p._pay(salary(value=65, unit="HOUR")), "$65/hr")
+        self.assertEqual(p._pay(salary(value=65, unit="HOUR", currency="GBP")), "£65/hr")
+
+
 class Addresses(unittest.TestCase):
     def test_refuses_local_and_private(self):
         for url, resolved in (("http://localhost:8000/", ["127.0.0.1"]), ("http://router/", ["192.168.1.1"]),
