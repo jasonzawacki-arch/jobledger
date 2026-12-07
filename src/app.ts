@@ -29,6 +29,76 @@ function saveAddDefaults(data: Record<string, unknown>): void {
     }));
   } catch { /* remembering add defaults must never block adding a job */ }
 }
+/* Issue #1205: a phone browser may discard the tab while the person copies a posting from another app.
+   One draft key holds the half-typed note, resume or Add job form. Only text the person typed is kept
+   (never the token, never defaults or fill-from-link values). Writes wait 500 ms after the last key,
+   or go out at once when the tab is hidden. Every storage call is wrapped like addDefaults. */
+const DRAFT_KEY = 'jobledger.draft';
+const DRAFT_DEBOUNCE_MS = 500;
+const DRAFT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const DRAFT_FIELDS = ['company', 'title', 'location', 'pay', 'url', 'posted_on', 'source', 'description'];
+type Draft =
+  | { kind: 'add'; fields: Record<string, string> }
+  | { kind: 'note'; jobId: number; text: string }
+  | { kind: 'resume'; text: string };
+/** The draft the page holds. Updated on every keystroke; written to storage after a pause. */
+let draft: Draft | null = null;
+/** True only for a draft restored at page load and not typed into since: shows "Restored what you were typing." */
+let draftRestored = false;
+let draftTimer = 0;
+function parseDraft(raw: string): Draft | null {
+  try {
+    const d = JSON.parse(raw) as Record<string, unknown> | null;
+    if (!d || typeof d.at !== 'number' || Date.now() - d.at > DRAFT_MAX_AGE_MS) return null;
+    if (d.kind === 'resume' && typeof d.text === 'string' && d.text) return { kind: 'resume', text: d.text };
+    if (d.kind === 'note' && typeof d.jobId === 'number' && typeof d.text === 'string' && d.text) return { kind: 'note', jobId: d.jobId, text: d.text };
+    if (d.kind === 'add' && d.fields && typeof d.fields === 'object') {
+      const fields: Record<string, string> = {};
+      for (const k of DRAFT_FIELDS) {
+        const v = (d.fields as Record<string, unknown>)[k];
+        if (typeof v === 'string' && v) fields[k] = v;
+      }
+      if (Object.keys(fields).length) return { kind: 'add', fields };
+    }
+  } catch { /* a damaged draft is dropped */ }
+  return null;
+}
+function writeDraft(): void {
+  clearTimeout(draftTimer);
+  try {
+    if (draft) localStorage.setItem(DRAFT_KEY, JSON.stringify({ ...draft, at: Date.now() }));
+    else localStorage.removeItem(DRAFT_KEY);
+  } catch { /* a blocked or full store must never stop typing */ }
+}
+/** Reads the saved draft at page load and returns it, or null. */
+function loadDraft(): Draft | null {
+  let raw: string | null = null;
+  try { raw = localStorage.getItem(DRAFT_KEY); } catch { return null; }
+  if (raw === null) return null;
+  draft = parseDraft(raw);
+  draftRestored = draft !== null;
+  if (!draft) writeDraft(); // stale, damaged or unreadable: remove it
+  return draft;
+}
+function setDraft(next: Draft): void {
+  draft = next; draftRestored = false;
+  clearTimeout(draftTimer);
+  draftTimer = window.setTimeout(writeDraft, DRAFT_DEBOUNCE_MS);
+}
+/** A save or Cancel ends the draft of that surface only; another surface's draft stays. */
+function dropDraft(kind: Draft['kind'], jobId?: number): void {
+  if (!draft || draft.kind !== kind || (draft.kind === 'note' && draft.jobId !== jobId)) return;
+  draft = null; draftRestored = false;
+  writeDraft();
+}
+/** Erase everything on this phone: the draft goes with the rest of the data. */
+function forgetDraft(): void {
+  draft = null; draftRestored = false;
+  writeDraft();
+}
+function restoredHint(on: boolean): string {
+  return on ? '<span class="hint" data-draft-restored>Restored what you were typing.</span>' : '';
+}
 /** The JobLedger server the phone app is connected to, if any. */
 const REMOTE: string = (window as unknown as { __JL_REMOTE__?: string }).__JL_REMOTE__ || '';
 /** Where the data lives: 'server' (a JobLedger server), 'phone' (saved on this device), 'demo' (sample data, not saved) or 'play' (the Play build's device storage). */
@@ -393,7 +463,7 @@ function board(): string {
     <div data-results>${boardResults()}</div>`;
 }
 function jobForm(j: Job | null): string {
-  const v = (k: keyof Job) => esc(j ? (j[k] as string) ?? '' : '');
+  const v = (k: keyof Job) => esc(j ? (j[k] as string) ?? '' : draftValue(k) ?? '');
   const defaults = j ? null : addDefaults();
   return `<form class="panel" data-form="${j ? 'edit' : 'add'}" style="margin-bottom:14px"><h3>${j ? 'Edit job' : 'Add a job'}</h3>
     <div class="grid2">
@@ -403,13 +473,17 @@ function jobForm(j: Job | null): string {
       <label class="f">Pay<input name="pay" maxlength="80" inputmode="text" enterkeyhint="next" value="${v('pay')}"></label>
       <label class="f">Posting link<span class="inline"><input name="url" type="url" maxlength="500" placeholder="https://" value="${v('url')}">${MODE === 'server' ? '<button class="btn" type="button" data-fill-link>Fill from link</button>' : ''}</span></label>
       <label class="f">Posted on<input name="posted_on" type="date" value="${v('posted_on')}"></label>
-      <label class="f">Where you found it<input name="source" maxlength="80" list="sources" enterkeyhint="done" placeholder="LinkedIn, referral…" value="${j ? v('source') : esc(defaults?.source ?? '')}"><datalist id="sources">${SOURCES.map((x) => `<option value="${esc(x)}">`).join('')}</datalist></label>
+      <label class="f">Where you found it<input name="source" maxlength="80" list="sources" enterkeyhint="done" placeholder="LinkedIn, referral…" value="${j ? v('source') : esc(draftValue('source') ?? defaults?.source ?? '')}"><datalist id="sources">${SOURCES.map((x) => `<option value="${esc(x)}">`).join('')}</datalist></label>
       ${j ? '' : `<label class="f">Starting stage<select name="stage">${STAGES.slice(0, 2).map((n, i) => `<option value="${i}"${i === defaults?.stage ? ' selected' : ''}>${n}</option>`).join('')}</select></label>`}
     </div>
     <label class="f">Posting text or notes about the role<textarea name="description" maxlength="60000">${v('description')}</textarea></label>
     ${MODE === 'server' ? '' : `<div class="btns" style="margin-top:-6px"><button class="btn" type="button" data-paste-posting>Paste from clipboard</button></div><p class="hint" style="margin:0 0 10px">On the phone app, paste the posting text — matching runs on it.</p>`}
     ${S.error ? `<p class="err" role="alert">${esc(S.error)}</p>` : ''}
-    <div class="btns"><button class="btn pri" type="submit">${j ? 'Save changes' : 'Add job'}</button><button class="btn" type="button" data-cancel-form>Cancel</button></div></form>`;
+    <div class="btns"><button class="btn pri" type="submit">${j ? 'Save changes' : 'Add job'}</button><button class="btn" type="button" data-cancel-form>Cancel</button>${j ? '' : restoredHint(draftRestored && draft?.kind === 'add')}</div></form>`;
+}
+/* Issue #1205: the typed value of an Add job field from a restored draft, if there is one. */
+function draftValue(k: keyof Job): string | undefined {
+  return draft?.kind === 'add' ? draft.fields[k] : undefined;
 }
 function contactsPanel(j: Job): string {
   const today = todayIso();
@@ -540,7 +614,7 @@ function jobView(): string {
       ${del}
     </section>
     <section class="panel"><h3>History and notes</h3>
-      <form data-note-form class="btns" style="flex-wrap:nowrap;align-items:flex-end"><label class="f" style="flex:1"><span class="sr">New note</span><textarea name="text" rows="2" maxlength="2000" placeholder="Add a note: who you spoke to, what comes next"></textarea></label><button class="btn pri" type="submit">Add note</button></form>
+      <form data-note-form class="btns" style="flex-wrap:nowrap;align-items:flex-end"><label class="f" style="flex:1"><span class="sr">New note</span><textarea name="text" rows="2" maxlength="2000" placeholder="Add a note: who you spoke to, what comes next">${esc(draft?.kind === 'note' && draft.jobId === S.sel ? draft.text : '')}</textarea></label><button class="btn pri" type="submit">Add note</button>${restoredHint(draftRestored && draft?.kind === 'note' && draft.jobId === S.sel)}</form>
       <ul class="tl">${events}</ul>
     </section>
   </div>
@@ -707,7 +781,7 @@ function dataView(): string {
     <form class="panel" data-resume-form><h3>Your resume</h3>
       <p class="hint" style="margin:0">Paste your resume, one accomplishment per line (bullets are fine). It is stored only in your database and is used for matching on each job.</p>
       <label class="f"><span class="sr">Resume text</span><textarea name="text" rows="9" maxlength="60000">${esc(S.resume)}</textarea></label>
-      <div class="btns"><button class="btn pri" type="submit">Save resume</button>${S.resumeDraft ? '<span class="hint" data-resume-unsaved>Not saved yet</span>' : ''}</div></form>
+      <div class="btns"><button class="btn pri" type="submit">Save resume</button>${S.resumeDraft ? '<span class="hint" data-resume-unsaved>Not saved yet</span>' : ''}${restoredHint(draftRestored && draft?.kind === 'resume')}</div></form>
     ${BUILD === 'play' ? '' : `<form class="panel" data-key-form><h3>Wording suggestions (optional)</h3>
       <p class="hint" style="margin:0">Off by default and free. If you add your own Anthropic API key, a button appears under each matched requirement that asks Claude to reword that one resume line. Each suggestion costs a fraction of a cent on your own account. The key is kept in this browser and sent only with those requests.</p>
       <label class="f">API key<input name="key" type="password" autocomplete="off" placeholder="${getAiKey() ? 'A key is saved in this browser' : 'sk-ant-…'}"></label>
@@ -879,7 +953,7 @@ document.addEventListener('click', async (ev) => {
     if (S.form === 'edit') { closeForm(); history.back(); }
     else { focusView(); openForm('edit'); S.error = ''; }
   }
-  else if (d.cancelForm !== undefined) { closeForm(); history.back(); }
+  else if (d.cancelForm !== undefined) { dropDraft('add'); closeForm(); history.back(); }
   else if (d.toggleClosed !== undefined) S.showClosed = !S.showClosed;
   else if (d.searchClear !== undefined) { S.query = ''; S.hits = null; render(); document.querySelector<HTMLInputElement>('[data-search]')?.focus(); return; }
   else if (d.stage !== undefined && S.sel !== null) { await moveTo(S.sel, Number(d.stage)); return; }
@@ -983,7 +1057,7 @@ document.addEventListener('click', async (ev) => {
     const r = await guard(() => api.erase());
     S.confirmErase = false;
     if (!r) return; // guard() re-rendered with S.error inside the panel
-    forgetBackup(); S.view = 'board'; S.sel = null; S.detail = null; S.pendingRestore = null; S.form = null;
+    forgetBackup(); forgetDraft(); S.view = 'board'; S.sel = null; S.detail = null; S.pendingRestore = null; S.form = null;
     toast('Everything on this phone is erased.');
     await reload(); return;
   }
@@ -1052,14 +1126,15 @@ document.addEventListener('submit', async (ev) => {
   if (f.matches('[data-resume-form]')) {
     const text = String(new FormData(f).get('text') || '');
     const r = await guard(() => api.saveResume(text));
-    if (r) { S.resume = r.text; S.resumeDraft = false; toast('Resume saved.'); }
+    if (r) { S.resume = r.text; S.resumeDraft = false; dropDraft('resume'); toast('Resume saved.'); }
     await reload();
     return;
   }
   if (f.matches('[data-note-form]') && S.sel !== null) {
     const text = String(new FormData(f).get('text') || '');
-    const j = await guard(() => api.note(S.sel!, text));
-    if (j) { setDetail(j); toast('Note added.'); }
+    const jobId = S.sel;
+    const j = await guard(() => api.note(jobId, text));
+    if (j) { dropDraft('note', jobId); setDetail(j); toast('Note added.'); }
     await reload();
     return;
   }
@@ -1068,7 +1143,7 @@ document.addEventListener('submit', async (ev) => {
     const j = await guard(() => api.add(data));
     if (j) saveAddDefaults(data);
     // Issue #140: the phone board shows one stage, so it follows the new job into its stage.
-    if (j) { S.form = null; S.boardStage = j.stage; toast('Job added.'); haptic('confirm'); await open(j.id); await guard(refresh); render(); } else render(); // H-2: saving a job
+    if (j) { dropDraft('add'); S.form = null; S.boardStage = j.stage; toast('Job added.'); haptic('confirm'); await open(j.id); await guard(refresh); render(); } else render(); // H-2: saving a job
   } else if (f.dataset.form === 'edit' && S.sel !== null) {
     const j = await guard(() => api.update(S.sel!, formData(f)));
     if (j) { setDetail(j); S.form = null; toast('Saved.'); haptic('confirm'); focusSelector('[data-edit]'); await reload(); } else render(); // H-2: saving a job
@@ -1170,10 +1245,20 @@ document.addEventListener('input', (ev) => {
   if (t.matches('[data-resume-form] textarea')) {
     S.resume = t.value;
     S.resumeDraft = true;
+    if (t.value) setDraft({ kind: 'resume', text: t.value }); else dropDraft('resume');
     // Add the note in place: render() rebuilds the whole page and would drop focus from the textarea.
     if (!document.querySelector('[data-resume-unsaved]')) {
       t.form?.querySelector('.btns')?.insertAdjacentHTML('beforeend', '<span class="hint" data-resume-unsaved>Not saved yet</span>');
     }
+    return;
+  }
+  if (t.matches('[data-note-form] textarea') && S.sel !== null) {
+    if (t.value) setDraft({ kind: 'note', jobId: S.sel, text: t.value }); else dropDraft('note', S.sel);
+    return;
+  }
+  if (t.form?.dataset.form === 'add' && DRAFT_FIELDS.includes(t.name)) {
+    const fields = { ...(draft?.kind === 'add' ? draft.fields : {}), [t.name]: t.value };
+    if (Object.values(fields).some(Boolean)) setDraft({ kind: 'add', fields }); else dropDraft('add');
     return;
   }
   if (!t.matches('[data-search]')) return;
@@ -1181,6 +1266,8 @@ document.addEventListener('input', (ev) => {
   clearTimeout(searchTimer);
   searchTimer = window.setTimeout(runSearch, 150);
 });
+// Issue #1205: a phone may discard a hidden tab, so the pending draft is written at once.
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') writeDraft(); });
 window.addEventListener('popstate', () => {
   closeFormFromBack();
 });
@@ -1266,7 +1353,9 @@ if (MODE !== 'demo' && MODE !== 'play' && 'serviceWorker' in navigator && (locat
   try { applyTheme(localStorage.getItem('jobledger.theme') || 'system'); } catch { /* ignore */ }
   const shortcutView = takeTabShortcut();
   if (shortcutView) S.view = shortcutView;
-  if (takeAddShortcut()) openForm('add');
+  const saved = loadDraft();
+  if (saved?.kind === 'resume') { S.resume = saved.text; S.resumeDraft = true; }
+  if (takeAddShortcut() || saved?.kind === 'add') openForm('add');
   render();
   void checkUpdateAtBoot(); // Issue #26: at most daily, fail-silent; never blocks first paint (no-op in the Play build, Issue #405)
   await guard(refresh);

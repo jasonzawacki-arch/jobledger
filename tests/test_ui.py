@@ -374,7 +374,8 @@ class UI(unittest.TestCase):
         self.assertGreaterEqual(pg.locator(".req mark").count(), 1)
         self.assertEqual(self.errors, [])
 
-    def test_resume_draft_survives_tab_switch_but_not_reload(self):
+    def test_resume_draft_survives_tab_switch_and_reload(self):
+        # Issue #1205: a reload restores an unsaved resume draft; saving it clears the draft.
         pg = self.page()
         pg.click("[data-view=data]")
         draft = "- Draft resume text that has not been saved"
@@ -384,11 +385,85 @@ class UI(unittest.TestCase):
         pg.click("[data-view=data]")
         self.assertEqual(pg.locator("[data-resume-form] textarea").input_value(), draft)
         self.assertEqual(pg.locator("[data-resume-unsaved]").inner_text(), "Not saved yet")
+        pg.wait_for_function("localStorage.getItem('jobledger.draft') !== null")
         pg.reload()
         pg.wait_for_selector(".board")
         pg.click("[data-view=data]")
-        self.assertEqual(pg.locator("[data-resume-form] textarea").input_value(), "")
-        self.assertEqual(pg.locator("[data-resume-unsaved]").count(), 0)
+        self.assertEqual(pg.locator("[data-resume-form] textarea").input_value(), draft)
+        self.assertEqual(pg.locator("[data-resume-form] [data-draft-restored]").inner_text(), "Restored what you were typing.")
+        pg.click("[data-resume-form] button[type=submit]")
+        pg.wait_for_selector("#toast >> text=Resume saved.")
+        self.assertIsNone(pg.evaluate("localStorage.getItem('jobledger.draft')"))
+        self.assertEqual(self.errors, [])
+
+    def test_add_job_draft_restores_after_reload_and_cancel_clears_it(self):
+        pg = self.page()
+        pg.click("[data-add]")
+        pg.fill("form[data-form=add] input[name=company]", "Draftco")
+        pg.wait_for_function("localStorage.getItem('jobledger.draft') !== null")
+        # Only what the person typed is stored: no token, no stage, no source default.
+        stored = json.loads(pg.evaluate("localStorage.getItem('jobledger.draft')"))
+        self.assertEqual(stored["kind"], "add")
+        self.assertEqual(stored["fields"], {"company": "Draftco"})
+        pg.reload()
+        pg.wait_for_selector(".board")
+        self.assertEqual(pg.input_value("form[data-form=add] input[name=company]"), "Draftco")
+        self.assertEqual(pg.inner_text("form[data-form=add] [data-draft-restored]"), "Restored what you were typing.")
+        pg.click("form[data-form=add] [data-cancel-form]")
+        self.assertIsNone(pg.evaluate("localStorage.getItem('jobledger.draft')"))
+        self.assertEqual(pg.locator("form[data-form=add]").count(), 0)
+        self.assertEqual(self.errors, [])
+
+    def test_add_job_save_clears_the_draft(self):
+        pg = self.page()
+        pg.click("[data-add]")
+        pg.fill("input[name=company]", "Savedco"); pg.fill("input[name=title]", "Engineer")
+        pg.wait_for_function("localStorage.getItem('jobledger.draft') !== null")
+        pg.click("form[data-form=add] button[type=submit]")
+        pg.wait_for_selector(".hero h2")
+        self.assertIsNone(pg.evaluate("localStorage.getItem('jobledger.draft')"))
+        self.assertEqual(self.errors, [])
+
+    def test_note_draft_restores_on_its_job_and_saving_clears_it(self):
+        pg = self.page()
+        self.add(pg, "Noteco", "Dev")
+        pg.click(".card >> text=Noteco")
+        pg.wait_for_selector("[data-note-form] textarea")
+        pg.fill("[data-note-form] textarea", "Spoke to Dana about the start date")
+        pg.wait_for_function("localStorage.getItem('jobledger.draft') !== null")
+        pg.reload()
+        pg.wait_for_selector(".board")
+        pg.click(".card >> text=Noteco")
+        pg.wait_for_selector("[data-note-form] textarea")
+        self.assertEqual(pg.input_value("[data-note-form] textarea"), "Spoke to Dana about the start date")
+        self.assertEqual(pg.inner_text("[data-note-form] [data-draft-restored]"), "Restored what you were typing.")
+        pg.click("[data-note-form] button[type=submit]")
+        pg.wait_for_selector("#toast >> text=Note added.")
+        self.assertIsNone(pg.evaluate("localStorage.getItem('jobledger.draft')"))
+        self.assertEqual(self.errors, [])
+
+    def test_draft_older_than_seven_days_is_dropped(self):
+        pg = self.page()
+        pg.evaluate("localStorage.setItem('jobledger.draft', JSON.stringify({kind: 'add', fields: {company: 'Old'}, at: Date.now() - 8 * 24 * 3600 * 1000}))")
+        pg.reload()
+        pg.wait_for_selector(".board")
+        self.assertEqual(pg.locator("form[data-form=add]").count(), 0)
+        self.assertIsNone(pg.evaluate("localStorage.getItem('jobledger.draft')"))
+        self.assertEqual(self.errors, [])
+
+    def test_blocked_storage_never_raises_and_typing_still_works(self):
+        ctx = self.browser.new_context(viewport={"width": 1280, "height": 900})
+        ctx.add_init_script("Storage.prototype.setItem = function () { throw new DOMException('full', 'QuotaExceededError'); };"
+                            "Storage.prototype.getItem = function () { throw new DOMException('blocked', 'SecurityError'); };")
+        pg = ctx.new_page()
+        pg.on("pageerror", lambda e: self.errors.append(str(e)))
+        pg.goto(self.s.base + "/")
+        pg.wait_for_selector(".board")
+        pg.click("[data-add]")
+        pg.fill("input[name=company]", "Blockedco")
+        pg.wait_for_timeout(700)  # past the 500 ms debounce, where the write is attempted
+        self.assertEqual(pg.input_value("input[name=company]"), "Blockedco")
+        ctx.close()
         self.assertEqual(self.errors, [])
 
     def test_typing_resume_keeps_focus_and_every_keystroke(self):
