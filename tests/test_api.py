@@ -468,3 +468,32 @@ class EveryWriteRouteRefusesOddBodies(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BlockingWorkLeavesTheLoopFree(unittest.TestCase):
+    """Issue #1153: a slow import (or restore, backup, export, search, pulse) runs in a worker thread,
+    so the phone's other requests are still answered while it works."""
+
+    def test_health_answers_while_a_slow_import_runs(self):
+        s = Server()
+        self.addCleanup(s.stop)
+        tracker = s.app.state.tracker
+        real = tracker.import_csv
+        started = threading.Event()
+
+        def slow(text):
+            started.set()
+            time.sleep(0.5)
+            return real(text)
+        tracker.import_csv = slow
+        done = {}
+        th = threading.Thread(target=lambda: done.update(res=s.call("POST", "/api/import", {"csv": "company,title\nAcme,Analyst\n"})))
+        th.start()
+        self.assertTrue(started.wait(2))
+        t0 = time.monotonic()
+        st, _ = s.call("GET", "/api/health")
+        took = time.monotonic() - t0
+        th.join(5)
+        self.assertEqual(st, 200)
+        self.assertLess(took, 0.2)
+        self.assertEqual(done["res"][0], 201)
