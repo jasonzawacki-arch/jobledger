@@ -21,30 +21,33 @@ def load_demo(tracker) -> None:
         return
     real = tracker.clock
     now = real()
-    for company, title, location, pay, stage, ago, closed, follow, note in DEMO:
-        tracker.clock = lambda t=now - ago * DAY: t
-        j = tracker.add_job({"company": company, "title": title, "location": location, "pay": pay, "stage": min(stage, 1), "description": DEMO_POSTINGS.get(company, "")})
-        for s in range(2, stage + 1):
-            tracker.clock = lambda t=now - ago * DAY + s * 3 * DAY: min(t, now)
-            tracker.move(j["id"], s)
-        if note:
-            tracker.add_note(j["id"], note)
-        if closed:
-            tracker.close(j["id"], closed)
-        if follow is not None:
-            tracker.clock = real
-            d = dt.datetime.fromtimestamp(now + follow * DAY, tracker.tz).date().isoformat()
-            tracker.update_job(j["id"], {"follow_up_on": d})
-    tracker.clock = real
-    srcs = ["LinkedIn", "Referral", "Company site", "LinkedIn", "Indeed", "Recruiter"]
-    for i, j in enumerate(tracker.list_jobs(include_closed=True)):
-        tracker.update_job(j["id"], {"source": srcs[i % len(srcs)]})
-        if j["stage"] == 3 and not j["closed_reason"]:
-            day = dt.datetime.fromtimestamp(now + 3 * DAY, tracker.tz).date()
-            tracker.add_interview(j["id"], {"starts_at": f"{day.isoformat()}T10:00", "minutes": 60, "label": "Final round with the hiring manager",
-                                            "place": "https://meet.example.com/demo"})
-    if not tracker.get_resume()["text"]:
-        tracker.set_resume(DEMO_RESUME)
+    try:  # the loop swaps the clock for past dates; a bad seed row must not leave the tracker on one
+        for company, title, location, pay, stage, ago, closed, follow, note in DEMO:
+            tracker.clock = lambda t=now - ago * DAY: t
+            j = tracker.add_job({"company": company, "title": title, "location": location, "pay": pay, "stage": min(stage, 1), "description": DEMO_POSTINGS.get(company, "")})
+            for s in range(2, stage + 1):
+                tracker.clock = lambda t=now - ago * DAY + s * 3 * DAY: min(t, now)
+                tracker.move(j["id"], s)
+            if note:
+                tracker.add_note(j["id"], note)
+            if closed:
+                tracker.close(j["id"], closed)
+            if follow is not None:
+                tracker.clock = real
+                d = dt.datetime.fromtimestamp(now + follow * DAY, tracker.tz).date().isoformat()
+                tracker.update_job(j["id"], {"follow_up_on": d})
+        tracker.clock = real
+        srcs = ["LinkedIn", "Referral", "Company site", "LinkedIn", "Indeed", "Recruiter"]
+        for i, j in enumerate(tracker.list_jobs(include_closed=True)):
+            tracker.update_job(j["id"], {"source": srcs[i % len(srcs)]})
+            if j["stage"] == 3 and not j["closed_reason"]:
+                day = dt.datetime.fromtimestamp(now + 3 * DAY, tracker.tz).date()
+                tracker.add_interview(j["id"], {"starts_at": f"{day.isoformat()}T10:00", "minutes": 60, "label": "Final round with the hiring manager",
+                                                "place": "https://meet.example.com/demo"})
+        if not tracker.get_resume()["text"]:
+            tracker.set_resume(DEMO_RESUME)
+    finally:
+        tracker.clock = real
 
 
 def time_zone():
