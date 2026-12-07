@@ -233,11 +233,21 @@ async function guard<T>(fn: () => Promise<T>): Promise<T | undefined> {
     return await fn();
   } catch (e) {
     if (e instanceof ApiError && e.status === 401) { S.needToken = true; render(); return undefined; }
+    // Issue #1192: the job this view shows was deleted (here or on another device) before the request ran.
+    if (e instanceof ApiError && e.status === 404 && S.sel !== null) { clearGoneJob(); render(); return undefined; }
     S.error = e instanceof Error ? e.message : String(e);
     toast(S.error);
     render();
     return undefined;
   }
+}
+/* Issue #1192: the job this view shows is gone. Drop the stale selection and its detail, go to the
+   board and say so in one line. The caller renders. */
+function clearGoneJob(): void {
+  S.sel = null; S.detail = null; S.match = null; S.confirmDelete = false; S.form = null; S.moveMenu = null;
+  if (S.view === 'job') S.view = 'board';
+  S.error = '';
+  toast('That job is gone.');
 }
 async function refresh(): Promise<void> {
   const q = S.query.trim();
@@ -247,7 +257,7 @@ async function refresh(): Promise<void> {
   S.loaded = true;
   if (q === S.query.trim()) S.hits = hits ? new Set(hits.ids) : null;
   if (S.sel !== null) {
-    if (!jobs.some((j) => j.id === S.sel)) { S.sel = null; S.detail = null; S.match = null; if (S.view === 'job') S.view = 'board'; }
+    if (!jobs.some((j) => j.id === S.sel)) clearGoneJob();
     else [S.detail, S.match] = await Promise.all([api.job(S.sel), api.match(S.sel)]);
   }
 }
