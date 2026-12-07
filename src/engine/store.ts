@@ -138,20 +138,14 @@ export async function load(): Promise<Data> {
 
 /** The batch waiting behind the write that is running: the newest copy asked for, and the resolve of
  * every save waiting on it. Null while no write is running, so the next save starts one. */
-let queued: { data: Data; waiting: (() => void)[] } | null = null;
+let queued: { data: Data; waiting: ((error?: unknown) => void)[] } | null = null;
 let writing = false;
 
 /** Writes one copy to IndexedDB, retiring the localStorage fallback it makes older. A failed database
- * write falls back to localStorage; one that cannot be written out at all only tells the page. Never
- * throws, so the saves waiting on this write always settle. */
+ * write falls back to localStorage. Throws only when the data cannot be copied at all, so the callers
+ * waiting on this write are rejected (the sync apply relies on that, #1030). */
 async function write(data: Data): Promise<void> {
-  let copy: Data;
-  try { copy = JSON.parse(JSON.stringify(data)) as Data; }
-  catch {
-    // The engine's data is plain JSON; anything that cannot be copied would fail both stores the same way.
-    window.dispatchEvent(new CustomEvent('jobledger:save-failed'));
-    return;
-  }
+  const copy = JSON.parse(JSON.stringify(data)) as Data;
   try {
     const at = stamp();
     await withDb((db) => new Promise<void>((resolve, reject) => {
@@ -180,9 +174,10 @@ async function run(): Promise<void> {
     while (queued) {
       const batch = queued;
       queued = null; // saves from here on wait for the write after this one
+      let error: unknown;
       try { await write(batch.data); }
-      catch { /* write() reports its own failure; one bad batch must not strand the ones behind it */ }
-      for (const settle of batch.waiting) settle();
+      catch (e) { error = e; } // one bad batch must not strand the ones behind it
+      for (const settle of batch.waiting) settle(error);
     }
   } finally { writing = false; }
 }
@@ -192,9 +187,10 @@ async function run(): Promise<void> {
  * successful IndexedDB save retires the localStorage fallback, which is now the older copy; a failed
  * one still falls back to localStorage. */
 export function save(d: Data): Promise<void> {
-  return new Promise<void>((resolve) => {
-    if (queued) { queued.data = d; queued.waiting.push(() => resolve()); return; }
-    queued = { data: d, waiting: [() => resolve()] };
+  return new Promise<void>((resolve, reject) => {
+    const settle = (error?: unknown) => (error === undefined ? resolve() : reject(error));
+    if (queued) { queued.data = d; queued.waiting.push(settle); return; }
+    queued = { data: d, waiting: [settle] };
     // A save that arrives while run() is writing leaves its batch for that loop to pick up.
     if (!writing) { writing = true; void run(); }
   });
