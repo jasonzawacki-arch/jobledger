@@ -289,7 +289,11 @@ function renderStrip(): void {
   // Req. 12 (U-2) + Issue #140: at phone widths the strip is the board's stage switch, and
   // aria-pressed marks the stage on screen (data-jump handled in the click/keydown listeners below).
   const cur = boardStageNow();
-  stripEl.innerHTML = STAGES.map((n, i) => `<div style="--c:${stColor(i)}" data-jump="${i}" role="button" tabindex="0" aria-pressed="${cur === i}" aria-label="Show the ${n} column"><span>${n}</span><b>${active().filter((j) => j.stage === i).length}</b></div>`).join('');
+  // Issue #1029: the name carries the same count the tile shows ("Applied, 3 jobs").
+  stripEl.innerHTML = STAGES.map((n, i) => {
+    const count = active().filter((j) => j.stage === i).length;
+    return `<div style="--c:${stColor(i)}" data-jump="${i}" role="button" tabindex="0" aria-pressed="${cur === i}" aria-label="${n}, ${plural(count, 'job')}"><span>${n}</span><b>${count}</b></div>`;
+  }).join('');
 }
 // Req. 12 (U-2): scroll the board's stage column into view; a no-op when the board
 // is not on screen or all columns already fit (wide layouts).
