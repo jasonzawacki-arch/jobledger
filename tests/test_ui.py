@@ -776,8 +776,7 @@ class UI(unittest.TestCase):
         self.assertEqual(pg.locator(PILL + " svg").count(), 1)
         self.assertEqual(pg.get_attribute(PILL, "title"), "Next interview")
         # ...and its text obeys the 12px phone floor (DESIGN section 2, SPEC U-3)
-        fs = float(pg.evaluate(
-            "(sel) => parseFloat(getComputedStyle(document.querySelector(sel)).fontSize)", PILL))
+        fs = pg.locator(PILL).evaluate("e => parseFloat(getComputedStyle(e).fontSize)")
         self.assertGreaterEqual(fs, 12)
         # the card body button carries the interview in its accessible name
         aria = pg.get_attribute(CARD + " .cardbody", "aria-label")
@@ -794,10 +793,10 @@ class UI(unittest.TestCase):
         pg.wait_for_selector(PILL)
 
         def rect(sel):
-            return pg.evaluate("""(sel) => {
-              const r = document.querySelector(sel).getBoundingClientRect();
+            return pg.locator(sel).evaluate("""(e) => {
+              const r = e.getBoundingClientRect();
               return { top: r.top, left: r.left, right: r.right, bottom: r.bottom };
-            }""", sel)
+            }""")
 
         follow_up = rect(CARD + " .pill.warn")
         interview = rect(PILL)
