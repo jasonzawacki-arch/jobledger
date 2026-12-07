@@ -576,16 +576,17 @@ class Phone(unittest.TestCase):
         pg.click(".card >> text=Initech")
         # Add persisted interview/reminder state so the rendered job view exercises every affected
         # hint surface, as it does for a returning user with existing application data.
-        pg.evaluate("""() => {
-            const r = JSON.parse(localStorage.getItem('jobledger.data'));
-            const j = r.jobs[0];
-            j.follow_up_on = '2026-12-02';
-            j.reminder_on = '2026-12-02';
-            j.reminder_is_nudge = false;
-            r.interviews = [{id: 1, job_id: j.id, starts_at: '2031-05-06T14:30', minutes: 45,
-                label: 'Panel', place: ''}];
-            localStorage.setItem('jobledger.data', JSON.stringify(r));
+        # Through the phone engine's own API: the data lives in IndexedDB, not localStorage.
+        statuses = pg.evaluate("""async () => {
+            const send = (method, url, body) => fetch(url, {method, headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify(body)});
+            const j = (await (await fetch('/api/jobs')).json())[0];
+            const a = await send('PATCH', `/api/jobs/${j.id}`, {follow_up_on: '2026-12-02'});
+            const b = await send('POST', `/api/jobs/${j.id}/interviews`,
+                {starts_at: '2031-05-06T14:30', minutes: 45, label: 'Panel', place: ''});
+            return [a.status, b.status];
         }""")
+        self.assertEqual(statuses, [200, 201])
         pg.reload(); pg.wait_for_selector(".board .card")
         pg.click(".card >> text=Initech")
         pg.click("[data-edit]")
