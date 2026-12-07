@@ -16,6 +16,7 @@ from urllib.parse import urlparse, parse_qs
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # `tests` is importable when run as a script
 from tests.test_phone import APP, ROOT, Static, sync_playwright
+from tests._browser import browser_required
 
 FAKE_GSI = """window.google = { accounts: { oauth2: {
   initTokenClient(cfg) { return { requestAccessToken(o) { window.__gsi = (window.__gsi || 0) + 1;
@@ -68,7 +69,7 @@ class FakeDrive:
         return route.fulfill(status=404, headers=CORS, body="{}")
 
 
-@unittest.skipUnless(sync_playwright and (APP / "index.html").exists(), "needs playwright and `npm run build`")
+@browser_required(APP / "index.html")
 class GoogleDriveSync(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

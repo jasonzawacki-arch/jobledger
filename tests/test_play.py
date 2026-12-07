@@ -8,10 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 PLAY = ROOT / "dist" / "play"
 PHONE = ROOT / "dist" / "app"
-try:
-    from playwright.sync_api import sync_playwright
-except ImportError:  # pragma: no cover
-    sync_playwright = None
+from tests._browser import browser_required, sync_playwright
 
 
 # Every HTTPS host literal in the built Play bundle has a reason. The TODO
@@ -167,7 +164,7 @@ def backup_of(n, prefix="Bak"):
             "contacts": [], "prep": [], "interviews": [], "resume": ""}
 
 
-@unittest.skipUnless(sync_playwright and (PLAY / "index.html").exists(), "needs playwright and `npm run build`")
+@browser_required(PLAY / "index.html")
 class Play(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
