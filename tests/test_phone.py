@@ -208,6 +208,22 @@ class Phone(unittest.TestCase):
         self.assertIn("saved on this device", pg.inner_text("section:has(h3:text('Your data'))"))
         self.assertEqual((self.errors, self.api_calls), ([], []))
 
+    def test_a_double_tap_on_add_interview_makes_one_row(self):
+        # Issue #1137: a double-tap on Add interview makes one row, not two identical calendar events. The Save
+        # button is disabled while the save is in flight, and a second submit of the same time is refused.
+        pg = self.open()
+        pg.wait_for_selector("[data-first-run]")
+        self.add(pg, "Initech", "Data Analyst")
+        pg.click(".card >> text=Initech")
+        pg.fill("[data-interview-form] input[name=starts_at]", "2031-05-06T14:30"); pg.fill("[data-interview-form] input[name=label]", "Panel")
+        pg.dblclick("[data-interview-form] button[type=submit]")
+        pg.wait_for_selector("text=Panel")
+        pg.wait_for_timeout(300)  # let any second submit land
+        record = self.saved_record(pg)
+        job = next(j for j in record["jobs"] if j["company"] == "Initech")
+        self.assertEqual(len([i for i in record["interviews"] if i["job_id"] == job["id"]]), 1)
+        self.assertEqual((self.errors, self.api_calls), ([], []))
+
     def test_add_interview_prefills_the_next_weekday(self):
         # Issue #311 (DESIGN W1, fewer taps): the add-interview form opens with the next weekday at
         # 10:00 local and 45 minutes are already selected, so the follow-up after a Screen is one tap on a real date. The

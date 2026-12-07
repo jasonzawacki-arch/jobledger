@@ -72,6 +72,7 @@ export const DEFAULT_PREP = [
 const STAGE_MOVE = /^Moved from (\w+) to (\w+)\.$/;
 /** What a refused stage value says. The Python service (Tracker._check_stage) answers with these same words. */
 export const STAGE_ERROR = 'stage must be a number from 0 to 4';
+export const INTERVIEW_TAKEN = 'There is already an interview at that time';
 
 /** Why a stage value is not one of the five stages, or null when it is. The one rule for a stage value,
  *  so every route rejects the same things with the same message — the twin of Tracker._check_stage:
@@ -552,6 +553,12 @@ export class Engine {
     const pos = 1 + this.d.prep.filter((p) => p.job_id === id).reduce((m, p) => Math.max(m, p.position), 0);
     this.d.prep.push({ id: this.nextId(this.d.prep), job_id: id, text: text.trim(), done: false, position: pos });
   }
+  /** Two interviews on one job at the same start would be two identical calendar events, so the second is
+   *  refused. Another job at the same time is fine. `exceptId` is the interview being rescheduled. The twin of
+   *  Tracker._refuse_taken_slot in jobledger/service.py; the words are the same in both. */
+  private refuseTakenSlot(jobId: number, startsAt: string, exceptId?: number): void {
+    if (this.d.interviews.some((i) => i.job_id === jobId && i.starts_at === startsAt && i.id !== exceptId)) throw new Bad(INTERVIEW_TAKEN);
+  }
   private interviewFields(d: unknown, partial: boolean): Partial<InterviewRow> {
     if (!d || typeof d !== 'object') throw new Bad('Expected an object');
     const o = d as Record<string, unknown>, out: Partial<InterviewRow> = {};
@@ -1020,6 +1027,7 @@ export class Engine {
     }
     if (rest === '/interviews') {
       const f = this.interviewFields(body, false); this.row(id);
+      this.refuseTakenSlot(id, f.starts_at!);
       this.d.interviews.push({ id: this.nextId(this.d.interviews), job_id: id, starts_at: f.starts_at!, minutes: f.minutes ?? 60, label: f.label ?? '', place: f.place ?? '' });
       this.event(id, 'interview', `${f.label || 'Interview'} scheduled for ${when(f.starts_at!)}.`); this.touch(this.row(id));
       return this.changed(this.getJob(id), 201);
@@ -1030,7 +1038,9 @@ export class Engine {
         this.d.interviews = this.d.interviews.filter((x) => x !== iv);
         this.event(id, 'interview', `${iv.label || 'Interview'} on ${when(iv.starts_at)} removed.`);
       } else {
-        const f = this.interviewFields(body, true); Object.assign(iv, f);
+        const f = this.interviewFields(body, true);
+        if (f.starts_at) this.refuseTakenSlot(id, f.starts_at, iv.id);
+        Object.assign(iv, f);
         if (f.starts_at) this.event(id, 'interview', `Interview moved to ${when(f.starts_at)}.`);
       }
       this.touch(this.row(id));

@@ -40,7 +40,7 @@ sys.path.insert(0, str(ROOT))  # the repo root, so `python3 tests/test_engine_pa
 from jobledger import reminders  # noqa: E402
 from jobledger.db import Database  # noqa: E402
 from jobledger.reminders import _posting_line  # noqa: E402
-from jobledger.service import CLOSED_EVENT_TEXT, DAY, STAGES, Tracker, ValidationError  # noqa: E402
+from jobledger.service import CLOSED_EVENT_TEXT, DAY, INTERVIEW_TAKEN, STAGES, Tracker, ValidationError  # noqa: E402
 
 NODE = shutil.which("node")
 MESSAGE = "stage must be a number from 0 to 4"
@@ -174,6 +174,54 @@ const engine=new Engine({app:'jobledger',version:1,jobs,events:[],contacts:[],pr
 const listed=engine.listJobs(false);
 console.log(JSON.stringify({jobs:listed.length,reads,next:listed.filter(j=>j.next_interview).length}));''');
         self.assertEqual(out, {"jobs": 300, "reads": 6000, "next": 0})
+
+
+@unittest.skipUnless(NODE, "needs node")
+class InterviewSlotParity(unittest.TestCase):
+    """Two interviews on one job at the same start are refused with the same words on both engines, on add
+    and on reschedule (Issue #1137). The same start on another job, and a reschedule to the interview's own
+    start, go through."""
+    def test_both_engines_refuse_a_second_interview_at_the_same_start_on_one_job(self):
+        got = run_engine(r'''(async()=>{ const data = {app:'jobledger',version:1,jobs:[
+{id:1,company:'A',title:'x',location:'',pay:'',url:'',posted_on:'',description:'',source:'',stage:0,max_stage:0,closed_reason:null,follow_up_on:null,stage_changed_at:1,created_at:1,updated_at:1},
+{id:2,company:'B',title:'y',location:'',pay:'',url:'',posted_on:'',description:'',source:'',stage:0,max_stage:0,closed_reason:null,follow_up_on:null,stage_changed_at:1,created_at:1,updated_at:1}],events:[],contacts:[],prep:[],interviews:[],resume:''};
+const {Engine} = __engine;
+const e = new Engine(data, {now:()=>1800000000});
+const send = async (method, path, body) => { const r = await e.handle(method, path, new URLSearchParams(), body, new Headers()); return {status: r.status, error: r.json.error ?? null}; };
+const add = (id, starts_at) => send('POST', `/api/jobs/${id}/interviews`, {starts_at});
+const first = await add(1, '2031-05-06T10:00');
+const again = await add(1, '2031-05-06T10:00');
+const otherJob = await add(2, '2031-05-06T10:00');
+const later = await add(1, '2031-05-06T11:00');
+const job = (await e.handle('GET', '/api/jobs/1', new URLSearchParams(), undefined, new Headers())).json;
+const second = job.interviews.find((i) => i.starts_at === '2031-05-06T11:00').id;
+const moveOnto = await send('PATCH', `/api/jobs/1/interviews/${second}`, {starts_at: '2031-05-06T10:00'});
+const keepOwn = await send('PATCH', `/api/jobs/1/interviews/${second}`, {starts_at: '2031-05-06T11:00', minutes: 30});
+const count = job.interviews.length;
+console.log(JSON.stringify({first, again, otherJob, later, moveOnto, keepOwn, count})); })();''')
+        self.assertEqual(got["first"]["status"], 201)
+        self.assertEqual((got["again"]["status"], got["again"]["error"]), (400, INTERVIEW_TAKEN))
+        self.assertEqual(got["otherJob"]["status"], 201)
+        self.assertEqual(got["later"]["status"], 201)
+        self.assertEqual((got["moveOnto"]["status"], got["moveOnto"]["error"]), (400, INTERVIEW_TAKEN))
+        self.assertEqual(got["keepOwn"]["status"], 200)
+        self.assertEqual(got["count"], 2)  # job 1 keeps its two rows; job 2 has its own
+
+        db = Database()
+        self.addCleanup(db.close)
+        t = Tracker(db, lambda: CLOCK)
+        a = t.add_job({"company": "A", "title": "x"})
+        b = t.add_job({"company": "B", "title": "y"})
+        t.add_interview(a["id"], {"starts_at": "2031-05-06T10:00"})
+        with self.assertRaises(ValidationError) as ctx:
+            t.add_interview(a["id"], {"starts_at": "2031-05-06T10:00"})
+        self.assertEqual(str(ctx.exception), INTERVIEW_TAKEN)
+        t.add_interview(b["id"], {"starts_at": "2031-05-06T10:00"})
+        second = t.add_interview(a["id"], {"starts_at": "2031-05-06T11:00"})["interviews"][1]["id"]
+        with self.assertRaises(ValidationError) as ctx:
+            t.update_interview(a["id"], second, {"starts_at": "2031-05-06T10:00"})
+        self.assertEqual(str(ctx.exception), INTERVIEW_TAKEN)
+        self.assertEqual(t.update_interview(a["id"], second, {"starts_at": "2031-05-06T11:00", "minutes": 30})["interviews"][1]["minutes"], 30)
 
 
 @unittest.skipUnless(NODE, "needs node")

@@ -277,6 +277,31 @@ class PostingAndInterviews(unittest.TestCase):
         finally:
             s.stop()
 
+    def test_a_second_interview_at_the_same_start_on_one_job_is_refused(self):
+        s = Server()
+        try:
+            _, job = j(s.call("POST", "/api/jobs", {"company": "A", "title": "x"}))
+            _, other = j(s.call("POST", "/api/jobs", {"company": "B", "title": "y"}))
+            jid = job["id"]
+            st, g = j(s.call("POST", f"/api/jobs/{jid}/interviews", {"starts_at": "2031-05-06T10:00", "label": "Panel"}))
+            self.assertEqual(st, 201)
+            # a double-tap on Add interview sends the same request twice: one row, and the second is refused
+            st, r = j(s.call("POST", f"/api/jobs/{jid}/interviews", {"starts_at": "2031-05-06T10:00", "label": "Panel"}))
+            self.assertEqual((st, r["error"]), (400, "There is already an interview at that time"))
+            self.assertEqual(len(j(s.call("GET", f"/api/jobs/{jid}"))[1]["interviews"]), 1)
+            # the same time on a different job is allowed
+            st, g2 = j(s.call("POST", f"/api/jobs/{other['id']}/interviews", {"starts_at": "2031-05-06T10:00"}))
+            self.assertEqual(st, 201)
+            # rescheduling onto another interview's start is refused; keeping its own start is not
+            st, g = j(s.call("POST", f"/api/jobs/{jid}/interviews", {"starts_at": "2031-05-06T11:00", "label": "Final"}))
+            second = g["interviews"][1]["id"]
+            st, r = j(s.call("PATCH", f"/api/jobs/{jid}/interviews/{second}", {"starts_at": "2031-05-06T10:00"}))
+            self.assertEqual((st, r["error"]), (400, "There is already an interview at that time"))
+            self.assertEqual(j(s.call("PATCH", f"/api/jobs/{jid}/interviews/{second}", {"starts_at": "2031-05-06T11:00", "minutes": 30}))[0], 200)
+            self.assertEqual(j(s.call("PATCH", f"/api/jobs/{jid}/interviews/{second}", {"starts_at": "2031-05-06T12:00"}))[0], 200)
+        finally:
+            s.stop()
+
     def test_real_reader_refuses_local_addresses(self):
         s = Server()
         try:

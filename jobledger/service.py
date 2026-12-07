@@ -17,6 +17,7 @@ from .db import Database
 from .stages import CLOSED_REASONS, STAGES
 
 DAY = 86400
+INTERVIEW_TAKEN = "There is already an interview at that time"
 RESUME_LIMIT = 40000
 IMPORT_MAX_ROWS = 2000
 IMPORT_MAX_BYTES = 2_000_000
@@ -296,10 +297,18 @@ class Tracker:
         t = dt.datetime.fromisoformat(starts_at)
         return f"{t:%a %b} {t.day}, {t:%I:%M %p}".replace(" 0", " ")
 
+    def _refuse_taken_slot(self, job_id: int, starts_at: str, except_id: Optional[int] = None) -> None:
+        """Two interviews on one job at the same start would be two identical calendar events, so refuse
+        the second. Another job at the same time is fine. `except_id` is the interview being rescheduled."""
+        if self.db.conn.execute("SELECT 1 FROM interviews WHERE job_id = ? AND starts_at = ? AND id IS NOT ?",
+                                (job_id, starts_at, except_id)).fetchone():
+            raise ValidationError(INTERVIEW_TAKEN)
+
     def add_interview(self, job_id: int, d) -> dict:
         f = self._interview_fields(d)
         with self.db.lock:
             self._row(job_id)
+            self._refuse_taken_slot(job_id, f["starts_at"])
             self.db.conn.execute("INSERT INTO interviews (job_id, starts_at, minutes, label, place) VALUES (?, ?, ?, ?, ?)",
                                  (job_id, f["starts_at"], f.get("minutes", 60), f.get("label", ""), f.get("place", "")))
             what = f.get("label") or "Interview"
@@ -312,6 +321,8 @@ class Tracker:
         with self.db.lock:
             if not self.db.conn.execute("SELECT 1 FROM interviews WHERE id = ? AND job_id = ?", (interview_id, job_id)).fetchone():
                 raise NotFound("No such interview")
+            if "starts_at" in f:
+                self._refuse_taken_slot(job_id, f["starts_at"], interview_id)
             for k, v in f.items():
                 self.db.conn.execute(f"UPDATE interviews SET {k} = ? WHERE id = ?", (v, interview_id))
             if "starts_at" in f:

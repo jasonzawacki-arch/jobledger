@@ -1,5 +1,5 @@
 import { api, ApiError, getAiKey, getToken, setAiKey, setToken } from './api';
-import { calendarName, downloadName } from './engine/local';
+import { calendarName, downloadName, INTERVIEW_TAKEN } from './engine/local';
 import { dataKept } from './engine/store';
 import { FREE_JOB_CAP, isPro, restoreGateMessage } from './pro';
 import { CLOSED_LABEL, Job, Match, Pulse, Rewrite, SOURCES, STAGES } from './types';
@@ -41,13 +41,15 @@ interface State {
   needToken: boolean; error: string; importError: string; loaded: boolean; moveMenu: number | null; boardStage: number | null;
   rewrites: Record<string, Rewrite | 'busy'>; draft: boolean;
   query: string; hits: Set<number> | null; whereError: boolean;
-  duplicateContact: { id: number; name: string } | null;
+  duplicateContact: { id: number; name: string } | null; interviewError: string;
 }
 const S: State = {
   view: 'board', jobs: [], sel: null, detail: null, pulse: null, match: null, resume: '', resumeDraft: false, showClosed: false, form: null,
   confirmDelete: false, pendingRestore: null, confirmErase: false, needToken: false, error: '', importError: '', loaded: false, moveMenu: null, boardStage: null, rewrites: {}, draft: false,
-  query: '', hits: null, whereError: false, duplicateContact: null,
+  query: '', hits: null, whereError: false, duplicateContact: null, interviewError: '',
 };
+/** True while an add-interview request is in flight, so a double-tap on Add interview makes one row. */
+let savingInterview = false;
 /* ---------- Issue #76: the board's how-to hint collapses after the first card open or move ---------- */
 // The user learns the board once. After they open or move a card, hide the how-to paragraph
 // on every later visit. The flag lives in localStorage with the same try/catch pattern as the
@@ -250,7 +252,7 @@ async function refresh(): Promise<void> {
   }
 }
 async function reload(): Promise<void> { await guard(refresh); render(); }
-function setDetail(j: Job): void { S.detail = j; S.sel = j.id; }
+function setDetail(j: Job): void { S.detail = j; S.sel = j.id; S.interviewError = ''; }
 
 /* ---------- views */
 function renderTabs(): void {
@@ -431,7 +433,7 @@ function interviewsPanel(j: Job): string {
       <span class="btns">${nudge}${cal}<button class="btn danger" data-del-interview="${iv.id}" aria-label="Remove ${esc(iv.label || 'interview')}">Remove</button></span></div>`;
   }).join('');
   return `<section class="panel"><h3>Interviews</h3>${list || '<div class="empty">No interviews scheduled yet.</div>'}
-    <form data-interview-form class="grid2"><label class="f">Date and time<input name="starts_at" type="datetime-local" required value="${esc(nextInterviewAt())}"></label>
+    <form data-interview-form class="grid2"><label class="f">Date and time<input name="starts_at" type="datetime-local" required value="${esc(nextInterviewAt())}" ${S.interviewError ? 'aria-invalid="true"' : ''}>${S.interviewError ? `<span class="err" role="alert" data-interview-error>${esc(S.interviewError)}</span>` : ''}</label>
       <label class="f">Length<select name="minutes">${[30, 45, 60, 90, 120].map((m) => `<option value="${m}" ${m === 45 ? 'selected' : ''}>${m} min</option>`).join('')}</select></label>
       <label class="f">What<input name="label" maxlength="120" placeholder="Phone screen with Dana"></label>
       <label class="f">Where<input name="place" maxlength="300" placeholder="Video link or address"></label>
@@ -1010,9 +1012,23 @@ document.addEventListener('submit', async (ev) => {
     await reload(); return;
   }
   if (f.matches('[data-interview-form]') && S.sel !== null) {
+    if (savingInterview) return;
+    savingInterview = true;
+    const save = f.querySelector<HTMLButtonElement>('button[type="submit"]');
+    if (save) save.disabled = true;
     const fd = new FormData(f);
     const d = { starts_at: String(fd.get('starts_at') || ''), minutes: Number(fd.get('minutes') || 60), label: String(fd.get('label') || ''), place: String(fd.get('place') || '') };
-    const j = await guard(() => api.addInterview(S.sel!, d));
+    let j: Job | undefined;
+    try {
+      j = await api.addInterview(S.sel!, d);
+    } catch (e) {
+      // A time already taken on this job is a field error, shown under the date field (the same time on another job is fine).
+      if (e instanceof ApiError && e.status === 400 && e.message === INTERVIEW_TAKEN) { S.interviewError = e.message; render(); }
+      else await guard(() => Promise.reject(e)); // any other failure: guard shows it and handles a lost sign-in
+    } finally {
+      savingInterview = false;
+      if (save?.isConnected) save.disabled = false;
+    }
     if (j) { setDetail(j); toast('Interview added.'); haptic('confirm'); } else return; // H-2: add interview
     await reload(); return;
   }
