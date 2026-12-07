@@ -81,6 +81,8 @@ Open http://127.0.0.1:8000. Settings come from environment variables:
 | `JL_TZ` | this computer's zone | time zone for follow-up dates, e.g. `America/New_York` |
 | `JL_ORIGINS` | unset | phone-app addresses allowed to use this server, e.g. `https://you.github.io` (needs `JL_TOKEN`) |
 
+**Check the setup first:** `python -m jobledger --check` prints one `OK` or `PROBLEM` line each for the database (opened read-only, with its schema version), the built UI in `dist/`, the port (`JL_PORT`, free?), and whether `JL_TOKEN` is set (its value is never printed). Each problem says what to run. It exits 1 if anything is a problem. It starts no server and creates no database.
+
 **Backups without the browser:** `python -m jobledger --backup PATH` reads the database named by `JL_DB`, writes the same JSON backup the Data tab downloads, and exits without starting the server. Give a file name, or a folder and the backup gets its usual name (`jobledger-backup-2026-12-07-4jobs.json`). An existing file is never overwritten, and a missing database is reported rather than created. The file is owner-only (0600), so it can go in a cron job or be copied before a Python upgrade.
 
 ### Open the server's own page on your phone
