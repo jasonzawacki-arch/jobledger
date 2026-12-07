@@ -1,0 +1,7 @@
+{
+  "_comment": "Gzip bytes (level 9, mtime 0) of each page build.mjs writes; tests/test_size_budget.py fails above +10%. Refresh only on purpose: npm run build, then python -c \"import json; from tests.test_size_budget import measure; print(json.dumps(measure(), indent=2))\" (from the repo root), paste the numbers here, and explain the growth in the PR.",
+  "dist/index.html": 74346,
+  "dist/app/index.html": 81733,
+  "dist/demo/index.html": 74840,
+  "dist/play/index.html": 75119
+}

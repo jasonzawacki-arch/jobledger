@@ -1,9 +1,10 @@
 import { api, ApiError, getAiKey, getToken, setAiKey, setToken } from './api';
+import { calendarName, downloadName } from './engine/local';
 import { dataKept } from './engine/store';
 import { FREE_JOB_CAP, isPro, restoreGateMessage } from './pro';
 import { CLOSED_LABEL, Job, Match, Pulse, Rewrite, SOURCES, STAGES } from './types';
 import { checkForUpdate, snoozeVersion, ReleaseInfo } from './update';
-import { calLink, esc, fullDate, haptic, userTimeZone, isoDay, plural, safeUrl, shortDate, tile, whenLocal } from './util';
+import { calLink, contactedAgo, esc, fullDate, haptic, userTimeZone, isoDay, MONTHS_SHORT, plural, safeUrl, shortDate, tile, whenLocal } from './util';
 
 /** Which build this is: served by the Python server, the installable phone app, the demo, or the Play build. */
 const BUILD: 'server' | 'phone' | 'demo' | 'play' = ((window as unknown as { __JL_MODE__?: string }).__JL_MODE__ as 'phone' | 'demo' | 'play') || 'server';
@@ -130,15 +131,6 @@ const plusDaysIso = (days: number): string => {
   t.setDate(t.getDate() + days);
   return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
 };
-/** Issue #411: the name a download saves as. It carries the day the file was made — the viewer's
- *  own local day, not UTC's — and how many jobs it holds, closed ones included: a second backup
- *  never lands as "jobledger-backup (1).json" with nobody able to tell which is newest when
- *  restoring on a new phone, and one job reads "1job". Mirrors download_name() in
- *  jobledger/service.py; change the two together. */
-function downloadName(kind: 'backup' | 'export', day: string, jobs: number): string {
-  const ext = kind === 'backup' ? 'json' : 'csv';
-  return `jobledger-${kind}-${day}-${jobs}job${jobs === 1 ? '' : 's'}.${ext}`;
-}
 /* Issue #488: which backup a chosen file is, before it replaces everything. Three similar files on a
    phone are indistinguishable by name, and the person is deciding whether this is yesterday's backup
    or an old one. The file's own exported_at (epoch seconds, written by both the phone engine's
@@ -146,7 +138,6 @@ function downloadName(kind: 'backup' | 'export', day: string, jobs: number): str
    calendar as "3 Dec 2026"; the jobs and contacts it holds say how much it brings, and the current
    job count says what it replaces. A file saved before the field existed, or one whose exported_at
    is not a real time, reads "Backup of unknown date" instead of being given a guessed one. */
-const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 function backupSavedOn(exportedAt: unknown): string | null {
   if (typeof exportedAt !== 'number' || !Number.isFinite(exportedAt) || exportedAt <= 0) return null;
   const d = new Date(exportedAt * 1000);
@@ -242,11 +233,21 @@ async function guard<T>(fn: () => Promise<T>): Promise<T | undefined> {
     return await fn();
   } catch (e) {
     if (e instanceof ApiError && e.status === 401) { S.needToken = true; render(); return undefined; }
+    // Issue #1192: the job this view shows was deleted (here or on another device) before the request ran.
+    if (e instanceof ApiError && e.status === 404 && S.sel !== null) { clearGoneJob(); render(); return undefined; }
     S.error = e instanceof Error ? e.message : String(e);
     toast(S.error);
     render();
     return undefined;
   }
+}
+/* Issue #1192: the job this view shows is gone. Drop the stale selection and its detail, go to the
+   board and say so in one line. The caller renders. */
+function clearGoneJob(): void {
+  S.sel = null; S.detail = null; S.match = null; S.confirmDelete = false; S.form = null; S.moveMenu = null;
+  if (S.view === 'job') S.view = 'board';
+  S.error = '';
+  toast('That job is gone.');
 }
 async function refresh(): Promise<void> {
   const q = S.query.trim();
@@ -256,7 +257,7 @@ async function refresh(): Promise<void> {
   S.loaded = true;
   if (q === S.query.trim()) S.hits = hits ? new Set(hits.ids) : null;
   if (S.sel !== null) {
-    if (!jobs.some((j) => j.id === S.sel)) { S.sel = null; S.detail = null; S.match = null; if (S.view === 'job') S.view = 'board'; }
+    if (!jobs.some((j) => j.id === S.sel)) clearGoneJob();
     else [S.detail, S.match] = await Promise.all([api.job(S.sel), api.match(S.sel)]);
   }
 }
@@ -431,8 +432,18 @@ function jobForm(j: Job | null): string {
     <div class="btns"><button class="btn pri" type="submit">${j ? 'Save changes' : 'Add job'}</button><button class="btn" type="button" data-cancel-form>Cancel</button></div></form>`;
 }
 function contactsPanel(j: Job): string {
-  const list = (j.contacts ?? []).map((c) => `<div class="fu" data-contact-row="${c.id}" tabindex="-1"><span><b>${esc(c.name)}</b>${c.role ? ` <span class="mute">· ${esc(c.role)}</span>` : ''}<br><small class="mute">${c.email ? `<a class="job-link" href="mailto:${esc(c.email)}">${esc(c.email)}</a>` : 'no email'} · ${c.last_contacted_on ? 'last contact ' + esc(isoDay(c.last_contacted_on)) : 'not contacted yet'}</small></span>
-    <span class="btns"><button class="btn" data-contacted="${c.id}">Contacted today</button><button class="btn danger" data-del-contact="${c.id}" aria-label="Remove ${esc(c.name)}">Remove</button></span></div>`).join('');
+  const today = todayIso();
+  const list = (j.contacts ?? []).map((c) => {
+    // Issue #596: the row says how long ago in words — 'Contacted today', 'Contacted 2 days ago',
+    // then the day itself ('Last contacted 12 Oct', naming its year outside this one, as Issue #331
+    // does on the timeline). The exact day is on the title and folded into the row's accessible
+    // name, so a screen reader gets it too. A day still ahead (it should not exist after #542)
+    // reads as that day, never a negative count; a blank day shows nothing about contact.
+    const age = contactedAgo(c.last_contacted_on, today);
+    const when = age ? ` · <span class="contact-when" title="${esc(age.exact)}" data-contact-when style="font-size:13px">${esc(age.text)} <span class="sr">(${esc(age.exact)})</span></span>` : '';
+    return `<div class="fu" data-contact-row="${c.id}" tabindex="-1"><span><b>${esc(c.name)}</b>${c.role ? ` <span class="mute">· ${esc(c.role)}</span>` : ''}<br><small class="mute">${c.email ? `<a class="job-link" href="mailto:${esc(c.email)}">${esc(c.email)}</a>` : 'no email'}${when}</small></span>
+    <span class="btns"><button class="btn" data-contacted="${c.id}">Contacted today</button><button class="btn danger" data-del-contact="${c.id}" aria-label="Remove ${esc(c.name)}">Remove</button></span></div>`;
+  }).join('');
   return `<section class="panel"><h3>People</h3>${list || '<div class="empty">Add the recruiter or hiring manager so you can find them later.</div>'}
     ${S.duplicateContact ? `<p class="err contact-duplicate" role="alert">Already added: ${esc(S.duplicateContact.name)} <button class="btn" type="button" data-contact-open="${S.duplicateContact.id}">Open</button></p>` : ''}
     <form data-contact-form class="grid2"><label class="f">Name<input name="name" required maxlength="120"></label><label class="f">Role<input name="role" maxlength="120" placeholder="Recruiter"></label>
@@ -715,7 +726,7 @@ function dataView(): string {
     </section>
     <form class="panel" data-resume-form><h3>Your resume</h3>
       <p class="hint" style="margin:0">Paste your resume, one accomplishment per line (bullets are fine). It is stored only in your database and is used for matching on each job.</p>
-      <label class="f"><span class="sr">Resume text</span><textarea name="text" rows="9" maxlength="40000">${esc(S.resume)}</textarea></label>
+      <label class="f"><span class="sr">Resume text</span><textarea name="text" rows="9" maxlength="60000">${esc(S.resume)}</textarea></label>
       <div class="btns"><button class="btn pri" type="submit">Save resume</button>${S.resumeDraft ? '<span class="hint" data-resume-unsaved>Not saved yet</span>' : ''}</div></form>
     ${BUILD === 'play' ? '' : `<form class="panel" data-key-form><h3>Wording suggestions (optional)</h3>
       <p class="hint" style="margin:0">Off by default and free. If you add your own Anthropic API key, a button appears under each matched requirement that asks Claude to reword that one resume line. Each suggestion costs a fraction of a cent on your own account. The key is kept in this browser and sent only with those requests.</p>
@@ -947,10 +958,10 @@ document.addEventListener('click', async (ev) => {
     }
     return;
   }
-  else if (d.ics !== undefined && S.sel !== null) { if (await guard(async () => { await api.download(`/api/jobs/${S.sel}/calendar.ics?tz=${encodeURIComponent(userTimeZone())}`, `jobledger-follow-up-${S.sel}.ics`); return true; })) toast('Calendar file downloaded.'); return; }
+  else if (d.ics !== undefined && S.sel !== null) { if (await guard(async () => { await api.download(`/api/jobs/${S.sel}/calendar.ics?tz=${encodeURIComponent(userTimeZone())}`, calendarName(S.sel, todayIso())); return true; })) toast('Calendar file downloaded.'); return; }
   else if (d.icsAll !== undefined) {
     if (!S.jobs.some((j) => !j.closed_reason && j.reminder_on)) { toast('No open jobs have a follow-up yet.'); return; }
-    if (await guard(async () => { await api.download(`/api/calendar.ics?tz=${encodeURIComponent(userTimeZone())}`, 'jobledger-follow-ups.ics'); return true; })) toast('Calendar file downloaded.'); return;
+    if (await guard(async () => { await api.download(`/api/calendar.ics?tz=${encodeURIComponent(userTimeZone())}`, calendarName(null, todayIso())); return true; })) toast('Calendar file downloaded.'); return;
   }
   else if (d.backup !== undefined) {
     // Issue #212: a successful download records today as the last backup, so the Data tab can show
