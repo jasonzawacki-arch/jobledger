@@ -496,7 +496,10 @@ function jobView(): string {
   const url = safeUrl(j.url);
   const reopenBar = j.closed_reason
     ? `<div class="banner"><span>${CLOSED_LABEL[j.closed_reason]}. This job is off your board.</span><button class="btn" data-reopen>Reopen</button></div>` : '';
-  const closeBtns = j.closed_reason ? '' : `<div class="btns"><span class="mute" style="font-size:13px">Close as:</span>${['rejected', 'withdrawn', 'ghosted'].map((r) => `<button class="btn" data-close="${r}">${CLOSED_LABEL[r]}</button>`).join('')}</div>`;
+  // Item #1163: the row is a named group, so a screen reader announces what the three buttons do
+  // ("Close as, group") rather than meeting bare 'Rejected', 'Withdrawn', 'Ghosted'. The id is
+  // per job, so it stays unique on the page.
+  const closeBtns = j.closed_reason ? '' : `<div class="btns" role="group" aria-labelledby="close-as-${j.id}"><span class="mute close-label" id="close-as-${j.id}">Close as:</span>${['rejected', 'withdrawn', 'ghosted'].map((r) => `<button class="btn" data-close="${r}">${CLOSED_LABEL[r]}</button>`).join('')}</div>`;
   const del = S.confirmDelete
     ? `<div class="confirm" role="alert"><span>Delete this job and its whole history? This cannot be undone.</span><button class="btn danger" data-delete-yes>Delete</button><button class="btn" data-delete-no>Keep it</button></div>`
     : `<button class="btn danger" data-delete>Delete job</button>`;
