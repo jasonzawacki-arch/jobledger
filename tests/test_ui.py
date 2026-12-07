@@ -1144,7 +1144,9 @@ class UI(unittest.TestCase):
         self.assertEqual(card.locator("[data-card-contacted]").count(), 0)
         self.assertEqual(card.locator("[data-card-fu]").count(), 1)
         self.assertIn("Shortcut Co", card.locator("[data-card-fu]").get_attribute("aria-label"))
+        # a week from today, moved to Monday when that is a weekend (Issue #969)
         want = pg.evaluate("(() => { const t = new Date(); t.setDate(t.getDate() + 7);"
+                           " while (t.getDay() === 0 || t.getDay() === 6) t.setDate(t.getDate() + 1);"
                            " return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; })()")
         # keyboard reachable, and the tap does not open the job
         pg.focus(".card:has-text('Shortcut Co') [data-card-fu]")
