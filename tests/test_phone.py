@@ -1,6 +1,6 @@
 """Browser tests for the phone app (dist/app, served as plain static files with no JobLedger server) and the
 demo preview. Skipped when Playwright or the built files are missing."""
-import functools, http.server, json, os, shutil, sys, tempfile, threading, time, unittest
+import functools, http.server, json, os, re, shutil, sys, tempfile, threading, time, unittest
 import struct
 from datetime import datetime, timezone
 from pathlib import Path
@@ -9,6 +9,9 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 APP = ROOT / "dist" / "app"
 SW = ROOT / "src" / "pwa" / "sw-phone.js"
+SHELL = ROOT / "src" / "pwa" / "sw.js"
+MANIFEST = ROOT / "src" / "pwa" / "manifest.webmanifest"
+TEMPLATE = ROOT / "src" / "index.template.html"
 from tests._browser import browser_required, sync_playwright
 
 from jobledger.db import Database
@@ -51,6 +54,22 @@ class ServiceWorkerSource(unittest.TestCase):
         self.assertIn("const FILES = ['./', './index.html', './manifest.webmanifest', './icon-192.png', "
                       "'./icon-512.png', './icon-maskable-512.png'];",
                       src)
+
+    def test_precache_covers_every_file_the_page_needs(self):
+        # Issue #1253: the page's manifest, icon link and manifest icons must all be in the install list,
+        # or a first offline launch has no copy of them. Read from source, so it needs no build.
+        install = set(re.findall(r"'([^']+)'", re.search(r"const FILES = \[([^\]]*)\]", SW.read_text()).group(1)))
+        page = TEMPLATE.read_text()
+        needed = {"./", "./index.html"}
+        needed |= {"./" + href for href in re.findall(r'<link rel="(?:manifest|icon)" href="([^"]+)"', page)}
+        needed |= {"./" + icon["src"] for icon in json.loads(MANIFEST.read_text())["icons"]}
+        self.assertFalse(needed - install, f"the page needs files that are not precached: {sorted(needed - install)}")
+
+    def test_shell_worker_precaches_the_app_root(self):
+        # The server's worker keeps the one page it serves ("/") so it opens when the server is unreachable.
+        src = SHELL.read_text()
+        self.assertIn("const CACHE = 'jobledger-shell-__V__';", src)
+        self.assertIn("c.add('/')", src)
 
 
 class BuiltManifest(unittest.TestCase):
@@ -136,6 +155,73 @@ class ServiceWorkerInstall(unittest.TestCase):
         self.assertRegex(out["cacheNames"][0], r"^jobledger-app-.+")  # the cache name carries the build version
         self.assertEqual(out["offlineNavigation"], "<html>app</html>")
         self.assertFalse(out["oldCacheKept"])  # activate deletes the previous version's cache
+
+
+@browser_required(APP / "index.html")
+class OfflineLaunch(unittest.TestCase):
+    """Issue #1253: the phone app opens with the network off, and a new build replaces the old cache."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.pw = sync_playwright().start()
+        cls.browser = cls.pw.chromium.launch(executable_path=os.environ.get("CHROMIUM") or None)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.browser.close(); cls.pw.stop()
+
+    def setUp(self):
+        # A private copy of the build, so the build-swap test can rewrite its worker without touching dist/.
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.app = Path(folder.name) / "app"
+        shutil.copytree(APP, self.app)
+        self.site = Static(self.app)
+        self.addCleanup(self.site.stop)
+        self.ctx = self.browser.new_context(viewport={"width": 390, "height": 844}, service_workers="allow")
+        self.addCleanup(self.ctx.close)
+        # The launch update check reads the public releases feed; an empty feed keeps it silent, and it is
+        # the only request the page makes outside its own files.
+        self.ctx.route(re.compile(r"api\.github\.com/"),
+                       lambda route: route.fulfill(status=200, content_type="application/json", body="[]"))
+
+    def wait_for_control(self, pg):
+        # The worker takes over the page only after install has cached the app, so going offline first would prove nothing.
+        pg.wait_for_function("() => !!navigator.serviceWorker.controller")
+
+    def cache_names(self, pg):
+        return pg.evaluate("async () => (await caches.keys()).filter((k) => k.startsWith('jobledger-app-'))")
+
+    def test_board_renders_offline_after_one_online_load(self):
+        pg = self.ctx.new_page()
+        errors = []
+        pg.on("pageerror", lambda e: errors.append(str(e)))
+        pg.goto(self.site.base)
+        pg.wait_for_selector(".board")
+        self.wait_for_control(pg)
+        failed = []
+        pg.on("requestfailed", lambda r: failed.append(r.url))
+        self.ctx.set_offline(True)
+        pg.reload()
+        pg.wait_for_selector(".board", timeout=5000)
+        self.assertEqual(failed, [], "an offline launch must not fail any request")
+        self.assertEqual(errors, [])
+
+    def test_new_build_deletes_the_old_cache(self):
+        pg = self.ctx.new_page()
+        pg.goto(self.site.base)
+        pg.wait_for_selector(".board")
+        self.wait_for_control(pg)
+        [old] = self.cache_names(pg)
+        # A new build is a worker whose cache name carries the new build id; its bytes differ, so it installs and activates.
+        worker = self.app / "sw.js"
+        new = old + "-next"
+        worker.write_text(worker.read_text().replace(f"'{old}'", f"'{new}'", 1))
+        pg.reload()
+        deadline = time.monotonic() + 10
+        while self.cache_names(pg) != [new] and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertEqual(self.cache_names(pg), [new], "activate must delete the previous build's cache")
 
 
 @browser_required(APP / "index.html")
