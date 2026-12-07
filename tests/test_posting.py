@@ -27,6 +27,13 @@ def page(body, status=200, ctype="text/html; charset=utf-8", headers=None):
     return lambda url, ip: (status, {"content-type": ctype, **(headers or {})}, body.encode())
 
 
+def posting_page(**fields):
+    """A page whose only JSON-LD block is one JobPosting built from the keyword fields; the page title differs from it."""
+    jp = {"@context": "https://schema.org", "@type": "JobPosting", "title": "Data Analyst", **fields}
+    return (f'<html><head><title>Data Analyst - Initech</title>'
+            f'<script type="application/ld+json">{json.dumps(jp)}</script></head></html>')
+
+
 class Read(unittest.TestCase):
     def test_job_posting_data(self):
         r = p.read(GREENHOUSE_LIKE, "https://boards.example.com/initech/1")
@@ -60,6 +67,46 @@ class Read(unittest.TestCase):
     def test_long_fields_are_trimmed(self):
         big = GRAPH_REMOTE.replace("Platform Engineer", "X" * 500)
         self.assertEqual(len(p.read(big)["fields"]["title"]), 160)
+
+    def test_list_of_addresses_in_one_location(self):
+        loc = {"@type": "Place", "address": [
+            {"@type": "PostalAddress", "addressLocality": "Arlington", "addressRegion": "VA"},
+            {"@type": "PostalAddress", "addressLocality": "Boston", "addressRegion": "MA"}]}
+        r = p.read(posting_page(jobLocation=loc))
+        self.assertEqual((r["source"], r["fields"]["location"]), ("posting", "Arlington, VA; Boston, MA"))
+
+    def test_odd_job_locations_do_not_raise(self):
+        cases = (([[{"address": {"addressLocality": "Arlington", "addressRegion": "VA"}}], "Remote office", 7, None], "Arlington, VA"),
+                 ({"address": "Arlington, VA"}, "Arlington, VA"),
+                 ({"address": None}, ""), ({"address": 5}, ""), ({"address": [None, 5, []]}, ""),
+                 (5, ""), ([None, []], ""))
+        for locs, want in cases:
+            with self.subTest(jobLocation=locs):
+                r = p.read(posting_page(jobLocation=locs))
+                self.assertEqual((r["source"], r["fields"]["title"], r["fields"].get("location", "")),
+                                 ("posting", "Data Analyst", want))
+
+    def test_list_hiring_organization(self):
+        self.assertEqual(p.read(posting_page(hiringOrganization=[{"@type": "Organization", "name": "Initech"},
+                                                                 {"name": "Staffing Co"}]))["fields"]["company"], "Initech")
+        self.assertEqual(p.read(posting_page(hiringOrganization=["Initech", "Staffing Co"]))["fields"]["company"], "Initech")
+
+    def test_non_numeric_salary_keeps_the_rest_of_the_posting(self):
+        pay = {"baseSalary": {"@type": "MonetaryAmount", "currency": "USD", "value": {
+            "@type": "QuantitativeValue", "minValue": "negotiable", "maxValue": ["a"], "unitText": "YEAR"}}}
+        r = p.read(posting_page(hiringOrganization="Initech", **pay))
+        self.assertEqual((r["source"], r["fields"]["title"], r["fields"]["company"]), ("posting", "Data Analyst", "Initech"))
+        self.assertNotIn("pay", r["fields"])
+
+    def test_unexpected_failure_inside_a_posting_falls_back_to_the_page(self):
+        with mock.patch.object(p, "_location", side_effect=RuntimeError("boom")):
+            r = p.read(posting_page(jobLocation={"address": "Arlington, VA"}))
+        self.assertEqual((r["source"], r["fields"]["title"]), ("page", "Data Analyst - Initech"))
+
+    def test_deeply_nested_json_falls_back_to_the_page(self):
+        deep = "[" * 100000 + "]" * 100000  # json.loads raises RecursionError here, not ValueError
+        r = p.read(f'<title>Deep</title><script type="application/ld+json">{deep}</script>')
+        self.assertEqual((r["source"], r["fields"]["title"]), ("page", "Deep"))
 
 
 def salary(value=None, unit="YEAR", currency="USD", **bounds):

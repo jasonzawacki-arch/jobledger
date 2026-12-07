@@ -304,19 +304,33 @@ def _s(v) -> str:
     return " ".join(html.unescape(str(v or "")).split())
 
 
+def _items(v) -> list:
+    """A schema.org value that is one item or a list of them. Lists nested inside lists are flattened."""
+    if not isinstance(v, list):
+        return [v]
+    return [x for y in v for x in _items(y)]
+
+
+def _place(addr) -> str:
+    """One address as text: a plain string or a PostalAddress. Anything else reads as no place."""
+    if isinstance(addr, str):
+        return _s(addr)
+    if not isinstance(addr, dict):
+        return ""
+    city, region = _s(addr.get("addressLocality")), _s(addr.get("addressRegion"))
+    return ", ".join(x for x in (city, region) if x) or _s(addr.get("addressCountry"))
+
+
 def _location(jp: dict) -> str:
     places = []
-    locs = jp.get("jobLocation") or []
-    for loc in locs if isinstance(locs, list) else [locs]:
-        addr = loc.get("address", loc) if isinstance(loc, dict) else {}
-        if isinstance(addr, str):
-            places.append(addr)
+    for loc in _items(jp.get("jobLocation")):
+        if not isinstance(loc, dict):
             continue
-        city, region = _s(addr.get("addressLocality")), _s(addr.get("addressRegion"))
-        country = _s(addr.get("addressCountry"))
-        p = ", ".join(x for x in (city, region) if x) or country
-        if p and p not in places:
-            places.append(p)
+        # a Place's address is text, one PostalAddress, or a list of them; with no address the Place holds the fields
+        for addr in _items(loc.get("address", loc)):
+            p = _place(addr)
+            if p and p not in places:
+                places.append(p)
     remote = "TELECOMMUTE" in str(jp.get("jobLocationType", "")).upper()
     text = "; ".join(places[:3]) + (" +" if len(places) > 3 else "")
     if remote:
@@ -377,6 +391,17 @@ def _date(v) -> str:
         return ""
 
 
+def _posting_fields(jp: dict) -> dict:
+    return {
+        "title": _s(jp.get("title")),
+        "company": _s(jp.get("hiringOrganization")),
+        "location": _location(jp),
+        "pay": _pay(jp),
+        "posted_on": _date(jp.get("datePosted")),
+        "description": html_to_text(str(jp.get("description") or "")),
+    }
+
+
 def read(page_html: str, url: str = "") -> dict:
     """Pulls the job fields out of a posting page. Only fields actually found are returned."""
     p = _Page()
@@ -385,23 +410,18 @@ def read(page_html: str, url: str = "") -> dict:
         p.close()
     except Exception:  # pragma: no cover - HTMLParser is forgiving, but never fail the request over markup
         pass
-    jp = next(_job_postings(p.ld), None)
     out: dict = {}
-    if jp:
-        out["title"] = _s(jp.get("title"))
-        org = jp.get("hiringOrganization")
-        out["company"] = _s(org)
-        out["location"] = _location(jp)
-        out["pay"] = _pay(jp)
-        out["posted_on"] = _date(jp.get("datePosted"))
-        out["description"] = html_to_text(str(jp.get("description") or ""))
-        source = "posting"
-    else:
+    source = "page"
+    try:
+        jp = next(_job_postings(p.ld), None)
+        if jp is not None:
+            out, source = _posting_fields(jp), "posting"
+    except Exception:  # untrusted page data: a posting we cannot read falls back to the page, never to a 500
+        out, source = {}, "page"
+    if source == "page":
         title = p.meta.get("og:title") or p.title
-        out["title"] = _s(title)
-        out["company"] = _s(p.meta.get("og:site_name"))
-        out["description"] = _s(p.meta.get("og:description") or p.meta.get("description"))
-        source = "page"
+        out = {"title": _s(title), "company": _s(p.meta.get("og:site_name")),
+               "description": _s(p.meta.get("og:description") or p.meta.get("description"))}
     if url:
         out["url"] = url
     limits = {"company": 120, "title": 160, "location": 120, "pay": 80, "description": 60000, "url": 500}
