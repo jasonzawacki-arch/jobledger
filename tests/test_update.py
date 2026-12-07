@@ -5,19 +5,18 @@ undismissed release keeps prompting on same-day relaunches from a revalidated lo
 cache, with no second feed request. The feed is mocked with Playwright route
 interception on the api.github.com releases URL — the repo currently has zero releases,
 so an empty or unreachable feed must stay silent (the designed behavior today).
+Run against the phone build (dist/app), which is one of the builds that still checks the
+feed; the Play build returns before any request (Issue #405, covered in tests/test_play.py).
 Skipped when Playwright or the built files are missing."""
 import functools, http.server, json, re, threading, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PLAY = ROOT / "dist" / "play"
+APP = ROOT / "dist" / "app"
 # A regex route pattern, not a glob: the glob form did not match the feed URL in
 # this environment (the unmocked request escaped to the network and failed).
 RELEASES_RE = re.compile(r"api\.github\.com/repos/jasonzawacki-arch/jobledger/releases")
-try:
-    from playwright.sync_api import sync_playwright
-except ImportError:  # pragma: no cover
-    sync_playwright = None
+from tests._browser import browser_required, sync_playwright
 
 
 class Static:
@@ -49,13 +48,13 @@ def release(tag, prerelease=False, with_asset=True):
     }
 
 
-@unittest.skipUnless(sync_playwright and (PLAY / "index.html").exists(), "needs playwright and `npm run build`")
+@browser_required(APP / "index.html")
 class UpdatePrompt(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.pw = sync_playwright().start()
         cls.browser = cls.pw.chromium.launch(executable_path=__import__("os").environ.get("CHROMIUM") or None)
-        cls.site = Static(PLAY)
+        cls.site = Static(APP)
 
     @classmethod
     def tearDownClass(cls):
@@ -63,7 +62,9 @@ class UpdatePrompt(unittest.TestCase):
 
     def setUp(self):
         self.errors = []
-        self.ctx = self.browser.new_context(viewport={"width": 390, "height": 844}, service_workers="allow")
+        # The phone build registers a service worker, and a request a worker controls is not
+        # routable by page.route(); nothing here needs offline caching, so block the worker.
+        self.ctx = self.browser.new_context(viewport={"width": 390, "height": 844}, service_workers="block")
         self.feed = []          # mutable: a test can swap what the mocked feed returns
         self.feed_hits = 0
         self.feed_mode = "json"  # "json" | "http500" | "abort"
@@ -201,7 +202,7 @@ class UpdatePrompt(unittest.TestCase):
         pg = self.open()
         pg.wait_for_selector(".update-banner", timeout=5000)
         hits_after_first = self.feed_hits
-        self.assertGreaterEqual(hits_after_first, 1)
+        self.assertEqual(hits_after_first, 1, "the launch check makes exactly one feed request")
         pg.reload(); pg.wait_for_selector(".board")
         pg.wait_for_timeout(900)
         self.assertEqual(self.feed_hits, hits_after_first,

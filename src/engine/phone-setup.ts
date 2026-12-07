@@ -1,7 +1,7 @@
 // Set-up for the installable phone app. Data is kept on the phone by default; if you connect the app to your
 // own JobLedger server (on a computer or in the cloud), its /api requests go there instead.
 import { Engine, install } from './local';
-import { keepData, load, save } from './store';
+import { load, save } from './store';
 import { Tracker, startSync } from './phone-sync';
 
 const SERVER_KEY = 'jobledger.server';
@@ -28,7 +28,7 @@ if (remote) {
     await tracker.start(d);
     engine = new Engine(d, {
       save: (x) => {
-        void save(x); keepData();
+        void save(x);
         // A restore replaces the dataset with historical values: the tracker rebases their change
         // times (clears them), so the next sync reconciles per record at t=0 — newer synced changes
         // and deletions win, backup-only records are kept — instead of pushing the backup over Drive.
