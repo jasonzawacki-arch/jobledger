@@ -55,7 +55,9 @@ export async function connectServer(address: string): Promise<void> {
     ok = r.ok && j.ok === true;
   } catch { ok = false; }
   if (!ok) throw new Error(`No JobLedger server answered at ${base}. Check that it is running with JL_TOKEN set and with JL_ORIGINS=${location.origin}, and that this phone can reach it.`);
-  localStorage.setItem(SERVER_KEY, base);
+  try { localStorage.setItem(SERVER_KEY, base); } catch {
+    throw new Error('This phone could not save the server address. Free some space or allow site data, then try again.');
+  }
 }
 /** Goes back to keeping data on the phone. Nothing on the server or the phone is deleted. */
 export function useThisPhone(): void {
