@@ -136,12 +136,51 @@ Add an Anthropic API key on the Data tab and a "Suggest wording" button appears 
 ## Tests
 
 ```bash
-python -m unittest discover -s tests -t .   # rules, API over real HTTP, matcher accuracy, and browser flows
+python -m unittest discover -s tests -t .   # everything below
 npm run typecheck
 python tools/check_images.py                # doc image references resolve, no stale look text
 ```
 
-Rule tests use an injected clock, so "10 idle days" is tested without waiting. Browser tests (Playwright) cover add, drag, notes, close, delete confirmation, backup and restore, escaping of hostile text, phone width, themes and the token prompt. Phone-app tests serve `dist/app` as plain files and check that data survives a reload, that it works offline, that backups move between phone and server both ways, CSV and calendar files, wording suggestions against a fake Anthropic, connecting to a server and back, and that the app never calls a JobLedger server on its own. A parity test runs every labeled matcher case through both the Python and the TypeScript matcher and requires identical results (needs Node). Browser tests skip themselves if Playwright or the built files are missing; the real Anthropic API is never called. `tools/check_images.py` fails the run if README.md or `docs/play-listing-copy.md` points at an image that is not in the tree, or if either still describes the removed translucent look.
+Quick check for a change that touches only Python code (no Node, no Playwright, no build needed):
+
+```bash
+python -m unittest tests.test_api tests.test_eval tests.test_flat_surfaces tests.test_focus_contrast tests.test_main tests.test_matcher tests.test_move_guards tests.test_phone_toolbar tests.test_posting tests.test_rewrite tests.test_service tests.test_store_connections tests.test_ci_coverage
+```
+
+Each module's needs are in this table. `tests/test_ci_coverage.py` fails if a module under `tests/` is missing from it. A module that needs Node or Playwright reports its tests as skipped when they are missing, so a run that passes without them has not verified those modules. Run `npm run build` first for anything marked "build".
+
+| Module | Needs | Notes |
+|---|---|---|
+| `tests.test_api` | Python only | Server over real HTTP |
+| `tests.test_contact_row` | Node + Playwright, build | Contact row shows how long since last contact (Issue #596) |
+| `tests.test_engine_csv` | Node | Phone CSV round trips and spreadsheet import parity |
+| `tests.test_engine_parity` | Node | Phone engine against the Python service |
+| `tests.test_engine_search` | Node | Phone engine search: same ids, same order, fast on big histories |
+| `tests.test_eval` | Python only | Matcher accuracy floor (`eval/`) |
+| `tests.test_flat_surfaces` | Python only | Flat colour rule and contrast pairs (Issue #87), read from the stylesheet |
+| `tests.test_focus_contrast` | Python only | Focus ring and high-contrast rules in the stylesheet (Issue #75) |
+| `tests.test_gsync` | Playwright, build | Google Drive sync in the phone app, with Google faked in the browser |
+| `tests.test_gsync_shipped` | Playwright, build | Shipped build is file-only, no Drive sync (Item #88) |
+| `tests.test_haptics` | Playwright, build | Haptics only at the named call sites (H-1 to H-5) |
+| `tests.test_main` | Python only | Phone setup through Tailscale, with the tailscale command faked |
+| `tests.test_matcher` | Python only | Matcher building blocks: stemming, hyphens, implications, verb weighting |
+| `tests.test_matcher_parity` | Node | Phone matcher gives the same results as the Python one |
+| `tests.test_move_guards` | Python only | Board Move menu and stage strip keep closed jobs out (Item #152) |
+| `tests.test_phone` | Playwright, build (Node for one test) | Phone app offline, backups, wording suggestions, demo preview |
+| `tests.test_phone_import` | Playwright, build | Phone app skips CSV rows already in the list (Issue #170) |
+| `tests.test_phone_toolbar` | Python only | Board toolbar reflows on a phone (Issue #76), static layout |
+| `tests.test_play` | Playwright (runs `npm run build` itself) | Google Play build: no service worker, no server panels |
+| `tests.test_posting` | Python only | Reading a job from its link; network faked |
+| `tests.test_resume_limit` | Playwright, build | Resume limit measured on the trimmed text (Issue #485) |
+| `tests.test_rewrite` | Python only | Wording suggestion rules, against a fake Anthropic API |
+| `tests.test_service` | Python only | Rules in `jobledger/service.py` |
+| `tests.test_store_connections` | Python only | IndexedDB connections are closed after use (Item #164) |
+| `tests.test_ui` | Node + Playwright, build | Server UI flows: add, drag, notes, close, delete, backup, themes |
+| `tests.test_update` | Playwright, build | In-app update prompt (Issue #26) |
+| `tests.test_util_tile` | Node + Playwright, build | Card tile initial is one whole code point (Issue #383) |
+| `tests.test_ci_coverage` | Python only | Table guard for this list |
+
+Rule tests use an injected clock, so "10 idle days" is tested without waiting. Browser tests (Playwright) cover add, drag, notes, close, delete confirmation, backup and restore, escaping of hostile text, phone width, themes and the token prompt. Phone-app tests serve `dist/app` as plain files and check that data survives a reload, that it works offline, that backups move between phone and server both ways, CSV and calendar files, wording suggestions against a fake Anthropic, connecting to a server and back, and that the app never calls a JobLedger server on its own. A parity test runs every labeled matcher case through both the Python and the TypeScript matcher and requires identical results. The real Anthropic API is never called. `tools/check_images.py` fails the run if README.md or `docs/play-listing-copy.md` points at an image that is not in the tree, or if either still describes the removed translucent look.
 
 ## Design notes
 
