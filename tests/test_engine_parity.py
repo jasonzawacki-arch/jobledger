@@ -26,6 +26,10 @@
   import and restore alike — instead of saved as overdue forever and written into a nonsense
   calendar event (Issue #541). Interviews already refuse years outside the same range.
 
+* The Pulse's upcoming interviews are cut on wall-clock time in both engines: a window of N days ends at the same
+  wall time N days on, and an interview is over at its wall-clock end, so a clock change never moves a cutoff by an hour
+  (Issue #1164). Five edge cases around the cutoff and the end time, on 2027's clock-change days and an ordinary day.
+
 * Editing a contact's email to one another contact on the same job uses is refused with the same
   words ("That email is already on <name>") in both engines, and the contact is left unchanged;
   keeping its own email or clearing it still goes through (Issue #483).
@@ -818,12 +822,12 @@ def NY(*wall):
 
 
 UPCOMING_SCENARIOS = [
-    # (label, clock as New York wall time, window in days, extra interviews as (starts_at, minutes))
+    # (label, clock as New York wall time, window in days, extra interviews as (starts_at, minutes, in the window?))
     ("ordinary", NY(2027, 1, 15, 8, 0), 14, []),
     ("spring forward, clock before", NY(2027, 3, 14, 1, 0), 1, []),
-    ("spring forward, clock after", NY(2027, 3, 14, 3, 0), 14, [("2027-03-14T01:30", 60)]),
+    ("spring forward, clock after", NY(2027, 3, 14, 3, 0), 14, [("2027-03-14T01:30", 60, False)]),  # ends 02:30 wall, an hour before 03:00
     ("fall back, clock before", NY(2027, 11, 7, 0, 30), 1, []),
-    ("fall back, clock after", NY(2027, 11, 7, 3, 0), 14, [("2027-11-07T01:30", 90)]),
+    ("fall back, clock after", NY(2027, 11, 7, 3, 0), 14, [("2027-11-07T01:30", 90, True)]),  # ends 03:00 wall, exactly now
 ]
 
 
@@ -872,8 +876,8 @@ class UpcomingWindowParity(unittest.TestCase):
                     ("ends exactly now", fmt(clock - dt.timedelta(minutes=45)), 45),
                     ("ended a minute before now", fmt(clock - dt.timedelta(minutes=61)), 60),
                     ("still running", fmt(clock - dt.timedelta(hours=2)), 600),
-                ] + [(f"transition {n}", s, m) for n, (s, m) in enumerate(extra)]
-                expect_in = {"on the cutoff", "ends exactly now", "still running"} | {f"transition {n}" for n in range(len(extra))}
+                ] + [(f"transition {n}", s, m) for n, (s, m, _) in enumerate(extra)]
+                expect_in = {"on the cutoff", "ends exactly now", "still running"} | {f"transition {n}" for n, (_, _, inside) in enumerate(extra) if inside}
                 python_ids, names, stored = self._python(clock, days, interviews)
                 self.assertEqual(sorted(names[i] for i in python_ids), sorted(expect_in))
                 engine_ids = self._engine(clock, days, stored)

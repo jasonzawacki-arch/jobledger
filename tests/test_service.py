@@ -365,6 +365,22 @@ class Interviews(unittest.TestCase):
         for item in t.get_job(j["id"])["prep"]: t.set_prep_done(j["id"], item["id"], True)
         self.assertEqual(row(), (3, 3))  # all done
 
+    def test_upcoming_window_is_wall_clock_and_minute_exact(self):
+        # Issue #1164: the window ends on the same wall time `days` days on, through a clock change, and an
+        # interview is over once its wall-clock end has passed. The phone's upcoming() cuts the same way.
+        ny = zoneinfo.ZoneInfo("America/New_York")
+        db = Database()
+        self.addCleanup(db.close)
+        now = [dt.datetime(2027, 3, 14, 1, 0, tzinfo=ny).timestamp()]  # 01:00 New York, before the 02:00 spring-forward
+        t = Tracker(db, lambda: now[0], tz=ny)
+        j = t.add_job({"company": "Acme", "title": "Analyst", "stage": 1})["id"]
+        for starts_at, minutes in (("2027-03-15T01:00", 30), ("2027-03-15T01:01", 30), ("2027-03-14T01:30", 60)):
+            t.add_interview(j, {"starts_at": starts_at, "minutes": minutes})
+        # the cutoff is 01:00 on the 15th, to the minute: on it is in, a minute past is out; 01:30 on the 14th is still ahead
+        self.assertEqual([u["starts_at"] for u in t.upcoming_interviews(days=1)], ["2027-03-14T01:30", "2027-03-15T01:00"])
+        now[0] = dt.datetime(2027, 3, 14, 3, 0, tzinfo=ny).timestamp()  # after the change: 01:30 ended at 02:30 on the wall
+        self.assertEqual([u["starts_at"] for u in t.upcoming_interviews(days=1)], ["2027-03-15T01:00", "2027-03-15T01:01"])
+
     def test_upcoming_interview_pauses_the_nudge(self):
         t, c = make()
         j = t.add_job({"company": "A", "title": "x", "stage": 1})
