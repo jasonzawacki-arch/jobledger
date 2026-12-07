@@ -498,7 +498,7 @@ class Phone(unittest.TestCase):
         hooli = "jobs:%d" % ids["Hooli"]
         fallback = json.loads(pg.evaluate("localStorage.getItem('jobledger.data.mt')"))
         self.assertIn(hooli, fallback)
-        self.assertNotIn("jobs:%d" % ids["Initech"], fallback)  # the fallback holds only the change it missed
+        self.assertIn("jobs:%d" % ids["Initech"], fallback)  # the fallback is the whole change-time record, not a delta
         # a fresh launch loads the newer fallback, so the next change-time write still carries Hooli's time
         pg.reload(); pg.wait_for_selector(".card >> text=Hooli")
         self.add(pg, "Globex", "QA")
