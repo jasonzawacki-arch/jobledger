@@ -1,5 +1,5 @@
 """Browser tests: drive the real UI against a real server. Skipped when Playwright or the built UI is missing."""
-import json, os, re, shutil, subprocess, sys, tempfile, unittest
+import datetime as dt, json, os, re, shutil, subprocess, sys, tempfile, unittest
 from pathlib import Path
 
 # `python3 tests/test_ui.py` puts tests/ (not the repo root) on sys.path; add the root so
@@ -881,6 +881,45 @@ class UI(unittest.TestCase):
         pg.wait_for_function("!document.querySelector('[data-view=pulse]').hasAttribute('aria-label')")
         self.assertEqual(badge().count(), 0)
         self.assertEqual(self.errors, [])
+
+    def test_offer_follow_up_reads_reply_due_on_card_and_pulse(self):
+        # Issue #1042: an Offer's follow-up date is the day its reply is due, so its card and its Pulse
+        # row say "Reply due today" on the day and "Reply due <Day> <n> <Mon>" otherwise. Other stages
+        # keep the follow-up wording, and an Offer whose reply is due counts in the Pulse follow-ups due.
+        pg = self.page()
+        today = dt.date.today()
+        later = today + dt.timedelta(days=30)
+        later_label = f"Reply due {later:%a} {later.day} {later:%b}"
+        self.add(pg, "Offer Co", "Analyst")  # Applied = stage 1
+        pg.click(".card:has-text('Offer Co') [data-move]")
+        pg.wait_for_selector(".movemenu")
+        pg.click("[data-move-to='4']")
+        pg.wait_for_selector("[data-col='4'] .card >> text=Offer Co")
+        self.set_follow_up(pg, "Offer Co", today.isoformat())
+        self.assertIn("Reply due today", pg.locator(".card", has_text="Offer Co").inner_text())
+        self.add_with_follow_up(pg, "Applied Co", "Analyst", today.isoformat())
+        self.assertIn("Follow-up due", pg.locator(".card", has_text="Applied Co").inner_text())
+        self.assertNotIn("Reply due", pg.locator(".card", has_text="Applied Co").inner_text())
+        pg.click("[data-view=pulse]")
+        pg.wait_for_selector("text=Applications per week")
+        rows = pg.locator("section:has(h3:text('Follow-ups due')) .fu")
+        self.assertEqual(rows.count(), 2)
+        self.assertIn("Reply due today", rows.filter(has_text="Offer Co").inner_text())
+        self.assertIn("follow-up", rows.filter(has_text="Applied Co").inner_text())
+        self.assertNotIn("Reply due", rows.filter(has_text="Applied Co").inner_text())
+        # a reply date still ahead is not due, so it leaves the Pulse list but reads on the card
+        pg.click("[data-view=board]")
+        self.set_follow_up(pg, "Offer Co", later.isoformat())
+        self.assertIn(later_label, pg.locator(".card", has_text="Offer Co").inner_text())
+        self.assertEqual(self.errors, [])
+
+    def set_follow_up(self, pg, company, when):
+        pg.click(".card >> text=%s" % company)
+        pg.wait_for_selector("[data-fu]")
+        pg.fill("[data-fu]", when)
+        pg.dispatch_event("[data-fu]", "change")
+        pg.wait_for_selector("#toast >> text=Follow-up date set.")
+        pg.click("[data-go=board]")
 
     def test_board_columns_lead_with_overdue_follow_ups(self):
         # Issue #238: the board is ordered by stage_changed_at, so a follow-up three weeks overdue
