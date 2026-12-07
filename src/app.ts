@@ -42,11 +42,13 @@ interface State {
   rewrites: Record<string, Rewrite | 'busy'>; draft: boolean;
   query: string; hits: Set<number> | null; whereError: boolean;
   duplicateContact: { id: number; name: string } | null;
+  /* Issue #1072: what was typed into the People form when it answered "already added", kept for that job only. */
+  contactDraft: { jobId: number; values: Record<string, unknown> } | null;
 }
 const S: State = {
   view: 'board', jobs: [], sel: null, detail: null, pulse: null, match: null, resume: '', resumeDraft: false, showClosed: false, form: null,
   confirmDelete: false, pendingRestore: null, confirmErase: false, needToken: false, error: '', importError: '', loaded: false, moveMenu: null, boardStage: null, rewrites: {}, draft: false,
-  query: '', hits: null, whereError: false, duplicateContact: null,
+  query: '', hits: null, whereError: false, duplicateContact: null, contactDraft: null,
 };
 /* ---------- Issue #76: the board's how-to hint collapses after the first card open or move ---------- */
 // The user learns the board once. After they open or move a card, hide the how-to paragraph
@@ -403,6 +405,9 @@ function jobForm(j: Job | null): string {
 }
 function contactsPanel(j: Job): string {
   const today = todayIso();
+  // Issue #1072: a duplicate answer keeps what was typed, so the form re-renders with those values.
+  const draft = S.contactDraft?.jobId === j.id ? S.contactDraft.values : {};
+  const typed = (k: string): string => esc(String(draft[k] ?? ''));
   const list = (j.contacts ?? []).map((c) => {
     // Issue #596: the row says how long ago in words — 'Contacted today', 'Contacted 2 days ago',
     // then the day itself ('Last contacted 12 Oct', naming its year outside this one, as Issue #331
@@ -416,8 +421,8 @@ function contactsPanel(j: Job): string {
   }).join('');
   return `<section class="panel"><h3>People</h3>${list || '<div class="empty">Add the recruiter or hiring manager so you can find them later.</div>'}
     ${S.duplicateContact ? `<p class="err contact-duplicate" role="alert">Already added: ${esc(S.duplicateContact.name)} <button class="btn" type="button" data-contact-open="${S.duplicateContact.id}">Open</button></p>` : ''}
-    <form data-contact-form class="grid2"><label class="f">Name<input name="name" required maxlength="120"></label><label class="f">Role<input name="role" maxlength="120" placeholder="Recruiter"></label>
-      <label class="f">Email<input name="email" type="email" maxlength="200"></label><label class="f">Last contacted<input name="last_contacted_on" type="date"></label>
+    <form data-contact-form class="grid2"><label class="f">Name<input name="name" required maxlength="120" value="${typed('name')}"></label><label class="f">Role<input name="role" maxlength="120" placeholder="Recruiter" value="${typed('role')}"></label>
+      <label class="f">Email<input name="email" type="email" maxlength="200" value="${typed('email')}"></label><label class="f">Last contacted<input name="last_contacted_on" type="date" value="${typed('last_contacted_on')}"></label>
       <div class="btns" style="grid-column:1/-1"><button class="btn pri" type="submit">Add person</button></div></form></section>`;
 }
 function interviewsPanel(j: Job): string {
@@ -798,7 +803,7 @@ document.addEventListener('click', async (ev) => {
   const d = t.dataset;
   if (d.contactOpen !== undefined) {
     const id = Number(d.contactOpen);
-    S.duplicateContact = null;
+    S.duplicateContact = null; S.contactDraft = null;
     render();
     const row = document.querySelector<HTMLElement>(`[data-contact-row="${id}"]`);
     row?.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -1000,12 +1005,18 @@ document.addEventListener('submit', async (ev) => {
     return;
   }
   if (f.matches('[data-contact-form]') && S.sel !== null) {
-    const j = await guard(() => api.addContact(S.sel!, formData(f)));
+    // Issue #1072: after a save the form is empty and focus is on Name, ready for the next person;
+    // a duplicate keeps the typed values and puts focus on Email, so nothing the reader typed is lost.
+    const jobId = S.sel;
+    const data = formData(f);
+    const j = await guard(() => api.addContact(S.sel!, data));
     if (j) {
       setDetail(j);
       const duplicate = (j as Job & { duplicate_contact?: { id: number; name: string } }).duplicate_contact;
-      if (duplicate) { S.duplicateContact = duplicate; render(); return; }
-      S.duplicateContact = null; toast('Person added.');
+      if (duplicate) { S.duplicateContact = duplicate; S.contactDraft = { jobId, values: data }; focusSelector('[data-contact-form] input[name=email]'); render(); return; }
+      S.duplicateContact = null; S.contactDraft = null;
+      toast(`Added ${String(data.name).trim()}`);
+      focusSelector('[data-contact-form] input[name=name]');
     } else return;
     await reload(); return;
   }

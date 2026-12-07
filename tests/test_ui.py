@@ -473,6 +473,67 @@ class UI(unittest.TestCase):
         self.assertEqual(pg.evaluate("document.activeElement.dataset.contactRow"), str(pg.locator("[data-contact-row]").get_attribute("data-contact-row")))
         self.assertEqual(self.errors, [])
 
+    def test_adding_people_in_a_row_keeps_the_form_ready(self):
+        # Issue #1072: before an interview the recruiter, hiring manager and interviewer are added in
+        # a row. After a successful add the form is empty and focus is on Name, the toast names the
+        # person (polite, so a screen reader hears it), and the page does not scroll between adds.
+        pg = self.page()
+        self.add(pg, "Rowco", "Analyst")
+        pg.click(".card >> text=Rowco"); pg.wait_for_selector("[data-contact-form]")
+        pg.fill("[data-contact-form] input[name=name]", "Priya Shah")
+        pg.fill("[data-contact-form] input[name=role]", "Recruiter")
+        pg.fill("[data-contact-form] input[name=email]", "priya@example.com")
+        pg.fill("[data-contact-form] input[name=last_contacted_on]", "2026-12-01")
+        pg.click("[data-contact-form] button[type=submit]")
+        pg.wait_for_selector("[data-contact-row]:has-text('Priya Shah')")
+        pg.wait_for_selector("#toast >> text=Added Priya Shah")
+        self.assertEqual(pg.get_attribute("#toast", "aria-live"), "polite")
+        for field in ("name", "role", "email", "last_contacted_on"):
+            self.assertEqual(pg.input_value("[data-contact-form] input[name=%s]" % field), "", field)
+        self.assertEqual(pg.evaluate("document.activeElement.name"), "name")
+        self.assertTrue(self.in_view(pg, "[data-contact-form] input[name=name]"))
+
+        # a second person straight after: Name is already in view and focused, so no scrolling is needed
+        pg.fill("[data-contact-form] input[name=name]", "Sam Lee")
+        pg.click("[data-contact-form] button[type=submit]")
+        pg.wait_for_selector("[data-contact-row]:has-text('Sam Lee')")
+        pg.wait_for_selector("#toast >> text=Added Sam Lee")
+        self.assertEqual(pg.locator("[data-contact-row]").count(), 2)
+        self.assertEqual(pg.evaluate("document.activeElement.name"), "name")
+        self.assertTrue(self.in_view(pg, "[data-contact-form] input[name=name]"))
+        self.assertEqual(self.errors, [])
+
+    def in_view(self, pg, sel):
+        """The element's box lies inside the visible viewport, so a reader needs no scrolling to reach it."""
+        return pg.evaluate("""(sel) => {
+          const r = document.querySelector(sel).getBoundingClientRect();
+          return r.top >= 0 && r.bottom <= window.innerHeight;
+        }""", sel)
+
+    def test_duplicate_contact_keeps_typed_values_and_focus_on_email(self):
+        # Issue #1072: a duplicate-email answer must not lose what was typed. The values stay in the
+        # form and focus moves to Email, the field the reader needs to change.
+        pg = self.page()
+        self.add(pg, "Keepco", "Analyst")
+        pg.click(".card >> text=Keepco"); pg.wait_for_selector("[data-contact-form]")
+        pg.fill("[data-contact-form] input[name=name]", "Dana Ruiz")
+        pg.fill("[data-contact-form] input[name=email]", "dana@example.com")
+        pg.click("[data-contact-form] button[type=submit]")
+        pg.wait_for_selector("[data-contact-row]:has-text('Dana Ruiz')")
+        pg.fill("[data-contact-form] input[name=name]", "Dana")
+        pg.fill("[data-contact-form] input[name=role]", "Hiring manager")
+        pg.fill("[data-contact-form] input[name=email]", "dana@example.com")
+        pg.fill("[data-contact-form] input[name=last_contacted_on]", "2026-12-01")
+        pg.click("[data-contact-form] button[type=submit]")
+        pg.wait_for_selector("text=Already added: Dana Ruiz")
+        self.assertEqual(pg.input_value("[data-contact-form] input[name=name]"), "Dana")
+        self.assertEqual(pg.input_value("[data-contact-form] input[name=role]"), "Hiring manager")
+        self.assertEqual(pg.input_value("[data-contact-form] input[name=email]"), "dana@example.com")
+        self.assertEqual(pg.input_value("[data-contact-form] input[name=last_contacted_on]"), "2026-12-01")
+        self.assertEqual(pg.evaluate("document.activeElement.name"), "email")
+        self.assertEqual(len(self.listed("Keepco")["contacts"]), 1)
+        self.assertEqual(self.errors, [])
+
     def test_csv_import(self):
         pg = self.page()
         f = Path(tempfile.mkdtemp()) / "jobs.csv"; f.write_text("company,title,stage\nCsvco,Analyst,Screen\nOther Inc,Engineer,\n")
