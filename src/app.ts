@@ -882,7 +882,7 @@ document.addEventListener('click', async (ev) => {
   }
   else if (d.cancelForm !== undefined) { closeForm(); history.back(); }
   else if (d.toggleClosed !== undefined) S.showClosed = !S.showClosed;
-  else if (d.searchClear !== undefined) { S.query = ''; S.hits = null; render(); document.querySelector<HTMLInputElement>('[data-search]')?.focus(); return; }
+  else if (d.searchClear !== undefined) { S.query = ''; S.hits = null; S.searchLimitHint = false; render(); document.querySelector<HTMLInputElement>('[data-search]')?.focus(); return; }
   else if (d.stage !== undefined && S.sel !== null) { await moveTo(S.sel, Number(d.stage)); return; }
   else if (d.advance !== undefined && S.sel !== null && S.detail) { // Issue #71: one tap advances from the job view
     if (!S.detail.closed_reason && S.detail.stage < STAGES.length - 1) await moveTo(S.sel, S.detail.stage + 1);
@@ -1181,9 +1181,9 @@ document.addEventListener('input', (ev) => {
   if (t.value.length > 200) {
     t.value = t.value.slice(0, 200);
   }
-  S.searchLimitHint = t.value.length === 200;
+  S.searchLimitHint = false;
   document.querySelector('[data-search-limit]')?.remove();
-  if (S.searchLimitHint) showSearchLimitHint();
+  if (t.value.length === 200) showSearchLimitHint();
   S.query = t.value;
   clearTimeout(searchTimer);
   searchTimer = window.setTimeout(runSearch, 150);
@@ -1210,7 +1210,7 @@ window.addEventListener('popstate', () => {
 });
 document.addEventListener('keydown', (ev) => {
   const t = ev.target as HTMLInputElement;
-  if (ev.key === 'Escape' && t.matches('[data-search]') && t.value) { t.value = ''; S.query = ''; clearTimeout(searchTimer); void runSearch(); }
+  if (ev.key === 'Escape' && t.matches('[data-search]') && t.value) { t.value = ''; S.query = ''; S.searchLimitHint = false; document.querySelector('[data-search-limit]')?.remove(); clearTimeout(searchTimer); void runSearch(); }
   else if (ev.key === 'Escape' && S.moveMenu !== null) { const id = S.moveMenu; S.moveMenu = null; render(); focusMoveButton(id); }
   else if (ev.key === 'Escape' && S.form !== null) {
     // Issue #413: Escape closes the open Add job or Edit details form, but only while nothing typed would be lost.

@@ -581,6 +581,8 @@ class UI(unittest.TestCase):
         pg = self.page()
         self.add(pg, "Acme Corp", "Data Analyst")
         box = pg.locator("[data-search]")
+        # let the "Job added." toast from the setup clear, so the checks below see only the search's own
+        pg.wait_for_function("document.querySelector('#toast').innerText === ''")
         box.press_sequentially("x" * 250)
         self.assertEqual(len(box.input_value()), 200)
         hint = pg.locator('[data-search-limit][role="status"]')
