@@ -1,5 +1,5 @@
 """Browser tests: drive the real UI against a real server. Skipped when Playwright or the built UI is missing."""
-import json, os, re, shutil, subprocess, sys, tempfile, unittest
+import datetime as dt, json, os, re, shutil, subprocess, sys, tempfile, unittest
 from pathlib import Path
 
 # `python3 tests/test_ui.py` puts tests/ (not the repo root) on sys.path; add the root so
@@ -13,10 +13,7 @@ SHOTS = os.environ.get("JL_SHOTS")
 # the day the row is read on, so their boundaries can be proven without a browser — via the same
 # tools/ts_eval harness tests/test_engine_parity.py uses to drive a TypeScript helper from Python.
 NODE = shutil.which("node")
-try:
-    from playwright.sync_api import sync_playwright
-except ImportError:  # pragma: no cover
-    sync_playwright = None
+from tests._browser import browser_required, sync_playwright
 
 from tests.test_api import Server
 
@@ -106,7 +103,7 @@ class ContactedAgoHelper(unittest.TestCase):
         self.assertIsNone(got[1])
 
 
-@unittest.skipUnless(sync_playwright and DIST.exists(), "needs playwright and `npm run build`")
+@browser_required(DIST)
 class UI(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -233,6 +230,35 @@ class UI(unittest.TestCase):
         pg.click("[data-delete]"); pg.click("[data-delete-yes]")
         pg.wait_for_selector(".board")
         self.assertEqual(pg.locator(".card").count(), 0)
+        self.assertEqual(self.errors, [])
+
+    def test_job_deleted_behind_the_page_clears_the_view(self):
+        # Issue #1192: the job view is open, the job is deleted through the API, then a reload runs.
+        pg = self.page()
+        self.add(pg, "Gone Co", "Analyst")
+        pg.click(".card >> text=Gone Co")
+        pg.wait_for_selector(".hero h2")
+        self.assertEqual(self.s.call("DELETE", "/api/jobs/%d" % self.listed("Gone Co")["id"])[0], 204)
+        pg.evaluate("window.dispatchEvent(new Event('jobledger:data'))")
+        pg.wait_for_selector(".board")
+        pg.wait_for_selector("#toast >> text=That job is gone.")
+        self.assertEqual(pg.locator(".hero h2").count(), 0)
+        self.assertNotIn("Gone Co", pg.inner_text(".board"))
+        self.assertEqual(self.errors, [])
+
+    def test_note_on_a_deleted_job_says_it_is_gone(self):
+        # Issue #1192: a save on a stale job view answers a plain sentence, never a raw 404 error.
+        pg = self.page()
+        self.add(pg, "Gone Co", "Analyst")
+        pg.click(".card >> text=Gone Co")
+        pg.wait_for_selector(".hero h2")
+        self.assertEqual(self.s.call("DELETE", "/api/jobs/%d" % self.listed("Gone Co")["id"])[0], 204)
+        pg.fill("[data-note-form] textarea[name=text]", "Called them")
+        pg.click("[data-note-form] button")
+        pg.wait_for_selector("#toast >> text=That job is gone.")
+        self.assertNotIn("Not found", pg.inner_text("#toast"))
+        self.assertEqual(pg.locator(".hero h2").count(), 0)
+        pg.wait_for_selector(".board")
         self.assertEqual(self.errors, [])
 
     def test_closed_job_reads_as_no_response_everywhere(self):
@@ -626,6 +652,66 @@ class UI(unittest.TestCase):
         pg.wait_for_selector("text=No interviews scheduled yet.")
         self.assertEqual(self.errors, [])
 
+    def test_edit_interview_keeps_stored_length_and_moved_details(self):
+        # Issue #467: a moved interview is edited in place, not removed and retyped — its timeline
+        # entry survives and its calendar UID is never reset. The form is the same one Add uses,
+        # prefilled with that interview's own values, and a length that is not one of the offered
+        # steps (an import or the API leaves a 75-minute interview) stays selectable instead of
+        # silently becoming 45.
+        pg = self.page(w=390, h=844)
+        self.add(pg, "Moved Co", "Analyst")
+        job_id = self.listed("Moved Co")["id"]
+        status, raw = self.s.call("POST", "/api/jobs/%d/interviews" % job_id,
+                                  {"starts_at": "2031-05-06T14:30", "minutes": 75,
+                                   "label": "Panel", "place": "https://meet.example/old"})
+        self.assertEqual(status, 201)
+        iid = json.loads(raw)["interviews"][0]["id"]
+        pg.reload(); pg.wait_for_selector(".board")
+        pg.click(".card >> text=Moved Co")
+        pg.wait_for_selector("[data-edit-interview]")
+        # the Add form still offers exactly the five steps it always did
+        self.assertEqual(pg.locator("[data-interview-form] select[name=minutes] option").count(), 5)
+        self.assert_touch_targets(pg, ["[data-edit-interview]"], "interview row")
+        pg.click("[data-edit-interview]")
+        form = pg.locator("[data-interview-edit]")
+        form.wait_for()
+        # prefilled from the stored interview, 75 minutes included as a sixth option
+        self.assertEqual(form.locator("input[name=starts_at]").input_value(), "2031-05-06T14:30")
+        self.assertEqual(form.locator("input[name=label]").input_value(), "Panel")
+        self.assertEqual(form.locator("input[name=place]").input_value(), "https://meet.example/old")
+        self.assertEqual(form.locator("select[name=minutes]").input_value(), "75")
+        self.assertEqual(form.locator("select[name=minutes] option").count(), 6)
+        # the row's own form stands in for the Add form, so exactly one form can be submitted
+        self.assertEqual(pg.locator("[data-interview-form]").count(), 1)
+        form.locator("input[name=starts_at]").fill("2031-05-07T09:15")
+        form.locator("input[name=place]").fill("Room 4, 2nd floor")
+        pg.evaluate("""() => { window.__vibes = [];
+            Object.defineProperty(navigator, 'vibrate', {configurable: true, value: p => { window.__vibes.push(p); return true; }}); }""")
+        form.locator("button[type=submit]").click()
+        pg.wait_for_selector("#toast >> text=Interview updated.")
+        self.assertEqual(pg.evaluate("window.__vibes"), [20])  # H-2: one confirm haptic on Save
+        pg.wait_for_selector("[data-interview-edit]", state="detached")
+        # focus hands back to that interview's Edit button, not to <body>
+        self.assertTrue(pg.evaluate("document.activeElement.matches('[data-edit-interview]')"))
+        _, raw = self.s.call("GET", "/api/jobs/%d" % job_id)
+        stored = json.loads(raw)["interviews"]
+        self.assertEqual(len(stored), 1)  # PATCH, not a delete and a re-add
+        self.assertEqual(stored[0]["id"], iid)  # the calendar UID's interview is the same record
+        self.assertEqual(stored[0]["starts_at"], "2031-05-07T09:15")
+        self.assertEqual(stored[0]["place"], "Room 4, 2nd floor")
+        self.assertEqual(stored[0]["minutes"], 75)
+        self.assertIn("Interview moved to", pg.inner_text(".tl"))
+        self.assertNotIn("removed", pg.inner_text(".tl").lower())
+        # Cancel leaves the interview exactly as it was and closes the form
+        pg.click("[data-edit-interview]")
+        pg.wait_for_selector("[data-interview-edit]")
+        pg.click("[data-cancel-interview]")
+        pg.wait_for_selector("[data-interview-edit]", state="detached")
+        self.assertTrue(pg.evaluate("document.activeElement.matches('[data-edit-interview]')"))
+        _, raw = self.s.call("GET", "/api/jobs/%d" % job_id)
+        self.assertEqual(json.loads(raw)["interviews"][0]["starts_at"], "2031-05-07T09:15")
+        self.assertEqual(self.errors, [])
+
     def test_pulse_weekly_comparison_line(self):
         import datetime as dt
         pg = self.page()
@@ -768,6 +854,12 @@ class UI(unittest.TestCase):
         self.add_with_follow_up(pg, "Overdue Co", "Analyst", "2020-01-01")
         self.assertEqual(badge().inner_text(), "2")
         self.assertEqual(pg.get_attribute(tab, "aria-label"), "Pulse, 2 follow-ups due")
+        # the visible badge is hidden from assistive tech: the tab's name already says the count
+        self.assertEqual(badge().get_attribute("aria-hidden"), "true")
+        # each stage strip tile's name carries the count it shows
+        for tile in pg.locator("[data-jump]").all():
+            stage, count = tile.locator("span").inner_text(), int(tile.locator("b").inner_text())
+            self.assertEqual(tile.get_attribute("aria-label").lower(), f"{stage}, {count} job{'' if count == 1 else 's'}".lower())
         # the badge is the engine's due list, not a second calculation: /api/pulse and the Pulse
         # view's Follow-ups due panel both say the same number
         self.assertEqual(len(json.loads(self.s.call("GET", "/api/pulse")[1])["follow_ups_due"]), 2)
@@ -789,6 +881,45 @@ class UI(unittest.TestCase):
         pg.wait_for_function("!document.querySelector('[data-view=pulse]').hasAttribute('aria-label')")
         self.assertEqual(badge().count(), 0)
         self.assertEqual(self.errors, [])
+
+    def test_offer_follow_up_reads_reply_due_on_card_and_pulse(self):
+        # Issue #1042: an Offer's follow-up date is the day its reply is due, so its card and its Pulse
+        # row say "Reply due today" on the day and "Reply due <Day> <n> <Mon>" otherwise. Other stages
+        # keep the follow-up wording, and an Offer whose reply is due counts in the Pulse follow-ups due.
+        pg = self.page()
+        today = dt.date.today()
+        later = today + dt.timedelta(days=30)
+        later_label = f"Reply due {later:%a} {later.day} {later:%b}"
+        self.add(pg, "Offer Co", "Analyst")  # Applied = stage 1
+        pg.click(".card:has-text('Offer Co') [data-move]")
+        pg.wait_for_selector(".movemenu")
+        pg.click("[data-move-to='4']")
+        pg.wait_for_selector("[data-col='4'] .card >> text=Offer Co")
+        self.set_follow_up(pg, "Offer Co", today.isoformat())
+        self.assertIn("Reply due today", pg.locator(".card", has_text="Offer Co").inner_text())
+        self.add_with_follow_up(pg, "Applied Co", "Analyst", today.isoformat())
+        self.assertIn("Follow-up due", pg.locator(".card", has_text="Applied Co").inner_text())
+        self.assertNotIn("Reply due", pg.locator(".card", has_text="Applied Co").inner_text())
+        pg.click("[data-view=pulse]")
+        pg.wait_for_selector("text=Applications per week")
+        rows = pg.locator("section:has(h3:text('Follow-ups due')) .fu")
+        self.assertEqual(rows.count(), 2)
+        self.assertIn("Reply due today", rows.filter(has_text="Offer Co").inner_text())
+        self.assertIn("follow-up", rows.filter(has_text="Applied Co").inner_text())
+        self.assertNotIn("Reply due", rows.filter(has_text="Applied Co").inner_text())
+        # a reply date still ahead is not due, so it leaves the Pulse list but reads on the card
+        pg.click("[data-view=board]")
+        self.set_follow_up(pg, "Offer Co", later.isoformat())
+        self.assertIn(later_label, pg.locator(".card", has_text="Offer Co").inner_text())
+        self.assertEqual(self.errors, [])
+
+    def set_follow_up(self, pg, company, when):
+        pg.click(".card >> text=%s" % company)
+        pg.wait_for_selector("[data-fu]")
+        pg.fill("[data-fu]", when)
+        pg.dispatch_event("[data-fu]", "change")
+        pg.wait_for_selector("#toast >> text=Follow-up date set.")
+        pg.click("[data-go=board]")
 
     def test_board_columns_lead_with_overdue_follow_ups(self):
         # Issue #238: the board is ordered by stage_changed_at, so a follow-up three weeks overdue
@@ -1644,6 +1775,48 @@ class UI(unittest.TestCase):
         self.assertAlmostEqual(add_rect["left"], tb_rect["left"], delta=2)
         self.assertAlmostEqual(add_rect["right"], tb_rect["right"], delta=2)
         self.assertGreaterEqual(add_rect["height"], 48, "Add job is a 48px target")
+        self.assertEqual(self.errors, [])
+        pg.context.close()
+
+    def test_w3_strip_and_due_badge_above_the_fold_at_360x740(self):
+        # DESIGN W3 (glance test): the pipeline reads in two seconds, so on the cover screen the
+        # stage strip and the due badge end above the fold at 360x740 with 12 jobs and one follow-up
+        # due. Nothing in the default state may push them below 740: the board hint sits under the
+        # strip (it cannot push it), no banner is up by default, and an update banner that does
+        # appear sits above the view and must still leave the strip above the fold.
+        for i in range(12):
+            body = {"company": "Fold Co %d" % i, "title": "Role", "stage": i % 2}  # a new job starts at Saved or Applied
+            if i == 0:
+                body["follow_up_on"] = "2020-01-01"  # overdue, so it counts as due
+            _, raw = self.s.call("POST", "/api/jobs", body)
+            self.s.call("POST", "/api/jobs/%d/move" % json.loads(raw)["id"], {"stage": i % 5})
+        pg = self.page(w=360, h=740)
+
+        def bottom(sel):
+            return pg.evaluate("(s) => { const e = document.querySelector(s); return e ? e.getBoundingClientRect().bottom : Infinity; }", sel)
+
+        badge = "[data-view=pulse] .tabcount"
+        self.assertEqual(pg.locator(".board-hint").count(), 1, "the hint is up in the default state")
+        self.assertEqual(pg.locator(".banner").count(), 0, "no banner in the default state")
+        self.assertEqual(pg.inner_text(badge), "1")
+        self.assertLessEqual(bottom(".strip"), 740, "stage strip ends below the fold")
+        self.assertLessEqual(bottom(badge), 740, "due badge ends below the fold")
+        # the update banner is inserted above #view (app.ts renderUpdateBanner); it must not push
+        # the strip or the badge below the fold
+        pg.evaluate("""() => {
+          const b = document.createElement('div');
+          b.className = 'banner update-banner';
+          b.innerHTML = '<span>Update available</span><button class="update-dismiss" type="button">×</button>';
+          document.querySelector('.wrap').insertBefore(b, document.getElementById('view'));
+        }""")
+        self.assertLessEqual(bottom(".strip"), 740, "update banner pushes the strip below the fold")
+        self.assertLessEqual(bottom(badge), 740, "update banner pushes the due badge below the fold")
+        # opening a card retires the board hint, and the strip stays where it was
+        pg.click(".cardbody")
+        pg.wait_for_selector(".hero")
+        pg.click("[data-go=board]")
+        self.assertEqual(pg.locator(".board-hint").count(), 0)
+        self.assertLessEqual(bottom(".strip"), 740)
         self.assertEqual(self.errors, [])
         pg.context.close()
 

@@ -11,10 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 DIST = Path(__file__).resolve().parent.parent / "dist" / "index.html"
-try:
-    from playwright.sync_api import sync_playwright
-except ImportError:  # pragma: no cover
-    sync_playwright = None
+from tests._browser import browser_required, sync_playwright
 
 from tests.test_api import Server
 
@@ -33,7 +30,7 @@ STUB = """
 """
 
 
-@unittest.skipUnless(sync_playwright and DIST.exists(), "needs playwright and `npm run build`")
+@browser_required(DIST)
 class Haptics(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -64,7 +61,8 @@ class Haptics(unittest.TestCase):
         return pg.evaluate("window.__vibes")
 
     def reset(self, pg):
-        pg.evaluate("window.__vibes = []")
+        # Clear in place: the stub defines __vibes read-only, so reassigning it would silently do nothing.
+        pg.evaluate("window.__vibes.length = 0")
 
     def add(self, pg, company, title):
         """Add a job from the board; add() opens the new job, so this ends on its job view."""
@@ -97,7 +95,7 @@ class Haptics(unittest.TestCase):
         self.assertEqual(self.vibes(pg), [CONFIRM], "save edit")
         # H-2 "saving a follow-up date in job view".
         self.reset(pg)
-        pg.fill("[data-fu]", "2031-03-04"); pg.dispatch_event("[data-fu]", "change")
+        pg.fill("[data-fu]", "2031-03-04")  # fill on a date input fires the one change the app listens for
         pg.wait_for_selector("#toast >> text=Follow-up date set.")
         self.assertEqual(self.vibes(pg), [CONFIRM], "set follow-up")
         # H-3: the stage track is a stepper — one light tick.

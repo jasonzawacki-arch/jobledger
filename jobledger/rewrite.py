@@ -2,8 +2,9 @@
 
 Off unless the user adds a key. The key is sent with each request, used once and never stored or logged by the server.
 The model only ever sees one resume line plus one requirement, and its answer is checked by `guard` before it is shown.
-The guard blocks the obvious ways a rewrite can invent things (new numbers, new names or tools). It is a safety net,
-not a proof: the UI always shows the original line next to the suggestion with every change highlighted.
+The guard blocks the obvious ways a rewrite can invent things (new numbers, new names or tools) and the ways it can
+quietly lose something the person wrote (a bracketed note, a number). It is a safety net, not a proof: the UI always
+shows the original line next to the suggestion with every change highlighted.
 """
 from __future__ import annotations
 
@@ -20,11 +21,13 @@ DEFAULT_MODEL = "claude-haiku-5-5"
 SYSTEM = (
     "You reword one line from a person's resume so it reads more clearly for one job requirement. "
     "Rules: use only facts already in the line. Do not add numbers, tools, technologies, employers, titles, results or years. "
-    "Do not make the work sound bigger than it was. Keep any note such as '(side project)'. Keep it to one sentence, at most 35 words. "
+    "Do not make the work sound bigger than it was. Keep every number and any note such as '(side project)'. "
+    "Keep it to one sentence, at most 35 words. "
     "If the line cannot be improved, return it unchanged. Reply with the sentence only."
 )
 
 WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9+#./'-]*")
+NOTE = re.compile(r"\([^()]*\)")
 
 
 class RewriteError(Exception):
@@ -35,17 +38,29 @@ def _tokens(s: str) -> set[str]:
     return {w.lower().strip(".'-/") for w in WORD.findall(s)}
 
 
+def _numbers(s: str) -> list[str]:
+    """Every word of the line that carries a digit: 40, 53, 1.2M, 2024."""
+    return [w for w in WORD.findall(s) if any(ch.isdigit() for ch in w)]
+
+
 def guard(source: str, rewrite: str) -> tuple[bool, str]:
-    """Returns (ok, reason). Rejects rewrites that add numbers, names or tools, or that are not one plain sentence."""
+    """Returns (ok, reason). Rejects rewrites that add numbers, names or tools, drop a note or a number, or that are not one plain sentence."""
     rewrite = rewrite.strip()
     if not rewrite:
         return False, "The suggestion was empty."
     if "\n" in rewrite or len(rewrite) > max(240, int(len(source) * 1.6)):
         return False, "The suggestion was too long or not a single sentence."
-    src = _tokens(source)
-    for w in WORD.findall(rewrite):
-        lw = w.lower().strip(".'-/")
-        if any(ch.isdigit() for ch in w) and lw not in src:
+    # a note the person wrote in brackets, such as '(side project)', must survive the rewrite word for word
+    for note in NOTE.findall(source):
+        if note not in rewrite:
+            return False, "The suggestion dropped a note from your line."
+    src, kept = _tokens(source), _tokens(rewrite)
+    # every number is a claim the person made; losing one changes what the line says
+    for w in _numbers(source):
+        if w.lower().strip(".'-/") not in kept:
+            return False, "The suggestion dropped a number from your line."
+    for w in _numbers(rewrite):
+        if w.lower().strip(".'-/") not in src:
             return False, f"The suggestion added a number or version ({w}) that is not in your line."
     # new capitalized words (names, tools, employers) that are not the first word and not already in the source
     words = WORD.findall(rewrite)
@@ -58,16 +73,15 @@ def guard(source: str, rewrite: str) -> tuple[bool, str]:
 def diff_parts(source: str, rewrite: str) -> list[list]:
     """[text, changed] pieces of the rewrite, marking words that are not in the source line."""
     a, b = source.split(), rewrite.split()
-    out, run = [], []
     sm = difflib.SequenceMatcher(a=[w.lower().strip(".,;") for w in a], b=[w.lower().strip(".,;") for w in b], autojunk=False)
-    parts = []
+    out = []
     for tag, _, _, j1, j2 in sm.get_opcodes():
         if j2 > j1:
-            parts.append((" ".join(b[j1:j2]), tag != "equal"))
-    for text, changed in parts:
-        out.append([text, changed])
-    # add spaces between pieces so the UI can concatenate them
-    return [[t + (" " if i < len(out) - 1 else ""), c] for i, (t, c) in enumerate(out)]
+            # a space after every piece but the last, so the UI can concatenate them
+            if out:
+                out[-1][0] += " "
+            out.append([" ".join(b[j1:j2]), tag != "equal"])
+    return out
 
 
 def anthropic_rewrite(api_key: str, source: str, requirement: str, model: str | None = None, timeout: float = 30) -> str:

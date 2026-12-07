@@ -26,6 +26,10 @@
   import and restore alike — instead of saved as overdue forever and written into a nonsense
   calendar event (Issue #541). Interviews already refuse years outside the same range.
 
+* The Pulse's upcoming interviews are cut on wall-clock time in both engines: a window of N days ends at the same
+  wall time N days on, and an interview is over at its wall-clock end, so a clock change never moves a cutoff by an hour
+  (Issue #1164). Five edge cases around the cutoff and the end time, on 2027's clock-change days and an ordinary day.
+
 * Editing a contact's email to one another contact on the same job uses is refused with the same
   words ("That email is already on <name>") in both engines, and the contact is left unchanged;
   keeping its own email or clearing it still goes through (Issue #483).
@@ -34,6 +38,7 @@ The TypeScript half is skipped when Node is not installed."""
 import datetime as dt, json, os, re, shutil, subprocess, sys, unittest
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
+from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))  # the repo root, so `python3 tests/test_engine_parity.py` runs like `unittest discover`
@@ -174,6 +179,46 @@ const engine=new Engine({app:'jobledger',version:1,jobs,events:[],contacts:[],pr
 const listed=engine.listJobs(false);
 console.log(JSON.stringify({jobs:listed.length,reads,next:listed.filter(j=>j.next_interview).length}));''');
         self.assertEqual(out, {"jobs": 300, "reads": 6000, "next": 0})
+
+
+@unittest.skipUnless(NODE, "needs node")
+class ReplyLabelParity(unittest.TestCase):
+    """Issue #1042: an Offer with a follow-up date reads "Reply due <Day> <n> <Mon>" (or "Reply due today"),
+    and it is due on the pulse once that day has come. Other stages read no reply label."""
+
+    def test_both_engines_name_the_offer_reply_day_the_same_way(self):
+        # CLOCK is 2027-01-15 08:00 UTC; the follow-up days below are relative to it, so the same
+        # expected words hold on both engines whatever the machine's time zone.
+        db = Database()
+        self.addCleanup(db.close)
+        t = Tracker(db, lambda: CLOCK)
+        rows = [("Today Offer", 4, "2027-01-15"), ("Later Offer", 4, "2027-01-19"), ("Overdue Offer", 4, "2027-01-10"),
+                ("Applied Co", 1, "2027-01-15"), ("Screen Co", 2, "2027-01-19"), ("Plain Offer", 4, None)]
+        for company, stage, fu in rows:
+            j = t.add_job({"company": company, "title": "Analyst", "stage": 1, "follow_up_on": fu})
+            if stage != 1:
+                t.move(j["id"], stage)
+        py_labels = {j["company"]: j["reply_label"] for j in t.list_jobs()}
+        py_due = [d["company"] for d in t.pulse()["follow_ups_due"]]
+        out = run_engine(r'''const rows = [["Today Offer",4,"2027-01-15"],["Later Offer",4,"2027-01-19"],["Overdue Offer",4,"2027-01-10"],
+["Applied Co",1,"2027-01-15"],["Screen Co",2,"2027-01-19"],["Plain Offer",4,null]];
+const jobs = rows.map(([company, stage, fu], n) => ({
+id:n+1,company,title:'Analyst',location:'',pay:'',url:'',posted_on:'',description:'',source:'',
+stage,max_stage:stage,closed_reason:null,follow_up_on:fu,stage_changed_at:1800000000,created_at:1800000000,updated_at:1800000000}));
+const { Engine }=__engine;
+const engine=new Engine({app:'jobledger',version:1,jobs,events:[],contacts:[],prep:[],interviews:[],resume:''},{now:()=>1800000000});
+const labels=Object.fromEntries(engine.listJobs(false).map(j=>[j.company, j.reply_label]));
+console.log(JSON.stringify({labels, due: engine.pulse().follow_ups_due.map(d=>d.company)}));''')
+        self.assertEqual(out["labels"], py_labels)
+        self.assertEqual(out["due"], py_due)
+        self.assertEqual(py_labels["Today Offer"], "Reply due today")
+        self.assertEqual(py_labels["Overdue Offer"], "Reply due Sun 10 Jan")
+        self.assertEqual(py_labels["Later Offer"], "Reply due Tue 19 Jan")
+        self.assertIsNone(py_labels["Applied Co"])
+        self.assertIsNone(py_labels["Screen Co"])
+        self.assertIsNone(py_labels["Plain Offer"])
+        # an Offer whose reply day has come is on the pulse; one still ahead is not yet
+        self.assertEqual(py_due, ["Overdue Offer", "Applied Co", "Today Offer"])
 
 
 @unittest.skipUnless(NODE, "needs node")
@@ -750,6 +795,135 @@ class ReminderIcsParity(unittest.TestCase):
         self.assertEqual(starts[2], dt.datetime(2027, 2, 1, 9, 0, tzinfo=dt.timezone.utc))
 
 
+# Issue #1113: (starts_at, minutes, the naive dates the server writes, the same instants in UTC for a viewer in
+# New York, which is UTC-5 in December). The first interview runs past midnight; the second is 600 minutes.
+INTERVIEW_CASES = [
+    ("2026-12-06T23:30", 90, "20261206T233000/20261207T010000", "20261207T043000Z/20261207T060000Z"),
+    ("2026-12-06T09:00", 600, "20261206T090000/20261206T190000", "20261206T140000Z/20261207T000000Z"),
+]
+INTERVIEW_CLOCK = dt.datetime(2026, 12, 1, 12, tzinfo=dt.timezone.utc).timestamp()
+
+
+@unittest.skipUnless(NODE, "needs node")
+class InterviewLinkParity(unittest.TestCase):
+    """Issue #1113: the interview's Google Calendar link and .ics event come out the same from the phone engine
+    and from Python, and the phone's calLink (src/util.ts) turns both into the same UTC instants for the viewer.
+    TZ is pinned to New York so the zone conversion is actually exercised."""
+
+    JOB = {"id": 1, "company": "Acme", "title": "Analyst", "location": "", "pay": "", "url": "https://example.com/job",
+           "posted_on": "", "description": "", "source": "", "stage": 1, "max_stage": 1, "closed_reason": None,
+           "follow_up_on": None, "stage_changed_at": INTERVIEW_CLOCK, "created_at": INTERVIEW_CLOCK, "updated_at": INTERVIEW_CLOCK}
+
+    def _python(self, starts_at, minutes):
+        db = Database()
+        self.addCleanup(db.close)
+        t = Tracker(db, lambda: INTERVIEW_CLOCK, tz=dt.timezone.utc)
+        jid = t.add_job({"company": "Acme", "title": "Analyst", "stage": 1, "url": "https://example.com/job"})["id"]
+        iv = t.add_interview(jid, {"starts_at": starts_at, "minutes": minutes, "label": "Final", "place": "Room 4"})["interviews"][0]
+        return iv["calendar_link"], t.calendar(None, "America/New_York")
+
+    def _engine(self, starts_at, minutes, python_link):
+        iv = {"id": 1, "job_id": 1, "starts_at": starts_at, "minutes": minutes, "label": "Final", "place": "Room 4"}
+        script = (
+            "const { Engine } = __engine;"
+            "const data = { app: 'jobledger', version: 1, jobs: " + json.dumps([self.JOB])
+            + ", events: [], contacts: [], prep: [], interviews: " + json.dumps([iv]) + ", resume: '' };"
+            "const e = new Engine(data, { now: () => " + repr(INTERVIEW_CLOCK) + " });"
+            "const { calLink } = load(" + json.dumps(str(ROOT / "src/util.ts")) + ");"
+            "const link = e.getJob(1).interviews[0].calendar_link;"
+            "console.log(JSON.stringify({ link, phone: calLink(link), phonePython: calLink(" + json.dumps(python_link) + "),"
+            " ics: e.calendar(null) }));"
+        )
+        return run_engine(script, env={**os.environ, "TZ": "America/New_York"})
+
+    def test_both_engines_write_the_same_link_phone_link_and_event(self):
+        for starts_at, minutes, naive, utc in INTERVIEW_CASES:
+            with self.subTest(starts_at=starts_at, minutes=minutes):
+                python_link, python_ics = self._python(starts_at, minutes)
+                engine = self._engine(starts_at, minutes, python_link)
+                self.assertEqual(engine["link"], python_link)
+                self.assertEqual(parse_qs(urlparse(python_link).query)["dates"][0], naive)
+                self.assertEqual(engine["phone"], engine["phonePython"])
+                self.assertEqual(parse_qs(urlparse(engine["phone"]).query)["dates"][0], utc)
+                self.assertEqual(engine["ics"], python_ics)
+
+
+# Issue #1164: the Pulse's upcoming window. Both engines cut it on wall-clock time in New York: a window of
+# N days ends at the same wall time N days on, and an interview is over when its wall-clock end has passed.
+# The 2027 clock changes (spring forward Sun Mar 14 at 02:00, fall back Sun Nov 7 at 02:00) are run directly:
+# a window that spans the change, and a clock placed after it so an interview that starts in the lost or
+# repeated hour is judged. A January day is the ordinary control.
+UPCOMING_TZ = ZoneInfo("America/New_York")
+
+
+def NY(*wall):
+    """A New York wall-clock time as an aware datetime, so .timestamp() is the real instant."""
+    return dt.datetime(*wall, tzinfo=UPCOMING_TZ)
+
+
+UPCOMING_SCENARIOS = [
+    # (label, clock as New York wall time, window in days, extra interviews as (starts_at, minutes, in the window?))
+    ("ordinary", NY(2027, 1, 15, 8, 0), 14, []),
+    ("spring forward, clock before", NY(2027, 3, 14, 1, 0), 1, []),
+    ("spring forward, clock after", NY(2027, 3, 14, 3, 0), 14, [("2027-03-14T01:30", 60, False)]),  # ends 02:30 wall, an hour before 03:00
+    ("fall back, clock before", NY(2027, 11, 7, 0, 30), 1, []),
+    ("fall back, clock after", NY(2027, 11, 7, 3, 0), 14, [("2027-11-07T01:30", 90, True)]),  # ends 03:00 wall, exactly now
+]
+
+
+@unittest.skipUnless(NODE, "needs node")
+class UpcomingWindowParity(unittest.TestCase):
+    """Both engines return the same upcoming interview ids, in the same order, for five edge cases around
+    the window's cutoff and the interview's end time, with a different length on each. Each scenario is
+    run on a clock-change day of 2027 (and on an ordinary day), with TZ pinned to New York on both sides."""
+
+    JOB = {"id": 1, "company": "Acme", "title": "Analyst", "location": "", "pay": "", "url": "", "posted_on": "",
+           "description": "", "source": "", "stage": 1, "max_stage": 1, "closed_reason": None, "follow_up_on": None,
+           "stage_changed_at": 0, "created_at": 0, "updated_at": 0}
+
+    def _python(self, clock, days, interviews):
+        db = Database()
+        self.addCleanup(db.close)
+        t = Tracker(db, lambda: clock.timestamp(), tz=UPCOMING_TZ)
+        jid = t.add_job({"company": "Acme", "title": "Analyst", "stage": 1})["id"]
+        for label, starts_at, minutes in interviews:
+            t.add_interview(jid, {"starts_at": starts_at, "minutes": minutes, "label": label})
+        stored = t.get_job(jid)["interviews"]  # the rows both engines are handed, with the ids Python assigned
+        return [i["id"] for i in t.upcoming_interviews(days=days)], {i["id"]: i["label"] for i in stored}, stored
+
+    def _engine(self, clock, days, stored):
+        rows = [{"id": i["id"], "job_id": 1, "starts_at": i["starts_at"], "minutes": i["minutes"], "label": i["label"], "place": ""}
+                for i in stored]
+        script = (
+            "const { Engine } = __engine;"
+            "const data = { app: 'jobledger', version: 1, jobs: " + json.dumps([self.JOB])
+            + ", events: [], contacts: [], prep: [], interviews: " + json.dumps(rows) + ", resume: '' };"
+            "const e = new Engine(data, { now: () => " + repr(clock.timestamp()) + " });"
+            "console.log(JSON.stringify(e.upcoming(" + str(days) + ").map((i) => i.id)));"
+        )
+        return run_engine(script, env={**os.environ, "TZ": "America/New_York"})
+
+    def test_both_engines_return_the_same_ids_in_the_same_order(self):
+        for label, clock, days, extra in UPCOMING_SCENARIOS:
+            with self.subTest(scenario=label):
+                cutoff = clock + dt.timedelta(days=days)
+                fmt = lambda d: d.strftime("%Y-%m-%dT%H:%M")
+                # The five edge cases: starts on the cutoff, one minute past it, ends exactly now, ended one
+                # minute before now, and a long one still running. Minute lengths: 30, 15, 45, 60, 600.
+                interviews = [
+                    ("on the cutoff", fmt(cutoff), 30),
+                    ("one minute past the cutoff", fmt(cutoff + dt.timedelta(minutes=1)), 15),
+                    ("ends exactly now", fmt(clock - dt.timedelta(minutes=45)), 45),
+                    ("ended a minute before now", fmt(clock - dt.timedelta(minutes=61)), 60),
+                    ("still running", fmt(clock - dt.timedelta(hours=2)), 600),
+                ] + [(f"transition {n}", s, m) for n, (s, m, _) in enumerate(extra)]
+                expect_in = {"on the cutoff", "ends exactly now", "still running"} | {f"transition {n}" for n, (_, _, inside) in enumerate(extra) if inside}
+                python_ids, names, stored = self._python(clock, days, interviews)
+                self.assertEqual(sorted(names[i] for i in python_ids), sorted(expect_in))
+                engine_ids = self._engine(clock, days, stored)
+                self.assertEqual(engine_ids, python_ids)
+
+
 class DateYearMixin:
     """Issue #541's four routes (add, edit, CSV import, restore), driven the same way on each engine,
     so the answers can be compared as plain data. 'ok' means the value went through; anything else
@@ -882,6 +1056,110 @@ class DateYearBoundaryParity(DateYearMixin, unittest.TestCase):
             for value in ACCEPTED_YEARS:
                 for route in DATE_ROUTES:
                     self.assertEqual(python[f"{field}|{value}"][route], "ok", (field, value, route))
+
+
+@unittest.skipUnless(NODE, "needs node")
+class DownloadNamesParity(unittest.TestCase):
+    """Issue #1041: the phone engine names each download the way the server does — the local day it was
+    made, the job count for the backup and spreadsheet, the job id for one follow-up — with a type that
+    matches the file. Both run in UTC, on the clock the other parity tests pin."""
+
+    def test_phone_engine_download_names_match_the_server_names(self):
+        script = r'''
+const e = new __engine.Engine(__engine.emptyData(), { now: () => 1800000000 });
+(async () => {
+  const at = new URLSearchParams(), h = new Headers();
+  const made = await e.handle('POST', '/api/jobs', at, { company: 'Globex', title: 'Clerk', stage: 1 }, h);
+  const id = made.json.id;
+  const names = {};
+  for (const p of ['/api/export.csv', '/api/backup', '/api/calendar.ics', `/api/jobs/${id}/calendar.ics`]) {
+    const r = await e.handle('GET', p, at, null, h);
+    names[p] = { filename: r.filename, type: r.type };
+  }
+  console.log(JSON.stringify({ id, names }));
+})();
+'''
+        out = run_engine(script, env={**os.environ, "TZ": "UTC"})
+        day = "2027-01-15"  # 1800000000 is 08:00 UTC that day
+        self.assertEqual(out["names"]["/api/export.csv"], {"filename": f"jobledger-export-{day}-1job.csv", "type": "text/csv"})
+        self.assertEqual(out["names"]["/api/backup"], {"filename": f"jobledger-backup-{day}-1job.json", "type": "application/json"})
+        self.assertEqual(out["names"]["/api/calendar.ics"], {"filename": f"jobledger-follow-ups-{day}.ics", "type": "text/calendar"})
+        self.assertEqual(out["names"][f"/api/jobs/{out['id']}/calendar.ics"],
+                         {"filename": f"jobledger-follow-up-{out['id']}-{day}.ics", "type": "text/calendar"})
+
+
+class CalendarUidParity(unittest.TestCase):
+    """Calendar UIDs are the stable keys a calendar app uses to update an event on re-import instead of
+    adding a copy. Both engines must write the same UID lines for an unchanged board, export after
+    export, and no UID may carry personal text (company, title) or a random or time-based part."""
+
+    JOB_PATTERN = re.compile(r"^UID:jobledger-(job|interview)-\d+@jobledger\.local$")
+    PERSONAL = ("secret", "hidden", "pilot", "panel")  # the company, title and interview label below
+    # Job 1 has a follow-up; job 2 has only an interview (so it is in the calendar through its interview).
+    JOBS = [("Secret Co", "Pilot Tester", "2027-01-20"), ("Hidden Ltd", "Analyst", None)]
+    INTERVIEW = {"starts_at": "2027-02-01T14:30", "minutes": 60, "label": "Panel", "place": ""}
+
+    @staticmethod
+    def _uids(text):
+        return [line for line in text.split("\r\n") if line.startswith("UID:")]
+
+    def _python_exports(self, clock):
+        db = Database()
+        self.addCleanup(db.close)
+        now = [clock]
+        t = Tracker(db, lambda: now[0], tz=dt.timezone.utc)
+        for company, title, follow in self.JOBS:
+            t.add_job({"company": company, "title": title, "stage": 1, "follow_up_on": follow})
+        t.add_interview(2, self.INTERVIEW)
+        first = t.calendar(None)
+        now[0] = clock + 3 * 3600  # a later export of the same, unchanged board
+        return first, t.calendar(None)
+
+    def _engine_exports(self, clock):
+        jobs = [
+            {"id": i + 1, "company": c, "title": title, "location": "", "pay": "", "url": "", "posted_on": "",
+             "description": "", "source": "", "stage": 1, "max_stage": 1, "closed_reason": None,
+             "follow_up_on": follow, "stage_changed_at": clock, "created_at": clock, "updated_at": clock}
+            for i, (c, title, follow) in enumerate(self.JOBS)
+        ]
+        interviews = [{"id": 1, "job_id": 2, **self.INTERVIEW}]
+        script = (
+            "(() => { const { Engine } = __engine;"
+            "const data = { app: 'jobledger', version: 1, jobs: " + json.dumps(jobs)
+            + ", events: [], contacts: [], prep: [], interviews: " + json.dumps(interviews) + ", resume: '' };"
+            "let clock = " + repr(clock) + ";"
+            "const e = new Engine(data, { now: () => clock });"
+            "const first = e.calendar(null);"
+            "clock += 3 * 3600;"
+            "const second = e.calendar(null);"
+            "console.log(JSON.stringify({ first, second })); })();"
+        )
+        out = run_engine(script, env={**os.environ, "TZ": "UTC"})
+        return out["first"], out["second"]
+
+    def test_unchanged_board_exports_the_same_uids_on_both_engines_every_time(self):
+        py_first, py_second = self._python_exports(CLOCK)
+        eng_first, eng_second = self._engine_exports(CLOCK)
+        py_uids = self._uids(py_first)
+        self.assertEqual(py_uids, self._uids(py_second), "Python re-export changed a UID")
+        self.assertEqual(self._uids(eng_first), self._uids(eng_second), "phone re-export changed a UID")
+        self.assertEqual(self._uids(eng_first), py_uids, "phone and Python UIDs differ")
+        self.assertEqual(py_uids, ["UID:jobledger-job-1@jobledger.local", "UID:jobledger-interview-1@jobledger.local"])
+
+    def test_job_and_interview_uids_differ(self):
+        uids = self._uids(self._python_exports(CLOCK)[0])
+        self.assertEqual(len(uids), 2)
+        self.assertNotEqual(uids[0], uids[1])
+        self.assertTrue(uids[0].startswith("UID:jobledger-job-") and uids[1].startswith("UID:jobledger-interview-"))
+
+    def test_no_uid_carries_personal_text_or_a_random_or_time_part(self):
+        python = self._uids(self._python_exports(CLOCK)[0]) + self._uids(self._python_exports(CLOCK)[1])
+        phone = self._uids(self._engine_exports(CLOCK)[0])
+        for uid in python + phone:
+            with self.subTest(uid=uid):
+                self.assertRegex(uid, self.JOB_PATTERN)
+                for word in self.PERSONAL:
+                    self.assertNotIn(word, uid.lower())
 
 
 if __name__ == "__main__":

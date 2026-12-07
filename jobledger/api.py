@@ -4,8 +4,10 @@ from __future__ import annotations
 import contextlib
 import hmac
 import json
+import math
 import os
 import time
+from collections import OrderedDict
 from pathlib import Path
 from typing import Callable, Iterable, Optional
 from urllib.parse import urlsplit
@@ -23,7 +25,56 @@ from .service import NotFound, Tracker, ValidationError
 
 MAX_BODY = 5_000_000
 LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+class TooLarge(Exception):
+    """A request body over MAX_BODY. Its own type so it answers 413, not the 400 of other validation errors."""
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+# Wrong tokens: a client address that gets FAILED_TOKEN_LIMIT of them within FAILED_TOKEN_WINDOW seconds is refused
+# with 429 until its oldest one ages out (issue #1272). The table holds at most MAX_FAILURE_ADDRESSES addresses.
+FAILED_TOKEN_LIMIT = 5
+FAILED_TOKEN_WINDOW = 60
+MAX_FAILURE_ADDRESSES = 1000
+RATE_LIMITED = "Too many wrong tokens from this address. Wait a minute, then try again."
+
+
+class FailureLog:
+    """Wrong bearer tokens per client address, kept in memory. A refused (429) request is not recorded again,
+    so the wait is never extended by continued guessing."""
+
+    def __init__(self, clock: Callable[[], float], limit: int = FAILED_TOKEN_LIMIT,
+                 window: float = FAILED_TOKEN_WINDOW, max_addresses: int = MAX_FAILURE_ADDRESSES):
+        self.clock, self.limit, self.window, self.max_addresses = clock, limit, window, max_addresses
+        # Address -> times of its recent failures, least recently failed first, so the front is what gets forgotten.
+        self.times: OrderedDict[str, list[float]] = OrderedDict()
+
+    def _recent(self, address: str) -> list[float]:
+        now = self.clock()
+        recent = [t for t in self.times.get(address, []) if now - t < self.window]
+        if recent:
+            self.times[address] = recent
+        else:
+            self.times.pop(address, None)
+        return recent
+
+    def retry_in(self, address: str) -> float:
+        """Seconds until this address may try again, or 0 if it may now."""
+        recent = self._recent(address)
+        if len(recent) < self.limit:
+            return 0
+        # Allowed again once enough of its failures have aged out to drop below the limit.
+        return recent[-self.limit] + self.window - self.clock()
+
+    def failed(self, address: str) -> None:
+        recent = self._recent(address)
+        if address not in self.times and len(self.times) >= self.max_addresses:
+            self.times.popitem(last=False)
+        self.times[address] = recent + [self.clock()]
+        self.times.move_to_end(address)
+
+    def succeeded(self, address: str) -> None:
+        """A right token clears only that address's own record; other addresses are untouched."""
+        self.times.pop(address, None)
 
 
 def _hostname(value: str) -> str:
@@ -50,8 +101,10 @@ def make_app(db_path: str = ":memory:", token: Optional[str] = None, static_dir:
     allowed_hosts = LOOPBACK | {h.strip().lower() for h in hosts if h.strip()}
     index = Path(static_dir or Path(__file__).resolve().parent.parent / "dist") / "index.html"
 
-    def err(msg: str, status: int) -> JSONResponse:
-        return JSONResponse({"error": msg}, status_code=status)
+    failures = FailureLog(clock)
+
+    def err(msg: str, status: int, headers: Optional[dict] = None) -> JSONResponse:
+        return JSONResponse({"error": msg}, status_code=status, headers=headers)
 
     def authed(req: Request) -> bool:
         if not token:
@@ -79,9 +132,18 @@ def make_app(db_path: str = ":memory:", token: Optional[str] = None, static_dir:
         return None
 
     async def body(req: Request):
-        raw = await req.body()
-        if len(raw) > MAX_BODY:
-            raise ValidationError("Request is too large")
+        # Refuse on the declared size before reading anything, then count a streamed body as it arrives,
+        # so an oversized upload is never buffered whole.
+        declared = req.headers.get("content-length", "")
+        if declared.isdigit() and int(declared) > MAX_BODY:
+            raise TooLarge()
+        chunks, size = [], 0
+        async for chunk in req.stream():
+            size += len(chunk)
+            if size > MAX_BODY:
+                raise TooLarge()
+            chunks.append(chunk)
+        raw = b"".join(chunks)
         # A plain HTML form or a no-cors fetch cannot send this type, so this also blocks cross-site writes.
         if raw and req.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
             raise ValidationError("Request body must be sent as application/json")
@@ -96,10 +158,19 @@ def make_app(db_path: str = ":memory:", token: Optional[str] = None, static_dir:
             why = foreign(req)
             if why:
                 return err(why, 403)
+            # Checked before the token, so even a right guess is refused while the address is locked out.
+            client = req.client.host if req.client else ""
+            wait = failures.retry_in(client)
+            if wait:
+                return err(RATE_LIMITED, 429, {"Retry-After": str(math.ceil(wait))})
             if not authed(req):
+                failures.failed(client)
                 return err("A valid token is required", 401)
+            failures.succeeded(client)
             try:
                 return await fn(req)
+            except TooLarge:
+                return err("Request is too large", 413)
             except ValidationError as e:
                 return err(str(e), 400)
             except NotFound:
@@ -154,7 +225,8 @@ def make_app(db_path: str = ":memory:", token: Optional[str] = None, static_dir:
         d = await body(req)
         url = d.get("url") if isinstance(d, dict) else None
         try:
-            # urllib blocks, so run it in a worker thread and keep the server responsive
+            # urllib blocks, so run it in a worker thread and keep the server responsive (as the slow tracker
+            # calls below do, issue #1153; Tracker serialises on db.lock and the connection allows other threads)
             r = await run_in_threadpool(read_posting or posting.from_url, url)
         except posting.PostingError as e:
             raise ValidationError(str(e)) from None
@@ -169,32 +241,33 @@ def make_app(db_path: str = ":memory:", token: Optional[str] = None, static_dir:
         return JSONResponse(tracker.update_interview(jid(req), sub(req), await body(req)))
 
     async def search(req):
-        return JSONResponse({"ids": tracker.search(req.query_params.get("q", ""))})
+        return JSONResponse({"ids": await run_in_threadpool(tracker.search, req.query_params.get("q", ""))})
 
     def ics(text: str, name: str) -> Response:
         return Response(text, media_type="text/calendar; charset=utf-8",
                         headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
     async def job_calendar(req):
-        return ics(tracker.calendar(jid(req), req.query_params.get("tz")), f"jobledger-follow-up-{jid(req)}.ics")
+        return ics(tracker.calendar(jid(req), req.query_params.get("tz")), tracker.calendar_filename(jid(req)))
 
     async def all_calendar(req):
-        return ics(tracker.calendar(None, req.query_params.get("tz")), "jobledger-follow-ups.ics")
+        return ics(tracker.calendar(None, req.query_params.get("tz")), tracker.calendar_filename(None))
 
     async def pulse(req):
-        return JSONResponse(tracker.pulse())
+        return JSONResponse(await run_in_threadpool(tracker.pulse))
 
     # Issue #411: the header names the file the way the app saves it (the local day and the job count),
     # so a download taken with curl or a link lands under the same name as one taken in the page.
     async def export_csv(req):
-        return PlainTextResponse(tracker.export_csv(), media_type="text/csv",
-                                 headers={"Content-Disposition": f'attachment; filename="{tracker.export_filename()}"'})
+        text, name = await run_in_threadpool(lambda: (tracker.export_csv(), tracker.export_filename()))
+        return PlainTextResponse(text, media_type="text/csv", headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
     async def backup(req):
-        return JSONResponse(tracker.backup(), headers={"Content-Disposition": f'attachment; filename="{tracker.backup_filename()}"'})
+        snap, name = await run_in_threadpool(lambda: (tracker.backup(), tracker.backup_filename()))
+        return JSONResponse(snap, headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
     async def restore(req):
-        return JSONResponse(tracker.restore(await body(req)))
+        return JSONResponse(await run_in_threadpool(tracker.restore, await body(req)))
 
     def sub(req) -> int:
         try:
@@ -225,7 +298,8 @@ def make_app(db_path: str = ":memory:", token: Optional[str] = None, static_dir:
 
     async def import_csv(req):
         d = await body(req)
-        return JSONResponse(tracker.import_csv(d.get("csv") if isinstance(d, dict) else None), status_code=201)
+        return JSONResponse(await run_in_threadpool(tracker.import_csv, d.get("csv") if isinstance(d, dict) else None),
+                            status_code=201)
 
     async def rewrite_line(req):
         key = req.headers.get("x-anthropic-key", "").strip()

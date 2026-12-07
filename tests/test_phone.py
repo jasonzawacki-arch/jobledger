@@ -1,6 +1,6 @@
 """Browser tests for the phone app (dist/app, served as plain static files with no JobLedger server) and the
 demo preview. Skipped when Playwright or the built files are missing."""
-import functools, http.server, json, os, shutil, sys, tempfile, threading, time, unittest
+import functools, http.server, json, os, re, shutil, sys, tempfile, threading, time, unittest
 import struct
 from datetime import datetime, timezone
 from pathlib import Path
@@ -9,10 +9,10 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 APP = ROOT / "dist" / "app"
 SW = ROOT / "src" / "pwa" / "sw-phone.js"
-try:
-    from playwright.sync_api import sync_playwright
-except ImportError:  # pragma: no cover
-    sync_playwright = None
+SHELL = ROOT / "src" / "pwa" / "sw.js"
+MANIFEST = ROOT / "src" / "pwa" / "manifest.webmanifest"
+TEMPLATE = ROOT / "src" / "index.template.html"
+from tests._browser import browser_required, sync_playwright
 
 from jobledger.db import Database
 from jobledger.service import Tracker
@@ -54,6 +54,22 @@ class ServiceWorkerSource(unittest.TestCase):
         self.assertIn("const FILES = ['./', './index.html', './manifest.webmanifest', './icon-192.png', "
                       "'./icon-512.png', './icon-maskable-512.png'];",
                       src)
+
+    def test_precache_covers_every_file_the_page_needs(self):
+        # Issue #1253: the page's manifest, icon link and manifest icons must all be in the install list,
+        # or a first offline launch has no copy of them. Read from source, so it needs no build.
+        install = set(re.findall(r"'([^']+)'", re.search(r"const FILES = \[([^\]]*)\]", SW.read_text()).group(1)))
+        page = TEMPLATE.read_text()
+        needed = {"./", "./index.html"}
+        needed |= {"./" + href for href in re.findall(r'<link rel="(?:manifest|icon)" href="([^"]+)"', page)}
+        needed |= {"./" + icon["src"] for icon in json.loads(MANIFEST.read_text())["icons"]}
+        self.assertFalse(needed - install, f"the page needs files that are not precached: {sorted(needed - install)}")
+
+    def test_shell_worker_precaches_the_app_root(self):
+        # The server's worker keeps the one page it serves ("/") so it opens when the server is unreachable.
+        src = SHELL.read_text()
+        self.assertIn("const CACHE = 'jobledger-shell-__V__';", src)
+        self.assertIn("c.add('/')", src)
 
 
 class BuiltManifest(unittest.TestCase):
@@ -141,7 +157,74 @@ class ServiceWorkerInstall(unittest.TestCase):
         self.assertFalse(out["oldCacheKept"])  # activate deletes the previous version's cache
 
 
-@unittest.skipUnless(sync_playwright and (APP / "index.html").exists(), "needs playwright and `npm run build`")
+@browser_required(APP / "index.html")
+class OfflineLaunch(unittest.TestCase):
+    """Issue #1253: the phone app opens with the network off, and a new build replaces the old cache."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.pw = sync_playwright().start()
+        cls.browser = cls.pw.chromium.launch(executable_path=os.environ.get("CHROMIUM") or None)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.browser.close(); cls.pw.stop()
+
+    def setUp(self):
+        # A private copy of the build, so the build-swap test can rewrite its worker without touching dist/.
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.app = Path(folder.name) / "app"
+        shutil.copytree(APP, self.app)
+        self.site = Static(self.app)
+        self.addCleanup(self.site.stop)
+        self.ctx = self.browser.new_context(viewport={"width": 390, "height": 844}, service_workers="allow")
+        self.addCleanup(self.ctx.close)
+        # The launch update check reads the public releases feed; an empty feed keeps it silent, and it is
+        # the only request the page makes outside its own files.
+        self.ctx.route(re.compile(r"api\.github\.com/"),
+                       lambda route: route.fulfill(status=200, content_type="application/json", body="[]"))
+
+    def wait_for_control(self, pg):
+        # The worker takes over the page only after install has cached the app, so going offline first would prove nothing.
+        pg.wait_for_function("() => !!navigator.serviceWorker.controller")
+
+    def cache_names(self, pg):
+        return pg.evaluate("async () => (await caches.keys()).filter((k) => k.startsWith('jobledger-app-'))")
+
+    def test_board_renders_offline_after_one_online_load(self):
+        pg = self.ctx.new_page()
+        errors = []
+        pg.on("pageerror", lambda e: errors.append(str(e)))
+        pg.goto(self.site.base)
+        pg.wait_for_selector(".board")
+        self.wait_for_control(pg)
+        failed = []
+        pg.on("requestfailed", lambda r: failed.append(r.url))
+        self.ctx.set_offline(True)
+        pg.reload()
+        pg.wait_for_selector(".board", timeout=5000)
+        self.assertEqual(failed, [], "an offline launch must not fail any request")
+        self.assertEqual(errors, [])
+
+    def test_new_build_deletes_the_old_cache(self):
+        pg = self.ctx.new_page()
+        pg.goto(self.site.base)
+        pg.wait_for_selector(".board")
+        self.wait_for_control(pg)
+        [old] = self.cache_names(pg)
+        # A new build is a worker whose cache name carries the new build id; its bytes differ, so it installs and activates.
+        worker = self.app / "sw.js"
+        new = old + "-next"
+        worker.write_text(worker.read_text().replace(f"'{old}'", f"'{new}'", 1))
+        pg.reload()
+        deadline = time.monotonic() + 10
+        while self.cache_names(pg) != [new] and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertEqual(self.cache_names(pg), [new], "activate must delete the previous build's cache")
+
+
+@browser_required(APP / "index.html")
 class Phone(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -687,6 +770,55 @@ class Phone(unittest.TestCase):
         finally:
             srv.stop()
 
+    def test_job_deleted_on_the_server_says_so_on_the_phone(self):
+        # Issue #1192: the phone talks to a real server here, so a delete made through the API behind
+        # the page's back is the same stale-view case the server build has.
+        from tests.test_api import Server
+        site = self.site.base.rstrip("/")
+        srv = Server(token="pw", origins=[site])
+        try:
+            pg = self.open()
+            pg.evaluate("([url]) => { localStorage.setItem('jobledger.server', url); localStorage.setItem('jobledger.token', 'pw'); }", [srv.base])
+            self.ctx.unroute("**/api/**")  # this test talks to a real server on purpose
+            pg.reload()
+            pg.wait_for_selector(".board")
+            self.add(pg, "Gone Co", "Analyst")
+            pg.click(".card >> text=Gone Co")
+            pg.wait_for_selector(".hero h2")
+            job_id = next(x["id"] for x in json.loads(srv.call("GET", "/api/jobs", token="pw")[1]) if x["company"] == "Gone Co")
+            self.assertEqual(srv.call("DELETE", "/api/jobs/%d" % job_id, token="pw")[0], 204)
+            pg.evaluate("window.dispatchEvent(new Event('jobledger:data'))")
+            pg.wait_for_selector(".board")
+            pg.wait_for_selector("#toast >> text=That job is gone.")
+            self.assertEqual(pg.locator(".hero h2").count(), 0)
+            self.assertEqual(self.errors, [])
+        finally:
+            srv.stop()
+
+    def test_note_on_a_job_deleted_on_the_server_says_it_is_gone(self):
+        # Issue #1192: the stale phone view answers a save with the plain sentence, not a raw 404.
+        from tests.test_api import Server
+        site = self.site.base.rstrip("/")
+        srv = Server(token="pw", origins=[site])
+        try:
+            pg = self.open()
+            pg.evaluate("([url]) => { localStorage.setItem('jobledger.server', url); localStorage.setItem('jobledger.token', 'pw'); }", [srv.base])
+            self.ctx.unroute("**/api/**")  # this test talks to a real server on purpose
+            pg.reload()
+            pg.wait_for_selector(".board")
+            self.add(pg, "Gone Co", "Analyst")
+            pg.click(".card >> text=Gone Co")
+            pg.wait_for_selector(".hero h2")
+            job_id = next(x["id"] for x in json.loads(srv.call("GET", "/api/jobs", token="pw")[1]) if x["company"] == "Gone Co")
+            self.assertEqual(srv.call("DELETE", "/api/jobs/%d" % job_id, token="pw")[0], 204)
+            pg.fill("[data-note-form] textarea[name=text]", "Called them")
+            pg.click("[data-note-form] button")
+            pg.wait_for_selector("#toast >> text=That job is gone.")
+            self.assertNotIn("Not found", pg.inner_text("#toast"))
+            self.assertEqual(self.errors, [])
+        finally:
+            srv.stop()
+
     def test_hosted_demo_leaves_the_app_alone(self):
         if not (APP / "demo" / "index.html").exists():
             self.skipTest("run python preview/build_preview.py")
@@ -936,7 +1068,7 @@ class Phone(unittest.TestCase):
         self.assertEqual(self.errors, [])
 
 
-@unittest.skipUnless(sync_playwright and (ROOT / "dist" / "preview.html").exists(), "needs playwright and the preview build")
+@browser_required(ROOT / "dist" / "preview.html")
 class Demo(unittest.TestCase):
     def test_demo_runs_from_a_single_file(self):
         html = (ROOT / "dist" / "preview.html").read_text()

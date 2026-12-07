@@ -1,7 +1,8 @@
 import { api, ApiError, getAiKey, getToken, setAiKey, setToken } from './api';
+import { calendarName, downloadName } from './engine/local';
 import { dataKept } from './engine/store';
 import { FREE_JOB_CAP, isPro, restoreGateMessage } from './pro';
-import { CLOSED_LABEL, Job, Match, Pulse, Rewrite, SOURCES, STAGES } from './types';
+import { CLOSED_LABEL, Interview, Job, Match, Pulse, Rewrite, SOURCES, STAGES } from './types';
 import { checkForUpdate, snoozeVersion, ReleaseInfo } from './update';
 import { calLink, contactedAgo, esc, fullDate, haptic, userTimeZone, isoDay, MONTHS_SHORT, plural, safeUrl, shortDate, tile, whenLocal } from './util';
 
@@ -38,13 +39,13 @@ interface State {
   resumeDraft: boolean;
   showClosed: boolean; form: 'add' | 'edit' | null; confirmDelete: boolean; pendingRestore: any | null; confirmErase: boolean;
   needToken: boolean; error: string; importError: string; loaded: boolean; moveMenu: number | null; boardStage: number | null;
-  rewrites: Record<string, Rewrite | 'busy'>; draft: boolean;
+  rewrites: Record<string, Rewrite | 'busy'>; draft: boolean; editInterview: number | null;
   query: string; hits: Set<number> | null; whereError: boolean;
   duplicateContact: { id: number; name: string } | null;
 }
 const S: State = {
   view: 'board', jobs: [], sel: null, detail: null, pulse: null, match: null, resume: '', resumeDraft: false, showClosed: false, form: null,
-  confirmDelete: false, pendingRestore: null, confirmErase: false, needToken: false, error: '', importError: '', loaded: false, moveMenu: null, boardStage: null, rewrites: {}, draft: false,
+  confirmDelete: false, pendingRestore: null, confirmErase: false, needToken: false, error: '', importError: '', loaded: false, moveMenu: null, boardStage: null, rewrites: {}, draft: false, editInterview: null,
   query: '', hits: null, whereError: false, duplicateContact: null,
 };
 /* ---------- Issue #76: the board's how-to hint collapses after the first card open or move ---------- */
@@ -128,15 +129,6 @@ const plusDaysIso = (days: number): string => {
   t.setDate(t.getDate() + days);
   return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
 };
-/** Issue #411: the name a download saves as. It carries the day the file was made — the viewer's
- *  own local day, not UTC's — and how many jobs it holds, closed ones included: a second backup
- *  never lands as "jobledger-backup (1).json" with nobody able to tell which is newest when
- *  restoring on a new phone, and one job reads "1job". Mirrors download_name() in
- *  jobledger/service.py; change the two together. */
-function downloadName(kind: 'backup' | 'export', day: string, jobs: number): string {
-  const ext = kind === 'backup' ? 'json' : 'csv';
-  return `jobledger-${kind}-${day}-${jobs}job${jobs === 1 ? '' : 's'}.${ext}`;
-}
 /* Issue #488: which backup a chosen file is, before it replaces everything. Three similar files on a
    phone are indistinguishable by name, and the person is deciding whether this is yesterday's backup
    or an old one. The file's own exported_at (epoch seconds, written by both the phone engine's
@@ -239,11 +231,21 @@ async function guard<T>(fn: () => Promise<T>): Promise<T | undefined> {
     return await fn();
   } catch (e) {
     if (e instanceof ApiError && e.status === 401) { S.needToken = true; render(); return undefined; }
+    // Issue #1192: the job this view shows was deleted (here or on another device) before the request ran.
+    if (e instanceof ApiError && e.status === 404 && S.sel !== null) { clearGoneJob(); render(); return undefined; }
     S.error = e instanceof Error ? e.message : String(e);
     toast(S.error);
     render();
     return undefined;
   }
+}
+/* Issue #1192: the job this view shows is gone. Drop the stale selection and its detail, go to the
+   board and say so in one line. The caller renders. */
+function clearGoneJob(): void {
+  S.sel = null; S.detail = null; S.match = null; S.confirmDelete = false; S.form = null; S.moveMenu = null;
+  if (S.view === 'job') S.view = 'board';
+  S.error = '';
+  toast('That job is gone.');
 }
 async function refresh(): Promise<void> {
   const q = S.query.trim();
@@ -253,7 +255,7 @@ async function refresh(): Promise<void> {
   S.loaded = true;
   if (q === S.query.trim()) S.hits = hits ? new Set(hits.ids) : null;
   if (S.sel !== null) {
-    if (!jobs.some((j) => j.id === S.sel)) { S.sel = null; S.detail = null; S.match = null; if (S.view === 'job') S.view = 'board'; }
+    if (!jobs.some((j) => j.id === S.sel)) clearGoneJob();
     else [S.detail, S.match] = await Promise.all([api.job(S.sel), api.match(S.sel)]);
   }
 }
@@ -287,7 +289,11 @@ function renderStrip(): void {
   // Req. 12 (U-2) + Issue #140: at phone widths the strip is the board's stage switch, and
   // aria-pressed marks the stage on screen (data-jump handled in the click/keydown listeners below).
   const cur = boardStageNow();
-  stripEl.innerHTML = STAGES.map((n, i) => `<div style="--c:${stColor(i)}" data-jump="${i}" role="button" tabindex="0" aria-pressed="${cur === i}" aria-label="Show the ${n} column"><span>${n}</span><b>${active().filter((j) => j.stage === i).length}</b></div>`).join('');
+  // Issue #1029: the name carries the same count the tile shows ("Applied, 3 jobs").
+  stripEl.innerHTML = STAGES.map((n, i) => {
+    const count = active().filter((j) => j.stage === i).length;
+    return `<div style="--c:${stColor(i)}" data-jump="${i}" role="button" tabindex="0" aria-pressed="${cur === i}" aria-label="${n}, ${plural(count, 'job')}"><span>${n}</span><b>${count}</b></div>`;
+  }).join('');
 }
 // Req. 12 (U-2): scroll the board's stage column into view; a no-op when the board
 // is not on screen or all columns already fit (wide layouts).
@@ -309,6 +315,7 @@ function selectStage(i: number): void {
 }
 function card(j: Job, draggable: boolean): string {
   const tag = j.closed_reason ? `<span class="pill">${CLOSED_LABEL[j.closed_reason]}</span>`
+    : j.reply_label ? `<span class="pill warn">${esc(j.reply_label)}</span>`
     : j.next_interview ? `<span class="pill good" title="Next interview">${esc(whenLocal(j.next_interview))}</span>`
     : j.follow_up_due ? '<span class="pill warn">Follow-up due</span>' : '';
   const body = `<button class="cardbody" data-open="${j.id}" aria-label="Open ${esc(j.company)}, ${esc(j.title)}"><span class="ch">${tile(j.company, j.id)}<span><b>${esc(j.company)}</b><small>${esc(j.title)}</small></span></span>
@@ -404,7 +411,7 @@ function jobForm(j: Job | null): string {
       <label class="f">Where you found it<input name="source" maxlength="80" list="sources" enterkeyhint="done" placeholder="LinkedIn, referral…" value="${j ? v('source') : esc(defaults?.source ?? '')}"><datalist id="sources">${SOURCES.map((x) => `<option value="${esc(x)}">`).join('')}</datalist></label>
       ${j ? '' : `<label class="f">Starting stage<select name="stage">${STAGES.slice(0, 2).map((n, i) => `<option value="${i}"${i === defaults?.stage ? ' selected' : ''}>${n}</option>`).join('')}</select></label>`}
     </div>
-    <label class="f">Posting text or notes about the role<textarea name="description" maxlength="60000">${v('description')}</textarea></label>
+    <label class="f">Posting text or notes about the role<textarea name="description" maxlength="60000" spellcheck="false">${v('description')}</textarea></label>
     ${MODE === 'server' ? '' : `<div class="btns" style="margin-top:-6px"><button class="btn" type="button" data-paste-posting>Paste from clipboard</button></div><p class="hint" style="margin:0 0 10px">On the phone app, paste the posting text — matching runs on it.</p>`}
     ${S.error ? `<p class="err" role="alert">${esc(S.error)}</p>` : ''}
     <div class="btns"><button class="btn pri" type="submit">${j ? 'Save changes' : 'Add job'}</button><button class="btn" type="button" data-cancel-form>Cancel</button></div></form>`;
@@ -428,22 +435,39 @@ function contactsPanel(j: Job): string {
       <label class="f">Email<input name="email" type="email" maxlength="200"></label><label class="f">Last contacted<input name="last_contacted_on" type="date"></label>
       <div class="btns" style="grid-column:1/-1"><button class="btn pri" type="submit">Add person</button></div></form></section>`;
 }
+/** The Length steps the interview form offers. Issue #467: the form also carries a stored value that
+ *  is not one of these, so a 75-minute interview made by an import or the API keeps its 75 instead
+ *  of silently becoming the nearest step when it is edited. */
+const INTERVIEW_LENGTHS = [30, 45, 60, 90, 120];
+/** Issue #467: one form serves Add and Edit, so an interview that moved is changed rather than
+ *  removed and retyped — the timeline event and the .ics UID stay put. With an interview it holds
+ *  that interview's own values and saves through PATCH /interviews/:id; without one it is the Add
+ *  form, unchanged, with the next weekday at 10:00 and 45 minutes. */
+function interviewForm(iv: Interview | null): string {
+  const minutes = iv ? iv.minutes : 45;
+  const steps = INTERVIEW_LENGTHS.includes(minutes) ? INTERVIEW_LENGTHS : [...INTERVIEW_LENGTHS, minutes].sort((a, b) => a - b);
+  return `<form data-interview-form${iv ? ` data-interview-edit="${iv.id}"` : ''} class="grid2"><label class="f">Date and time<input name="starts_at" type="datetime-local" required value="${esc(iv ? iv.starts_at.slice(0, 16) : nextInterviewAt())}"></label>
+      <label class="f">Length<select name="minutes">${steps.map((m) => `<option value="${m}"${m === minutes ? ' selected' : ''}>${m} min</option>`).join('')}</select></label>
+      <label class="f">What<input name="label" maxlength="120" placeholder="Phone screen with Dana" value="${esc(iv ? iv.label : '')}"></label>
+      <label class="f">Where<input name="place" maxlength="300" placeholder="Video link or address" value="${esc(iv ? iv.place : '')}"></label>
+      <div class="btns" style="grid-column:1/-1"><button class="btn pri" type="submit">${iv ? 'Save' : 'Add interview'}</button>${iv ? '<button class="btn" type="button" data-cancel-interview>Cancel</button>' : ''}</div></form>`;
+}
 function interviewsPanel(j: Job): string {
   const today = todayIso();
+  const editing = S.editInterview !== null && (j.interviews ?? []).some((iv) => iv.id === S.editInterview);
   const list = (j.interviews ?? []).map((iv) => {
+    if (editing && iv.id === S.editInterview) return `<div class="fu" data-interview-row="${iv.id}">${interviewForm(iv)}</div>`;
     const place = iv.place ? (safeUrl(iv.place) ? `<a class="job-link" href="${esc(iv.place)}" target="_blank" rel="noopener noreferrer">Join link</a>` : esc(iv.place)) : '';
     const cal = !iv.past && calLink(iv.calendar_link) ? `<a class="btn" href="${esc(calLink(iv.calendar_link))}" target="_blank" rel="noopener noreferrer">Add to Google Calendar</a>` : '';
     const nudge = iv.past && !j.closed_reason && (!j.follow_up_on || j.follow_up_on <= today)
       ? '<button class="btn" data-follow-up-tomorrow>Set follow-up for tomorrow</button>' : '';
+    // Issue #467: a moved interview is the most common change, so it gets its own button instead
+    // of Remove-and-retype, which would drop the timeline event and reset the calendar UID.
     return `<div class="fu${iv.past ? ' past' : ''}"><span><b>${esc(iv.label || 'Interview')}</b><br><small class="mute">${esc(whenLocal(iv.starts_at))} · ${iv.minutes} min${place ? ' · ' + place : ''}${iv.past ? ' · done' : ''}</small></span>
-      <span class="btns">${nudge}${cal}<button class="btn danger" data-del-interview="${iv.id}" aria-label="Remove ${esc(iv.label || 'interview')}">Remove</button></span></div>`;
+      <span class="btns">${nudge}${cal}<button class="btn" data-edit-interview="${iv.id}" aria-label="Edit ${esc(iv.label || 'interview')}">Edit</button><button class="btn danger" data-del-interview="${iv.id}" aria-label="Remove ${esc(iv.label || 'interview')}">Remove</button></span></div>`;
   }).join('');
   return `<section class="panel"><h3>Interviews</h3>${list || '<div class="empty">No interviews scheduled yet.</div>'}
-    <form data-interview-form class="grid2"><label class="f">Date and time<input name="starts_at" type="datetime-local" required value="${esc(nextInterviewAt())}"></label>
-      <label class="f">Length<select name="minutes">${[30, 45, 60, 90, 120].map((m) => `<option value="${m}" ${m === 45 ? 'selected' : ''}>${m} min</option>`).join('')}</select></label>
-      <label class="f">What<input name="label" maxlength="120" placeholder="Phone screen with Dana"></label>
-      <label class="f">Where<input name="place" maxlength="300" placeholder="Video link or address"></label>
-      <div class="btns" style="grid-column:1/-1"><button class="btn pri" type="submit">Add interview</button></div></form>
+    ${editing ? '' : interviewForm(null)}
     <span class="mute" style="font-size:12.5px">While an interview is coming up, this job is not flagged for a follow-up. The Data tab's calendar file includes interviews, with an alert an hour before.</span></section>`;
 }
 function prepPanel(j: Job): string {
@@ -469,7 +493,7 @@ function draftPanel(j: Job): string {
   if (!S.draft) return '<div class="btns"><button class="btn" data-draft>Draft follow-up email</button></div>';
   const d = draftText(j);
   const mail = `mailto:${encodeURIComponent(d.to).replace('%40', '@')}?subject=${encodeURIComponent(d.subject)}&body=${encodeURIComponent(d.body)}`;
-  return `<div class="sug"><label class="f">Subject<input data-draft-subject value="${esc(d.subject)}"></label><label class="f">Message<textarea data-draft-body rows="8">${esc(d.body)}</textarea></label>
+  return `<div class="sug"><label class="f">Subject<input data-draft-subject value="${esc(d.subject)}"></label><label class="f">Message<textarea data-draft-body rows="8" spellcheck="false">${esc(d.body)}</textarea></label>
     <div class="btns"><button class="btn pri" data-copy-draft>Copy to clipboard</button><a class="btn job-link" href="${esc(mail)}">Open in email app</a><button class="btn" data-draft-close>Close</button></div>
     <span class="mute" style="font-size:12.5px">A plain template. Edit it, then copy it or open it in your email app. Nothing is sent from here.</span></div>`;
 }
@@ -529,7 +553,7 @@ function jobView(): string {
   ${matchPanel()}
   <div class="bench">
     <section class="panel"><h3>Follow-up</h3>
-      <p class="hint" style="margin:0">${j.closed_reason ? 'Closed jobs are never flagged.' : j.stage === 4 ? 'Offers are not flagged. Take your time.' : j.follow_up_on ? 'You set a date. It is flagged once that day arrives.' : `Without a date, applied-to-interview jobs are flagged after ${S.pulse?.stale_days ?? 10} idle days. You have been quiet for ${plural(j.idle_days, 'day')}.`}</p>
+      <p class="hint" style="margin:0">${j.closed_reason ? 'Closed jobs are never flagged.' : j.stage === 4 ? (j.follow_up_on ? 'Your reply date. It is flagged once that day arrives.' : 'Offers are not flagged unless you set a reply date.') : j.follow_up_on ? 'You set a date. It is flagged once that day arrives.' : `Without a date, applied-to-interview jobs are flagged after ${S.pulse?.stale_days ?? 10} idle days. You have been quiet for ${plural(j.idle_days, 'day')}.`}</p>
       <div class="btns"><label class="f" style="flex:1;min-width:150px"><span class="sr">Follow-up date</span><input type="date" data-fu value="${esc(j.follow_up_on ?? '')}" ${j.closed_reason ? 'disabled' : ''}></label>${j.follow_up_on ? '<button class="btn" data-fu-clear>Clear date</button>' : ''}</div>
       ${reminderPanel(j)}
       ${draftPanel(j)}
@@ -538,7 +562,7 @@ function jobView(): string {
       ${del}
     </section>
     <section class="panel"><h3>History and notes</h3>
-      <form data-note-form class="btns" style="flex-wrap:nowrap;align-items:flex-end"><label class="f" style="flex:1"><span class="sr">New note</span><textarea name="text" rows="2" maxlength="2000" placeholder="Add a note: who you spoke to, what comes next"></textarea></label><button class="btn pri" type="submit">Add note</button></form>
+      <form data-note-form class="btns" style="flex-wrap:nowrap;align-items:flex-end"><label class="f" style="flex:1"><span class="sr">New note</span><textarea name="text" rows="2" maxlength="2000" spellcheck="false" placeholder="Add a note: who you spoke to, what comes next"></textarea></label><button class="btn pri" type="submit">Add note</button></form>
       <ul class="tl">${events}</ul>
     </section>
   </div>
@@ -589,7 +613,7 @@ function pulseView(): string {
   if (!p) return '';
   const max = Math.max(...p.reached, 1);
   const closedTotal = p.closed.rejected + p.closed.withdrawn + p.closed.ghosted;
-  const due = p.follow_ups_due.map((d) => `<div class="fu"><span><b>${esc(d.company)}</b><br><small class="mute">${esc(d.title)} · ${esc(d.stage_name)} · ${d.follow_up_on ? 'follow-up ' + esc(isoDay(d.follow_up_on)) : plural(d.idle_days, 'day') + ' quiet'}</small></span><button class="btn" data-open="${d.id}">Open</button></div>`).join('');
+  const due = p.follow_ups_due.map((d) => `<div class="fu"><span><b>${esc(d.company)}</b><br><small class="mute">${esc(d.title)} · ${esc(d.stage_name)} · ${d.reply_label ? esc(d.reply_label) : d.follow_up_on ? 'follow-up ' + esc(isoDay(d.follow_up_on)) : plural(d.idle_days, 'day') + ' quiet'}</small></span><button class="btn" data-open="${d.id}">Open</button></div>`).join('');
   const soon = p.upcoming_interviews.map((u) => `<div class="fu"><span><b>${esc(whenLocal(u.starts_at))}</b><br><small class="mute">${esc(u.label || 'Interview')} · ${esc(u.company)} · ${esc(u.title)}${u.prep_total ? ` · Prep ${u.prep_done} of ${u.prep_total}` : ''}</small></span><span class="btns">${calLink(u.calendar_link) ? `<a class="btn" href="${esc(calLink(u.calendar_link))}" target="_blank" rel="noopener noreferrer">Add to calendar</a>` : ''}<button class="btn" data-open="${u.job_id}">Open</button></span></div>`).join('');
   const wmax = Math.max(...p.weekly_applied.map((w) => w.applied), 1);
   const weeklyHistory = p.weekly_applied.slice(-2);
@@ -704,14 +728,14 @@ function dataView(): string {
     </section>
     <form class="panel" data-resume-form><h3>Your resume</h3>
       <p class="hint" style="margin:0">Paste your resume, one accomplishment per line (bullets are fine). It is stored only in your database and is used for matching on each job.</p>
-      <label class="f"><span class="sr">Resume text</span><textarea name="text" rows="9" maxlength="60000">${esc(S.resume)}</textarea></label>
+      <label class="f"><span class="sr">Resume text</span><textarea name="text" rows="9" maxlength="60000" spellcheck="false">${esc(S.resume)}</textarea></label>
       <div class="btns"><button class="btn pri" type="submit">Save resume</button>${S.resumeDraft ? '<span class="hint" data-resume-unsaved>Not saved yet</span>' : ''}</div></form>
     ${BUILD === 'play' ? '' : `<form class="panel" data-key-form><h3>Wording suggestions (optional)</h3>
       <p class="hint" style="margin:0">Off by default and free. If you add your own Anthropic API key, a button appears under each matched requirement that asks Claude to reword that one resume line. Each suggestion costs a fraction of a cent on your own account. The key is kept in this browser and sent only with those requests.</p>
       <label class="f">API key<input name="key" type="password" autocomplete="off" placeholder="${getAiKey() ? 'A key is saved in this browser' : 'sk-ant-…'}"></label>
       <div class="btns"><button class="btn pri" type="submit">Save key</button>${getAiKey() ? '<button class="btn" type="button" data-key-remove>Remove key</button>' : ''}</div></form>`}
     <section class="panel"><h3>Appearance</h3>
-      <label class="f">Theme<select data-theme>${['system', 'light', 'dark'].map((t) => `<option value="${t}" ${t === theme ? 'selected' : ''}>${t[0].toUpperCase() + t.slice(1)}</option>`).join('')}</select></label>
+      <label class="f">Theme<select data-theme>${['system', 'light', 'dark'].map((t) => `<option value="${t}"${t === theme ? ' selected' : ''}>${t[0].toUpperCase() + t.slice(1)}</option>`).join('')}</select></label>
       ${getToken() ? '<div class="btns"><button class="btn" data-signout>Forget access token</button></div>' : ''}
       ${BUILD === 'play' ? '' : `<h3>Install on your phone</h3>
       <p class="hint" style="margin:0">${MODE === 'phone' ? 'In Chrome on Android, open the menu (three dots) and tap Install app. JobLedger then gets its own icon and works offline, with your data kept on the phone.'
@@ -772,7 +796,7 @@ function applyTheme(t: string): void {
 }
 async function open(id: number): Promise<void> {
   focusView();
-  S.sel = id; S.confirmDelete = false; S.form = null; S.view = 'job'; S.rewrites = {}; S.draft = false; S.moveMenu = null;
+  S.sel = id; S.confirmDelete = false; S.form = null; S.view = 'job'; S.rewrites = {}; S.draft = false; S.moveMenu = null; S.editInterview = null;
   const j = await guard(() => api.job(id));
   if (j) { setDetail(j); S.match = (await guard(() => api.match(id))) ?? null; }
   render();
@@ -801,7 +825,7 @@ function formData(f: HTMLFormElement): Record<string, unknown> {
 }
 
 document.addEventListener('click', async (ev) => {
-  const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-view],[data-open],[data-go],[data-add],[data-cancel-form],[data-toggle-closed],[data-stage],[data-advance],[data-close],[data-reopen],[data-edit],[data-delete],[data-delete-yes],[data-delete-no],[data-fu-clear],[data-follow-up-tomorrow],[data-export-csv],[data-backup],[data-copy-backup],[data-restore-yes],[data-restore-no],[data-erase],[data-erase-yes],[data-erase-no],[data-signout],[data-contacted],[data-del-contact],[data-del-prep],[data-prep-defaults],[data-draft],[data-draft-close],[data-copy-draft],[data-suggest],[data-copy-suggestion],[data-key-remove],[data-search-clear],[data-ics],[data-ics-all],[data-fill-link],[data-paste-posting],[data-del-interview],[data-use-phone],[data-gs-on],[data-gs-now],[data-gs-off],[data-gs-ch],[data-move],[data-move-to],[data-jump],[data-update-dismiss],[data-card-fu],[data-card-contacted],[data-contact-open]');
+  const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-view],[data-open],[data-go],[data-add],[data-cancel-form],[data-cancel-interview],[data-edit-interview],[data-toggle-closed],[data-stage],[data-advance],[data-close],[data-reopen],[data-edit],[data-delete],[data-delete-yes],[data-delete-no],[data-fu-clear],[data-follow-up-tomorrow],[data-export-csv],[data-backup],[data-copy-backup],[data-restore-yes],[data-restore-no],[data-erase],[data-erase-yes],[data-erase-no],[data-signout],[data-contacted],[data-del-contact],[data-del-prep],[data-prep-defaults],[data-draft],[data-draft-close],[data-copy-draft],[data-suggest],[data-copy-suggestion],[data-key-remove],[data-search-clear],[data-ics],[data-ics-all],[data-fill-link],[data-paste-posting],[data-del-interview],[data-use-phone],[data-gs-on],[data-gs-now],[data-gs-off],[data-gs-ch],[data-move],[data-move-to],[data-jump],[data-update-dismiss],[data-card-fu],[data-card-contacted],[data-contact-open]');
   if (!t) return;
   const d = t.dataset;
   if (d.contactOpen !== undefined) {
@@ -840,6 +864,20 @@ document.addEventListener('click', async (ev) => {
     focusMoveButton(id);
     return;
   }
+  if (d.editInterview !== undefined) { // Issue #467: open the Add form in place, holding this interview
+    S.editInterview = Number(d.editInterview);
+    // render() rebuilds the panel, so put focus in the form it just drew rather than on <body>.
+    focusSelector(`[data-interview-edit="${S.editInterview}"] input[name=starts_at]`);
+    render();
+    return;
+  }
+  if (d.cancelInterview !== undefined) { // Issue #467: Cancel keeps the interview as it was
+    const id = S.editInterview;
+    S.editInterview = null;
+    if (id !== null) focusSelector(`[data-edit-interview="${id}"]`);
+    render();
+    return;
+  }
   if (d.cardFu !== undefined) { // Issue #46 (A-6): board shortcut — follow_up_on = today + 7
     const id = Number(d.cardFu);
     const when = plusDaysIso(7);
@@ -864,11 +902,11 @@ document.addEventListener('click', async (ev) => {
   if (d.view) {
     if (S.form !== null) history.back();
     focusView();
-    S.view = d.view as View; S.form = null; S.error = ''; S.whereError = false;
+    S.view = d.view as View; S.form = null; S.error = ''; S.whereError = false; S.editInterview = null;
     if (S.view === 'job' && !S.detail && S.jobs.length) { await open((active()[0] ?? S.jobs[0]).id); return; }
     if (S.view === 'pulse') await guard(refresh);
   } else if (d.open) { markHintSeen(); await open(Number(d.open)); return; }
-  else if (d.go) { if (S.form !== null) history.back(); focusView(); S.view = d.go as View; S.form = null; }
+  else if (d.go) { if (S.form !== null) history.back(); focusView(); S.view = d.go as View; S.form = null; S.editInterview = null; }
   else if (d.add !== undefined) {
     if (S.form === 'add') { closeForm(); history.back(); }
     else { focusView(); openForm('add'); S.error = ''; }
@@ -935,10 +973,10 @@ document.addEventListener('click', async (ev) => {
     }
     return;
   }
-  else if (d.ics !== undefined && S.sel !== null) { if (await guard(async () => { await api.download(`/api/jobs/${S.sel}/calendar.ics?tz=${encodeURIComponent(userTimeZone())}`, `jobledger-follow-up-${S.sel}.ics`); return true; })) toast('Calendar file downloaded.'); return; }
+  else if (d.ics !== undefined && S.sel !== null) { if (await guard(async () => { await api.download(`/api/jobs/${S.sel}/calendar.ics?tz=${encodeURIComponent(userTimeZone())}`, calendarName(S.sel, todayIso())); return true; })) toast('Calendar file downloaded.'); return; }
   else if (d.icsAll !== undefined) {
     if (!S.jobs.some((j) => !j.closed_reason && j.reminder_on)) { toast('No open jobs have a follow-up yet.'); return; }
-    if (await guard(async () => { await api.download(`/api/calendar.ics?tz=${encodeURIComponent(userTimeZone())}`, 'jobledger-follow-ups.ics'); return true; })) toast('Calendar file downloaded.'); return;
+    if (await guard(async () => { await api.download(`/api/calendar.ics?tz=${encodeURIComponent(userTimeZone())}`, calendarName(null, todayIso())); return true; })) toast('Calendar file downloaded.'); return;
   }
   else if (d.backup !== undefined) {
     // Issue #212: a successful download records today as the last backup, so the Data tab can show
@@ -1020,8 +1058,14 @@ document.addEventListener('submit', async (ev) => {
   if (f.matches('[data-interview-form]') && S.sel !== null) {
     const fd = new FormData(f);
     const d = { starts_at: String(fd.get('starts_at') || ''), minutes: Number(fd.get('minutes') || 60), label: String(fd.get('label') || ''), place: String(fd.get('place') || '') };
-    const j = await guard(() => api.addInterview(S.sel!, d));
-    if (j) { setDetail(j); toast('Interview added.'); haptic('confirm'); } else return; // H-2: add interview
+    // Issue #467: the same form edits an existing interview through PATCH /interviews/:id, so a
+    // moved interview keeps its timeline event and its calendar UID instead of being re-added.
+    const editing = f.dataset.interviewEdit ? Number(f.dataset.interviewEdit) : null;
+    const j = await guard(() => (editing === null ? api.addInterview(S.sel!, d) : api.updateInterview(S.sel!, editing, d)));
+    if (!j) return; // guard() re-rendered with the error in the panel; the form stays open
+    setDetail(j);
+    if (editing === null) { toast('Interview added.'); haptic('confirm'); } // H-2: add interview
+    else { S.editInterview = null; toast('Interview updated.'); haptic('confirm'); focusSelector(`[data-edit-interview="${editing}"]`); }
     await reload(); return;
   }
   if (f.matches('[data-prep-form]') && S.sel !== null) {

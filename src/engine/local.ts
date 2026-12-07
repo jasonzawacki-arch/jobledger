@@ -5,6 +5,7 @@
 import { match as runMatch } from './matcher';
 import { DEFAULT_MODEL, SYSTEM, diffParts, guard } from './rewrite';
 import { gateMessage, importGateMessage, isPro } from '../pro';
+import { MONTHS_SHORT } from '../util';
 
 export interface JobRow {
   id: number; company: string; title: string; location: string; pay: string; url: string; posted_on: string; description: string; source: string;
@@ -43,6 +44,20 @@ const CLOSED = ['rejected', 'withdrawn', 'ghosted'];
 const CLOSED_TEXT: Record<string, string> = { rejected: 'Rejected.', withdrawn: 'Withdrew the application.', ghosted: 'No response.' };
 /** close()'s history line for a reason — exported so tests can compare it with the Python service's. */
 export function closeEventText(reason: string): string { return CLOSED_TEXT[reason]; }
+/** Issue #411: the name a download saves as. It carries the day the file was made — the viewer's
+ *  own local day, not UTC's — and how many jobs it holds, closed ones included: a second backup
+ *  never lands as "jobledger-backup (1).json" with nobody able to tell which is newest when
+ *  restoring on a new phone, and one job reads "1job". Mirrors download_name() in
+ *  jobledger/service.py; change the two together. */
+export function downloadName(kind: 'backup' | 'export', day: string, jobs: number): string {
+  const ext = kind === 'backup' ? 'json' : 'csv';
+  return `jobledger-${kind}-${day}-${jobs}job${jobs === 1 ? '' : 's'}.${ext}`;
+}
+/** The name a calendar file saves as: the day it was made, for one job's follow-up or all of them.
+ *  Mirrors calendar_name() in jobledger/service.py; change the two together. */
+export function calendarName(jobId: number | null, day: string): string {
+  return jobId === null ? `jobledger-follow-ups-${day}.ics` : `jobledger-follow-up-${jobId}-${day}.ics`;
+}
 const LIMITS: Record<string, number> = { company: 120, title: 160, location: 120, pay: 80, url: 500, posted_on: 10, applied_on: 10, description: 60000, source: 80 };
 const EDITABLE = ['company', 'title', 'location', 'pay', 'url', 'posted_on', 'applied_on', 'description', 'source'] as const;
 type Editable = typeof EDITABLE[number];
@@ -88,13 +103,15 @@ function searchFold(s: string): string {
 
 /** Answers which jobs (open or closed) match every word of the query, in job-id order.
  *
+ *  Each word must appear inside one search field: the job's own fields, one of its notes, one contact
+ *  (name, role and email as one line) or one interview (label and place as one line). Different words
+ *  may sit in different fields, but no word is matched across the boundary between two fields. The twin
+ *  of Tracker.search in jobledger/service.py; change the two together.
+ *
  *  The job's notes, contacts and interviews are grouped by job id once per call, so a big history
- *  costs O(jobs + events + contacts + interviews) per keystroke rather than jobs x events. Each
- *  haystack is assembled from those groups in the same shape the Python service (Tracker.search)
- *  concatenates in SQL, right down to the space between a contact's name, role and email and the
- *  order of the sections inside each job, so the answer is unchanged. Both the query words and the
- *  haystack go through searchFold (Issue #469), so the ids match the Python service's for an accented
- *  or a differently-cased query too. */
+ *  costs O(jobs + events + contacts + interviews) per keystroke rather than jobs x events. Both the
+ *  query words and every field go through searchFold (Issue #469), so the ids match the Python
+ *  service's for an accented or a differently-cased query too. */
 export function searchJobs(d: Pick<Data, 'jobs' | 'events' | 'contacts' | 'interviews'>, q: unknown): number[] {
   if (typeof q !== 'string' || q.length > 200) throw new Bad('Search for up to 200 characters');
   const words = searchFold(q).split(/\s+/).filter(Boolean);
@@ -113,11 +130,11 @@ export function searchJobs(d: Pick<Data, 'jobs' | 'events' | 'contacts' | 'inter
     if (list) list.push(line); else meetings.set(i.job_id, [line]);
   }
   return [...d.jobs].sort((a, b) => a.id - b.id).filter((j) => {
-    const hay = searchFold([j.company, j.title, j.location, j.pay, j.description, j.source,
+    const fields = [j.company, j.title, j.location, j.pay, j.description, j.source,
       ...(notes.get(j.id) ?? []),
       ...(people.get(j.id) ?? []),
-      ...(meetings.get(j.id) ?? [])].join(' '));
-    return words.every((w) => hay.includes(w));
+      ...(meetings.get(j.id) ?? [])].map(searchFold);
+    return words.every((w) => fields.some((f) => f.includes(w)));
   }).map((j) => j.id);
 }
 
@@ -126,6 +143,17 @@ export function searchJobs(d: Pick<Data, 'jobs' | 'events' | 'contacts' | 'inter
 export function prepProgress(prep: { job_id: number; done: boolean | number }[], jobId: number): { prep_done: number; prep_total: number } {
   const mine = prep.filter((p) => p.job_id === jobId);
   return { prep_done: mine.filter((p) => !!p.done).length, prep_total: mine.length };
+}
+
+/** Issue #1042: an Offer's follow-up date is the day its reply is due, so the card and the Pulse list say
+ *  "Reply due Sat 12 Dec" (or "Reply due today" on the day). Other stages keep the follow-up wording, so
+ *  this is null for them. The twin of reply_label in jobledger/service.py; change the two together. */
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+export function replyDueLabel(stage: number, followUpOn: string | null, today: string): string | null {
+  if (stage !== 4 || !followUpOn) return null;
+  if (followUpOn === today) return 'Reply due today';
+  const [y, m, d] = followUpOn.split('-').map(Number);
+  return `Reply due ${WEEKDAYS[new Date(y, m - 1, d).getDay()]} ${d} ${MONTHS_SHORT[m - 1]}`;
 }
 
 /** The pulse's follow-ups due, most overdue first: by the day each came due (its own follow-up date,
@@ -144,6 +172,16 @@ export const parseLocal = (s: string): Date => {
   const [d, t = '00:00'] = s.split('T');
   const [y, m, day] = d.split('-').map(Number), [hh, mm] = t.split(':').map(Number);
   return new Date(y, m - 1, day, hh, mm);
+};
+/** Local wall-clock time as milliseconds on a UTC-like axis. Adding minutes or days to it is calendar
+ *  arithmetic, which a clock change does not shift, the way naive datetimes on the server behave (#1164). */
+const wallMs = (d: Date): number => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds(), d.getMilliseconds());
+/** A stored "YYYY-MM-DDTHH:MM" as wall-clock milliseconds. Read straight off the string, so a time the
+ *  clock skips (02:30 on a spring-forward day) keeps its wall time rather than moving to 03:30. */
+const wallOf = (s: string): number => {
+  const [d, t = '00:00'] = s.split('T');
+  const [y, m, day] = d.split('-').map(Number), [hh, mm] = t.split(':').map(Number);
+  return Date.UTC(y, m - 1, day, hh, mm);
 };
 /** The one rule for a stored day (posted_on, follow_up_on, a contact's last_contacted_on): a real
  *  calendar day whose year is 2000-2100, so a typo like 0026-12-04 is refused instead of saved as
@@ -361,14 +399,14 @@ export class Engine {
     let due = false, remind: string | null = null;
     const nxt = closed ? null : nextInterviews ? nextInterviews.get(r.id) ?? null : this.nextInterview(r.id);
     if (nxt && !r.follow_up_on) { /* an interview is coming up, so there is nothing to chase */ }
-    else if (!closed && r.stage !== 4) {
+    else if (!closed) {
       if (r.follow_up_on) { remind = r.follow_up_on; due = r.follow_up_on <= this.today(); }
       else if (r.stage >= 1 && r.stage <= 3) { due = idle >= STALE; remind = isoDate(new Date((last + STALE * DAY) * 1000)); }
     }
     return {
       id: r.id, company: r.company, title: r.title, location: r.location, pay: r.pay, url: r.url, posted_on: r.posted_on, applied_on: r.applied_on ?? '',
       description: r.description, source: r.source, stage: r.stage, stage_name: STAGES[r.stage], max_stage: r.max_stage,
-      closed_reason: r.closed_reason, follow_up_on: r.follow_up_on, reminder_on: remind, reminder_is_nudge: !!remind && !r.follow_up_on,
+      closed_reason: r.closed_reason, follow_up_on: r.follow_up_on, reply_label: replyDueLabel(r.stage, r.follow_up_on, this.today()), reminder_on: remind, reminder_is_nudge: !!remind && !r.follow_up_on,
       next_interview: nxt, days_in_stage: Math.floor((n - r.stage_changed_at) / DAY), idle_days: idle, follow_up_due: due,
       created_at: r.created_at, updated_at: r.updated_at,
     };
@@ -572,13 +610,15 @@ export class Engine {
     return x;
   }
   upcoming(days: number) {
-    const t = this.nowDate(), until = new Date(t.getTime() + days * DAY * 1000);
+    // Wall-clock, the same cut Tracker.upcoming_interviews makes (#1164): the window ends `days` calendar
+    // days on at the same wall time, and an interview is over once its wall-clock end has passed.
+    const t = wallMs(this.nowDate()), until = t + days * DAY * 1000;
     const out = [];
     for (const i of this.d.interviews) {
       const j = this.d.jobs.find((x) => x.id === i.job_id);
       if (!j || j.closed_reason !== null) continue;
-      const s = parseLocal(i.starts_at);
-      if (s > until || new Date(s.getTime() + i.minutes * 60000) < t) continue;
+      const s = wallOf(i.starts_at);
+      if (s > until || s + i.minutes * 60000 < t) continue;
       out.push({ id: i.id, job_id: j.id, starts_at: i.starts_at, minutes: i.minutes, label: i.label, place: i.place, company: j.company, title: j.title,
         url: j.url, stage: j.stage, calendar_link: this.interviewLink(i, j), ...prepProgress(this.d.prep, j.id) });
     }
@@ -652,7 +692,7 @@ export class Engine {
       reached_screen_pct: reached[1] ? pct(reached[2], reached[1]) : null,
       avg_days_in_stage: active.length ? Math.round(active.reduce((s, j) => s + j.days_in_stage, 0) / active.length) : null,
       in_flight: active.filter((j) => j.stage > 0).length,
-      follow_ups_due: due.map((j) => ({ id: j.id, company: j.company, title: j.title, stage_name: j.stage_name, days_in_stage: j.days_in_stage, idle_days: j.idle_days, follow_up_on: j.follow_up_on })),
+      follow_ups_due: due.map((j) => ({ id: j.id, company: j.company, title: j.title, stage_name: j.stage_name, days_in_stage: j.days_in_stage, idle_days: j.idle_days, follow_up_on: j.follow_up_on, reply_label: j.reply_label })),
       stale_days: STALE, applied_total: ids.length, heard_back: heardN, response_rate_pct: ids.length ? pct(heardN, ids.length) : null,
       median_days_to_reply: median, weekly_applied: weeks,
       by_source: bySource.sort((a, b) => b.applied - a.applied || Number(a.source === 'Not set') - Number(b.source === 'Not set') || (a.source < b.source ? -1 : a.source > b.source ? 1 : 0)),
@@ -944,9 +984,9 @@ export class Engine {
     if (path === '/api/import') { if (this.demo) sandbox('Importing a file'); const t = (body as { csv?: unknown } | null)?.csv; return this.changed(this.importCsv(t), 201); }
     if (path === '/api/restore') { if (this.demo) sandbox('Restoring a backup'); const c = this.restore(body); this.restoredSync = true; return this.changed(c); }
     if (path === '/api/erase') { if (this.demo) sandbox('Erasing the data'); this.erase(); return this.changed({ jobs: 0, events: 0 }); }
-    if (path === '/api/export.csv') { if (this.demo) sandbox('Downloading files'); return { status: 200, text: this.exportCsv(), type: 'text/csv', filename: 'jobledger.csv' }; }
-    if (path === '/api/backup') { if (this.demo) sandbox('Downloading files'); return { status: 200, text: JSON.stringify(this.backup()), type: 'application/json', filename: 'jobledger-backup.json' }; }
-    if (path === '/api/calendar.ics') { if (this.demo) sandbox('Downloading files'); return { status: 200, text: this.calendar(null), type: 'text/calendar', filename: 'jobledger-follow-ups.ics' }; }
+    if (path === '/api/export.csv') { if (this.demo) sandbox('Downloading files'); return { status: 200, text: this.exportCsv(), type: 'text/csv', filename: downloadName('export', this.today(), this.d.jobs.length) }; }
+    if (path === '/api/backup') { if (this.demo) sandbox('Downloading files'); return { status: 200, text: JSON.stringify(this.backup()), type: 'application/json', filename: downloadName('backup', this.today(), this.d.jobs.length) }; }
+    if (path === '/api/calendar.ics') { if (this.demo) sandbox('Downloading files'); return { status: 200, text: this.calendar(null), type: 'text/calendar', filename: calendarName(null, this.today()) }; }
     const m = /^\/api\/jobs\/(\d+)(\/.*)?$/.exec(path);
     if (!m) throw new Missing();
     const id = Number(m[1]), rest = m[2] ?? '';
@@ -960,7 +1000,7 @@ export class Engine {
     if (rest === '/close') return this.changed(this.close(id, (body as { reason?: unknown } | null)?.reason));
     if (rest === '/reopen') { const r = this.row(id); return this.changed(r.closed_reason !== null ? this.move(id, r.stage) : this.getJob(id)); }
     if (rest === '/match') return { status: 200, json: this.matchJob(id) };
-    if (rest === '/calendar.ics') { if (this.demo) sandbox('Downloading files'); return { status: 200, text: this.calendar(id), type: 'text/calendar', filename: `jobledger-follow-up-${id}.ics` }; }
+    if (rest === '/calendar.ics') { if (this.demo) sandbox('Downloading files'); return { status: 200, text: this.calendar(id), type: 'text/calendar', filename: calendarName(id, this.today()) }; }
     if (rest === '/rewrite') {
       if (this.demo) throw new Bad('Wording suggestions need the phone app or the full app, with your own API key.');
       return this.rewrite(id, (headers.get('x-anthropic-key') ?? '').trim(), body);
@@ -1016,10 +1056,18 @@ export class Engine {
         this.d.interviews = this.d.interviews.filter((x) => x !== iv);
         this.event(id, 'interview', `${iv.label || 'Interview'} on ${when(iv.starts_at)} removed.`);
       } else {
-        const f = this.interviewFields(body, true); Object.assign(iv, f);
-        if (f.starts_at) this.event(id, 'interview', `Interview moved to ${when(f.starts_at)}.`);
+        const f = this.interviewFields(body, true);
+        // Only a real change is logged: a date change keeps its own wording, any other change (label, place, minutes) gets one generic line.
+        const before = { starts_at: iv.starts_at, minutes: iv.minutes, label: iv.label, place: iv.place };
+        const differs = (Object.keys(f) as (keyof typeof before)[]).some((k) => f[k] !== undefined && f[k] !== before[k]);
+        Object.assign(iv, f);
+        if (differs) {
+          if (f.starts_at !== undefined && f.starts_at !== before.starts_at) this.event(id, 'interview', `Interview moved to ${when(f.starts_at)}.`);
+          else this.event(id, 'interview', 'Interview details updated.');
+          this.touch(this.row(id));
+        }
       }
-      this.touch(this.row(id));
+      if (method === 'DELETE') this.touch(this.row(id));
       return this.changed(this.getJob(id));
     }
     throw new Missing();

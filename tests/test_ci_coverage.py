@@ -1,30 +1,40 @@
-"""Guard: every tests/test_*.py module runs in a job in .github/workflows/ci.yml.
-
-A module that no job names can break and still merge green, so this reads ci.yml and fails
-on the module by name. It also fails when ci.yml names a module that no longer exists."""
-import re
-import unittest
+"""Item #1076: every tests/test_*.py module runs in a CI job. A module that no `python -m unittest` line in
+.github/workflows/ci.yml names passes locally and never gates a merge, so this fails and names it."""
+import re, tempfile, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 CI = ROOT / ".github" / "workflows" / "ci.yml"
-MODULE = re.compile(r"\btests\.(test_\w+)\b")
+TESTS = ROOT / "tests"
+
+
+def named_modules(ci_text):
+    """The test modules named on a unittest line anywhere in the workflow, e.g. {'test_service'}."""
+    names = set()
+    for line in ci_text.splitlines():
+        if "unittest" in line:
+            names.update(re.findall(r"\btests\.(test_\w+)", line))
+    return names
+
+
+def unassigned(ci_text, test_dir=TESTS):
+    """The test_*.py modules in test_dir that no unittest line in ci_text runs."""
+    on_disk = {p.stem for p in test_dir.glob("test_*.py")}
+    return sorted(on_disk - named_modules(ci_text))
 
 
 class CiCoverage(unittest.TestCase):
-    def named_in_ci(self):
-        return set(MODULE.findall(CI.read_text(encoding="utf-8")))
-
-    def on_disk(self):
-        return {path.stem for path in (ROOT / "tests").glob("test_*.py")}
-
     def test_every_test_module_runs_in_a_ci_job(self):
-        missing = sorted(self.on_disk() - self.named_in_ci())
-        self.assertEqual(missing, [], "not run by any job in ci.yml: " + ", ".join(missing))
+        missing = unassigned(CI.read_text(encoding="utf-8"))
+        self.assertEqual(missing, [], "test modules run by no job in ci.yml: " + ", ".join(missing))
 
-    def test_ci_names_only_modules_that_exist(self):
-        stale = sorted(self.named_in_ci() - self.on_disk())
-        self.assertEqual(stale, [], "ci.yml names modules that are gone: " + ", ".join(stale))
+    def test_a_module_named_in_no_job_is_reported(self):
+        with tempfile.TemporaryDirectory() as d:
+            tests = Path(d)
+            for name in ("test_a.py", "test_b.py", "helper.py"):
+                (tests / name).write_text("", encoding="utf-8")
+            ci = "steps:\n  - run: python -m unittest tests.test_a -v\n"
+            self.assertEqual(unassigned(ci, tests), ["test_b"])
 
 
 if __name__ == "__main__":

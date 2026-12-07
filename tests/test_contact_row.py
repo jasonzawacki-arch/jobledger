@@ -11,7 +11,8 @@ from pathlib import Path
 # `from tests.test_ui import ...` resolves the same way it does under unittest discover.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from tests.test_ui import UI, DIST, sync_playwright
+from tests.test_ui import UI, DIST
+from tests._browser import browser_required
 
 ROOT = Path(__file__).resolve().parent.parent
 NODE = shutil.which("node")
@@ -75,13 +76,20 @@ class ContactAge(unittest.TestCase):
         self.assertEqual(self.rows(("2026-02-30", "2026-12-04"), ("not a date", "2026-12-04")), [None, None])
 
 
-@unittest.skipUnless(sync_playwright and DIST.exists(), "needs playwright and `npm run build`")
+@browser_required(DIST)
 class ContactRow(unittest.TestCase):
     """The row as the job view actually draws it. It reuses tests/test_ui.py's browser harness (one
     Playwright setup for the run, not a second one) without inheriting its test methods."""
 
-    setUpClass = classmethod(UI.setUpClass.__func__)
-    tearDownClass = classmethod(UI.tearDownClass.__func__)
+    # UI's classmethods would set the browser on UI itself, not on this class, so run them against cls.
+    @classmethod
+    def setUpClass(cls):
+        UI.setUpClass.__func__(cls)
+
+    @classmethod
+    def tearDownClass(cls):
+        UI.tearDownClass.__func__(cls)
+
     setUp = UI.setUp
     tearDown = UI.tearDown
     page = UI.page
