@@ -61,6 +61,23 @@ class SetupError(Exception):
     pass
 
 
+def _serve_443_taken(st, target: str) -> bool:
+    """True when `tailscale serve status` shows a handler on HTTPS port 443 that doesn't proxy to `target`.
+    Best effort: if the status can't be read, 443 counts as free."""
+    if st.returncode != 0:
+        return False
+    on_443 = False
+    for line in (st.stdout or "").splitlines():
+        words = line.split()
+        if not words or line.startswith("#"):
+            continue
+        if words[0].startswith("https://"):
+            on_443 = words[0][len("https://"):].partition(":")[2] in ("", "443")  # a new site starts here
+        elif on_443 and target not in words:
+            return True  # serving something else on 443; `serve --bg --https=443` would replace it
+    return False
+
+
 def tailscale_up(port: int, run=subprocess.run, which=shutil.which) -> tuple[str, list[str]]:
     """Serve http://127.0.0.1:<port> over HTTPS to your own Tailscale devices.
     Returns the HTTPS host name and the command that turns it off again."""
@@ -77,7 +94,11 @@ def tailscale_up(port: int, run=subprocess.run, which=shutil.which) -> tuple[str
     name = (info.get("Self") or {}).get("DNSName", "").rstrip(".").lower()
     if not name:
         raise SetupError("Tailscale did not report this computer's name. Turn on MagicDNS in the Tailscale admin console.")
-    cmd = [exe, "serve", "--bg", "--https=443", f"http://127.0.0.1:{port}"]
+    target = f"http://127.0.0.1:{port}"
+    if _serve_443_taken(run([exe, "serve", "status"], capture_output=True, text=True), target):
+        raise SetupError("Tailscale already serves something else on HTTPS port 443 on this computer. "
+                         "Turn that off first or run JobLedger without --tailscale.")
+    cmd = [exe, "serve", "--bg", "--https=443", target]
     sv = run(cmd, capture_output=True, text=True)
     if sv.returncode != 0:
         out = (sv.stderr or sv.stdout or "").strip()

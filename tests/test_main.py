@@ -9,19 +9,22 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from jobledger.__main__ import SetupError, tailscale_up
 
 
-def fake(status=None, status_rc=0, serve_rc=0, serve_err=""):
+def fake(status=None, status_rc=0, serve_rc=0, serve_err="", serve_status="No serve config", serve_status_rc=0):
     calls = []
 
     def run(cmd, **kw):
         calls.append(cmd)
         if cmd[1] == "status":
             return subprocess.CompletedProcess(cmd, status_rc, json.dumps(status) if status is not None else "", "")
+        if cmd[1:3] == ["serve", "status"]:
+            return subprocess.CompletedProcess(cmd, serve_status_rc, serve_status, "")
         return subprocess.CompletedProcess(cmd, serve_rc, "", serve_err)
     return run, calls
 
 
 RUNNING = {"BackendState": "Running", "Self": {"DNSName": "Laptop.tail1234.ts.net."}}
 which = lambda name: "/usr/bin/tailscale"
+SERVE = ["/usr/bin/tailscale", "serve", "--bg", "--https=443", "http://127.0.0.1:8123"]
 
 
 class Tailscale(unittest.TestCase):
@@ -29,8 +32,36 @@ class Tailscale(unittest.TestCase):
         run, calls = fake(RUNNING)
         name, off = tailscale_up(8123, run=run, which=which)
         self.assertEqual(name, "laptop.tail1234.ts.net")
-        self.assertEqual(calls[-1], ["/usr/bin/tailscale", "serve", "--bg", "--https=443", "http://127.0.0.1:8123"])
+        self.assertEqual(calls[-1], SERVE)
         self.assertEqual(off, calls[-1] + ["off"])
+
+    def test_443_taken_by_another_app_is_refused(self):
+        taken = ("https://laptop.tail1234.ts.net (tailnet only)\n"
+                 "|-- / proxy http://127.0.0.1:9000\n")
+        run, calls = fake(RUNNING, serve_status=taken)
+        with self.assertRaisesRegex(SetupError, "already serves something else on HTTPS port 443"):
+            tailscale_up(8123, run=run, which=which)
+        self.assertNotIn(SERVE, calls)
+        self.assertFalse(any("--bg" in c for c in calls))
+
+    def test_443_pointing_at_this_port_is_fine(self):
+        ours = "https://laptop.tail1234.ts.net (tailnet only)\n|-- / proxy http://127.0.0.1:8123\n"
+        run, calls = fake(RUNNING, serve_status=ours)
+        name, _ = tailscale_up(8123, run=run, which=which)
+        self.assertEqual(name, "laptop.tail1234.ts.net")
+        self.assertEqual(calls[-1], SERVE)
+
+    def test_other_port_does_not_count_as_443(self):
+        other = "https://laptop.tail1234.ts.net:8443 (tailnet only)\n|-- / proxy http://127.0.0.1:9000\n"
+        run, calls = fake(RUNNING, serve_status=other)
+        tailscale_up(8123, run=run, which=which)
+        self.assertEqual(calls[-1], SERVE)
+
+    def test_serve_status_failure_is_treated_as_free(self):
+        run, calls = fake(RUNNING, serve_status="", serve_status_rc=1)
+        name, _ = tailscale_up(8123, run=run, which=which)
+        self.assertEqual(name, "laptop.tail1234.ts.net")
+        self.assertEqual(calls[-1], SERVE)
 
     def test_not_installed(self):
         run, calls = fake(RUNNING)
