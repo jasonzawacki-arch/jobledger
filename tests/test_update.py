@@ -16,10 +16,7 @@ APP = ROOT / "dist" / "app"
 # A regex route pattern, not a glob: the glob form did not match the feed URL in
 # this environment (the unmocked request escaped to the network and failed).
 RELEASES_RE = re.compile(r"api\.github\.com/repos/jasonzawacki-arch/jobledger/releases")
-try:
-    from playwright.sync_api import sync_playwright
-except ImportError:  # pragma: no cover
-    sync_playwright = None
+from tests._browser import browser_required, sync_playwright
 
 
 class Static:
@@ -51,7 +48,7 @@ def release(tag, prerelease=False, with_asset=True):
     }
 
 
-@unittest.skipUnless(sync_playwright and (APP / "index.html").exists(), "needs playwright and `npm run build`")
+@browser_required(APP / "index.html")
 class UpdatePrompt(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
