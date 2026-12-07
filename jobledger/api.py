@@ -4,8 +4,10 @@ from __future__ import annotations
 import contextlib
 import hmac
 import json
+import math
 import os
 import time
+from collections import OrderedDict
 from pathlib import Path
 from typing import Callable, Iterable, Optional
 from urllib.parse import urlsplit
@@ -28,6 +30,51 @@ LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1"})
 class TooLarge(Exception):
     """A request body over MAX_BODY. Its own type so it answers 413, not the 400 of other validation errors."""
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+# Wrong tokens: a client address that gets FAILED_TOKEN_LIMIT of them within FAILED_TOKEN_WINDOW seconds is refused
+# with 429 until its oldest one ages out (issue #1272). The table holds at most MAX_FAILURE_ADDRESSES addresses.
+FAILED_TOKEN_LIMIT = 5
+FAILED_TOKEN_WINDOW = 60
+MAX_FAILURE_ADDRESSES = 1000
+RATE_LIMITED = "Too many wrong tokens from this address. Wait a minute, then try again."
+
+
+class FailureLog:
+    """Wrong bearer tokens per client address, kept in memory. A refused (429) request is not recorded again,
+    so the wait is never extended by continued guessing."""
+
+    def __init__(self, clock: Callable[[], float], limit: int = FAILED_TOKEN_LIMIT,
+                 window: float = FAILED_TOKEN_WINDOW, max_addresses: int = MAX_FAILURE_ADDRESSES):
+        self.clock, self.limit, self.window, self.max_addresses = clock, limit, window, max_addresses
+        # Address -> times of its recent failures, least recently failed first, so the front is what gets forgotten.
+        self.times: OrderedDict[str, list[float]] = OrderedDict()
+
+    def _recent(self, address: str) -> list[float]:
+        now = self.clock()
+        recent = [t for t in self.times.get(address, []) if now - t < self.window]
+        if recent:
+            self.times[address] = recent
+        else:
+            self.times.pop(address, None)
+        return recent
+
+    def retry_in(self, address: str) -> float:
+        """Seconds until this address may try again, or 0 if it may now."""
+        recent = self._recent(address)
+        if len(recent) < self.limit:
+            return 0
+        # Allowed again once enough of its failures have aged out to drop below the limit.
+        return recent[-self.limit] + self.window - self.clock()
+
+    def failed(self, address: str) -> None:
+        recent = self._recent(address)
+        if address not in self.times and len(self.times) >= self.max_addresses:
+            self.times.popitem(last=False)
+        self.times[address] = recent + [self.clock()]
+        self.times.move_to_end(address)
+
+    def succeeded(self, address: str) -> None:
+        """A right token clears only that address's own record; other addresses are untouched."""
+        self.times.pop(address, None)
 
 
 def _hostname(value: str) -> str:
@@ -54,8 +101,10 @@ def make_app(db_path: str = ":memory:", token: Optional[str] = None, static_dir:
     allowed_hosts = LOOPBACK | {h.strip().lower() for h in hosts if h.strip()}
     index = Path(static_dir or Path(__file__).resolve().parent.parent / "dist") / "index.html"
 
-    def err(msg: str, status: int) -> JSONResponse:
-        return JSONResponse({"error": msg}, status_code=status)
+    failures = FailureLog(clock)
+
+    def err(msg: str, status: int, headers: Optional[dict] = None) -> JSONResponse:
+        return JSONResponse({"error": msg}, status_code=status, headers=headers)
 
     def authed(req: Request) -> bool:
         if not token:
@@ -109,8 +158,15 @@ def make_app(db_path: str = ":memory:", token: Optional[str] = None, static_dir:
             why = foreign(req)
             if why:
                 return err(why, 403)
+            # Checked before the token, so even a right guess is refused while the address is locked out.
+            client = req.client.host if req.client else ""
+            wait = failures.retry_in(client)
+            if wait:
+                return err(RATE_LIMITED, 429, {"Retry-After": str(math.ceil(wait))})
             if not authed(req):
+                failures.failed(client)
                 return err("A valid token is required", 401)
+            failures.succeeded(client)
             try:
                 return await fn(req)
             except TooLarge:
