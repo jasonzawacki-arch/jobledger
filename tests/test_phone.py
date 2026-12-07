@@ -747,6 +747,31 @@ class Phone(unittest.TestCase):
         self.assertEqual(pg.evaluate("location.search"), "?tab=nonsense")
         self.assertEqual(self.errors, [])
 
+    def test_shortcut_queries_are_cleared_without_a_history_entry(self):
+        # Issue #1073: the shortcut parameters are taken out with replaceState, so a cold start with
+        # either query adds no back-stack entry. Only the Add job form pushes one, the same entry it
+        # pushes when opened from the button, so Back closes the form. The Add job form opens with
+        # focus on Company. The cold start is measured against a plain load of the app.
+        plain = self.ctx.new_page()
+        plain.on("pageerror", lambda e: self.errors.append(str(e)))
+        plain.goto(self.site.base)
+        plain.wait_for_selector(".board")
+        plain_length = plain.evaluate("history.length")
+        pulse = self.ctx.new_page()
+        pulse.on("pageerror", lambda e: self.errors.append(str(e)))
+        pulse.goto(self.site.base + "?tab=pulse")
+        pulse.wait_for_selector("[data-view=pulse][aria-selected=true]")
+        self.assertEqual(pulse.evaluate("location.search"), "")
+        self.assertEqual(pulse.evaluate("history.length"), plain_length)
+        add = self.ctx.new_page()
+        add.on("pageerror", lambda e: self.errors.append(str(e)))
+        add.goto(self.site.base + "?add=1")
+        add.wait_for_selector("form[data-form=add]")
+        self.assertEqual(add.evaluate("location.search"), "")
+        self.assertEqual(add.evaluate("document.activeElement.name"), "company")
+        self.assertEqual(add.evaluate("history.length"), plain_length + 1)  # the form's own entry
+        self.assertEqual(self.errors, [])
+
     def test_add_job_shortcut_opens_the_form_once(self):
         # Issue #239: the manifest's Add job shortcut lands on ./?add=1. The form opens on load and
         # the parameter is taken out of the address bar with history.replaceState, so a reload of

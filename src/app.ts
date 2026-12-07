@@ -1256,9 +1256,12 @@ if (MODE !== 'demo' && MODE !== 'play' && 'serviceWorker' in navigator && (locat
   try { applyTheme(localStorage.getItem('jobledger.theme') || 'system'); } catch { /* ignore */ }
   const shortcutView = takeTabShortcut();
   if (shortcutView) S.view = shortcutView;
-  if (takeAddShortcut()) openForm('add');
+  const addShortcut = takeAddShortcut();
+  if (addShortcut) openForm('add');
   render();
   void checkUpdateAtBoot(); // Issue #26: at most daily, fail-silent; never blocks first paint (no-op in the Play build, Issue #405)
   await guard(refresh);
+  // Issue #1073: the boot render below replaces the form, so the shortcut's focus is set just before it.
+  if (addShortcut) focusSelector('form[data-form=add] input[name=company]');
   render();
 })();
