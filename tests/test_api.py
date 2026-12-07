@@ -1,4 +1,5 @@
-import json, re, threading, time, unittest, urllib.error, urllib.request
+import json, re, tempfile, threading, time, unittest, urllib.error, urllib.request
+from pathlib import Path
 import uvicorn
 from jobledger.api import make_app
 
@@ -311,6 +312,64 @@ class PhoneAppOrigins(unittest.TestCase):
     def test_origins_need_a_token(self):
         with self.assertRaisesRegex(ValueError, "JL_TOKEN"):
             make_app(origins=["https://me.github.io"])
+
+
+class AssetRoute(unittest.TestCase):
+    """The catch-all `/{name}` is the only route that reads files; it must serve the listed assets and nothing else."""
+    ASSETS = {"manifest.webmanifest": "application/manifest+json", "sw.js": "text/javascript", "icon-192.png": "image/png",
+              "icon-512.png": "image/png", "icon-maskable-512.png": "image/png"}
+    REFUSED = ["/secret.txt", "/sw-phone.js", "/index.html", "/%2e%2e%2fsecret.txt", "/..%2fjobledger%2fapi.py"]
+
+    def site(self, token=None):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        d = Path(tmp.name)
+        (d / "index.html").write_text("<!doctype html>home")
+        for name in self.ASSETS: (d / name).write_bytes(b"asset:" + name.encode())
+        (d / "secret.txt").write_bytes(b"TOP-SECRET")
+        s = Server(static_dir=str(d), token=token)
+        self.addCleanup(s.stop)
+        return s
+
+    def no_redirects(self, s, path):
+        """(status, headers, body) for a GET that is not followed to another address."""
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *a, **kw): return None
+        opener = urllib.request.build_opener(NoRedirect)
+        try:
+            with opener.open(s.base + path) as r: return r.status, r.headers, r.read()
+        except urllib.error.HTTPError as e: return e.code, e.headers, e.read()
+
+    def check_assets_and_refusals(self, s):
+        # Starlette answers a trailing slash with a 307 to the bare name (redirect_slashes), not a 404. The redirect
+        # carries no file content and points at the same public asset, so it is written down here as current behaviour.
+        status, headers, body = self.no_redirects(s, "/manifest.webmanifest/")
+        self.assertEqual(status, 307)
+        self.assertEqual(headers["Location"].rsplit("/", 1)[-1], "manifest.webmanifest")
+        self.assertEqual(body, b"")
+        for name, media in self.ASSETS.items():
+            with urllib.request.urlopen(s.base + "/" + name) as r:
+                self.assertEqual(r.status, 200, name)
+                self.assertEqual(r.headers["Content-Type"].split(";")[0], media, name)
+                self.assertEqual(r.headers["Cache-Control"], "no-cache", name)
+                self.assertEqual(r.read(), b"asset:" + name.encode(), name)
+        for path in self.REFUSED:
+            status, _, body = self.no_redirects(s, path)
+            self.assertEqual(status, 404, path)
+            self.assertNotIn(b"TOP-SECRET", body, path)  # no file content leaks, whatever the message says
+            self.assertNotIn(b"asset:", body, path)
+            self.assertNotIn(b"<!doctype html>home", body, path)
+            self.assertNotIn(b"def make_app", body, path)
+
+    def test_listed_assets_serve_and_everything_else_is_404(self):
+        self.check_assets_and_refusals(self.site())
+
+    def test_same_rules_with_a_token(self):
+        s = self.site(token="s3cret")
+        self.check_assets_and_refusals(s)
+        # Assets stay public with a token set; the API stays gated.
+        self.assertEqual(s.call("GET", "/api/jobs")[0], 401)
+        self.assertEqual(s.call("GET", "/api/jobs", token="s3cret")[0], 200)
 
 
 if __name__ == "__main__":
