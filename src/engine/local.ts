@@ -617,6 +617,44 @@ export class Engine {
   search(q: unknown): number[] {
     return searchJobs(this.d, q);
   }
+  /** Issue #1285: the one sentence the Pulse opens with — jobs applied this week (Monday to Sunday in
+   *  this phone's own calendar), jobs that moved to a later stage this week, interviews scheduled to
+   *  start this week, and the follow-ups now due. Zero counts are dropped, so a quiet board reads
+   *  "Nothing yet this week." and never "0 applied"; there is never a percentage, which one of anything
+   *  would make meaningless. The twin of Tracker._week_line in jobledger/service.py; change the two
+   *  together — the parity test drives both engines from one fixed clock and requires the same words. */
+  private weekLine(dueCount: number): string {
+    const t = this.nowDate(); t.setHours(0, 0, 0, 0);
+    const start = new Date(t); start.setDate(t.getDate() - ((t.getDay() + 6) % 7));
+    const end = new Date(start); end.setDate(start.getDate() + 7);
+    const inWeek = (at: number): boolean => {
+      const d = new Date(at * 1000); d.setHours(0, 0, 0, 0);
+      return d.getTime() >= start.getTime() && d.getTime() < end.getTime();
+    };
+    const firstApplied = new Map<number, number>(), moved = new Set<number>();
+    for (const e of [...this.d.events].sort((a, b) => a.at - b.at || a.id - b.id)) {
+      if (e.kind === 'stage') {
+        const m = STAGE_MOVE.exec(e.text);
+        if (!m) continue;
+        const to = STAGES.indexOf(m[2]), from = STAGES.indexOf(m[1]);
+        if (to >= 1 && !firstApplied.has(e.job_id)) firstApplied.set(e.job_id, e.at);
+        if (inWeek(e.at) && to > from) moved.add(e.job_id);
+      } else if (e.kind === 'created' && e.text === 'Applied.' && !firstApplied.has(e.job_id)) {
+        firstApplied.set(e.job_id, e.at);
+      }
+    }
+    const applied = [...firstApplied.values()].filter(inWeek).length;
+    const interviews = this.d.interviews.filter((i) => {
+      const d = parseLocal(i.starts_at);
+      return d.getTime() >= start.getTime() && d.getTime() < end.getTime();
+    }).length;
+    const parts: string[] = [];
+    if (applied) parts.push(`${applied} applied`);
+    if (moved.size) parts.push(`${moved.size} moved forward`);
+    if (interviews) parts.push(`${interviews} interview${interviews === 1 ? '' : 's'}`);
+    if (dueCount) parts.push(`${dueCount} follow-up${dueCount === 1 ? '' : 's'} due`);
+    return parts.length ? `This week: ${parts.join(', ')}.` : 'Nothing yet this week.';
+  }
   pulse() {
     const jobs = this.listJobs(true), active = jobs.filter((j) => j.closed_reason === null);
     const reached = [0, 1, 2, 3, 4].map((i) => jobs.filter((j) => j.max_stage >= i).length);
@@ -681,7 +719,7 @@ export class Engine {
       avg_days_in_stage: active.length ? Math.round(active.reduce((s, j) => s + j.days_in_stage, 0) / active.length) : null,
       in_flight: active.filter((j) => j.stage > 0).length,
       follow_ups_due: due.map((j) => ({ id: j.id, company: j.company, title: j.title, stage_name: j.stage_name, days_in_stage: j.days_in_stage, idle_days: j.idle_days, follow_up_on: j.follow_up_on })),
-      stale_days: STALE, applied_total: ids.length, heard_back: heardN, response_rate_pct: ids.length ? pct(heardN, ids.length) : null,
+      stale_days: STALE, week_line: this.weekLine(due.length), applied_total: ids.length, heard_back: heardN, response_rate_pct: ids.length ? pct(heardN, ids.length) : null,
       median_days_to_reply: median, weekly_applied: weeks,
       by_source: bySource.sort((a, b) => b.applied - a.applied || Number(a.source === 'Not set') - Number(b.source === 'Not set') || (a.source < b.source ? -1 : a.source > b.source ? 1 : 0)),
       upcoming_interviews: this.upcoming(14),

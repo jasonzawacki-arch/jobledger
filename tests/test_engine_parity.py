@@ -34,6 +34,10 @@
   words ("That email is already on <name>") in both engines, and the contact is left unchanged;
   keeping its own email or clearing it still goes through (Issue #483).
 
+* The Pulse's one-sentence summary (week_line) is built from jobs the same way on both engines —
+  jobs applied this week, jobs that moved to a later stage this week, interviews this week, and
+  follow-ups now due — drops every zero count, and never shows a percentage (Issue #1285).
+
 The TypeScript half is skipped when Node is not installed."""
 import datetime as dt, json, os, re, shutil, subprocess, sys, unittest
 from pathlib import Path
@@ -161,7 +165,7 @@ const countedEvents = new Proxy(events, { get(target, key, receiver) {
 const { Engine }=__engine;
 const engine=new Engine({app:'jobledger',version:1,jobs,events:countedEvents,contacts:[],prep:[],interviews:[],resume:''},{now:()=>1800000000});
 const listed=engine.listJobs(false);
-console.log(JSON.stringify({jobs:listed.length,reads}));''');
+console.log(JSON.stringify({jobs:listed.length,reads}));''')
         self.assertEqual(out, {"jobs": 300, "reads": 6000})
 
     def test_list_jobs_scans_interviews_once_even_when_no_job_has_an_upcoming_interview(self):
@@ -177,7 +181,7 @@ const countedInterviews = new Proxy(interviews, { get(target, key, receiver) {
 const { Engine }=__engine;
 const engine=new Engine({app:'jobledger',version:1,jobs,events:[],contacts:[],prep:[],interviews:countedInterviews,resume:''},{now:()=>1800000000});
 const listed=engine.listJobs(false);
-console.log(JSON.stringify({jobs:listed.length,reads,next:listed.filter(j=>j.next_interview).length}));''');
+console.log(JSON.stringify({jobs:listed.length,reads,next:listed.filter(j=>j.next_interview).length}));''')
         self.assertEqual(out, {"jobs": 300, "reads": 6000, "next": 0})
 
 
@@ -1120,6 +1124,147 @@ class CalendarUidParity(unittest.TestCase):
                 self.assertRegex(uid, self.JOB_PATTERN)
                 for word in self.PERSONAL:
                     self.assertNotIn(word, uid.lower())
+
+
+# Issue #1285: the Pulse's one-sentence summary. Both engines must build it from the same fixed clock
+# and a small board — the counts come from jobs (applied this week, moved forward, interviews this week,
+# follow-ups now due), zero counts are dropped from the sentence, and there is never a percentage.
+WEEK_LINE_CLOCK = 1_800_000_000.0  # 2027-01-15 08:00 UTC, a Friday; the week runs Mon 2027-01-11 .. Sun 2027-01-17
+WEEK_LINE_TZ = dt.timezone.utc  # pinned on both sides so "this week" lands on the same Monday
+
+
+def _ts(*args):
+    return dt.datetime(*args, tzinfo=dt.timezone.utc).timestamp()
+
+
+def _week_job(jid, *, stage=0, created, max_stage=None, follow=None, stage_changed=None):
+    """A job in a backup's own shape, with source/applied_on defaulted by restore on both engines."""
+    return {
+        "id": jid, "company": f"Co {jid}", "title": "Analyst", "location": "", "pay": "", "url": "",
+        "posted_on": "", "description": "",
+        "stage": stage, "max_stage": stage if max_stage is None else max_stage,
+        "closed_reason": None, "follow_up_on": follow,
+        "stage_changed_at": created if stage_changed is None else stage_changed,
+        "created_at": created, "updated_at": created,
+    }
+
+
+def _week_backup():
+    """A small board with one job per kind of activity the summary counts.
+
+    Job 1 was applied to this week. Job 2 was applied to last week and moved to a later stage this
+    week. Job 3 has an interview scheduled this week. Job 4 has a follow-up date that is now due.
+    Backups carry their own event times, so the summary is exercised over a fixed, hand-picked
+    history instead of one the clock invents on the fly."""
+    this_week = _ts(2027, 1, 12, 12)   # Tue 2027-01-12 12:00 UTC — this week
+    last_week = _ts(2027, 1, 5, 12)    # Tue 2027-01-05 12:00 UTC — the week before
+    return {
+        "app": "jobledger", "version": 1, "resume": "", "contacts": [], "prep": [],
+        "jobs": [
+            _week_job(1, stage=1, created=this_week),
+            _week_job(2, stage=2, max_stage=2, created=last_week, stage_changed=this_week),
+            _week_job(3, stage=2, max_stage=2, created=last_week),
+            _week_job(4, stage=1, created=last_week, follow="2027-01-10"),
+        ],
+        "events": [
+            {"id": 1, "job_id": 1, "at": this_week, "kind": "created", "text": "Applied."},
+            {"id": 2, "job_id": 2, "at": last_week, "kind": "created", "text": "Applied."},
+            {"id": 3, "job_id": 2, "at": this_week, "kind": "stage", "text": "Moved from Applied to Screen."},
+            {"id": 4, "job_id": 3, "at": last_week, "kind": "created", "text": "Applied."},
+            {"id": 5, "job_id": 4, "at": last_week, "kind": "created", "text": "Applied."},
+        ],
+        "interviews": [
+            {"id": 1, "job_id": 3, "starts_at": "2027-01-13T10:00", "minutes": 60, "label": "Final", "place": ""},
+        ],
+    }
+
+
+def _two_applications_backup():
+    """A second week's board: two applications and two interviews this week, nothing else, so the
+    summary reads "2 applied, 2 interviews" with no other count in it."""
+    this_week = _ts(2027, 1, 12, 12)
+    return {
+        "app": "jobledger", "version": 1, "resume": "", "contacts": [], "prep": [],
+        "jobs": [_week_job(1, stage=1, created=this_week), _week_job(2, stage=1, created=this_week)],
+        "events": [
+            {"id": 1, "job_id": 1, "at": this_week, "kind": "created", "text": "Applied."},
+            {"id": 2, "job_id": 2, "at": this_week, "kind": "created", "text": "Applied."},
+        ],
+        "interviews": [
+            {"id": 1, "job_id": 1, "starts_at": "2027-01-14T10:00", "minutes": 60, "label": "Screen", "place": ""},
+            {"id": 2, "job_id": 2, "starts_at": "2027-01-14T14:00", "minutes": 45, "label": "Screen", "place": ""},
+        ],
+    }
+
+
+def _empty_backup():
+    return {"app": "jobledger", "version": 1, "resume": "", "contacts": [], "prep": [],
+            "jobs": [], "events": [], "interviews": []}
+
+
+class WeekLine(unittest.TestCase):
+    """Issue #1285: the Pulse's one-sentence summary reads out of jobs, drops zero counts, and never
+    shows a percentage. Tested on the service with a clock pinned to 2027-01-15 (a Friday); the engine
+    twin below requires the same words on the same board."""
+
+    def _python(self, backup):
+        db = Database()
+        self.addCleanup(db.close)
+        t = Tracker(db, lambda: WEEK_LINE_CLOCK, tz=WEEK_LINE_TZ)
+        t.restore(backup)
+        return t.pulse()["week_line"]
+
+    def test_a_quiet_board_reads_nothing_yet_this_week(self):
+        self.assertEqual(self._python(_empty_backup()), "Nothing yet this week.")
+
+    def test_each_count_that_is_not_zero_is_named_and_the_rest_are_dropped(self):
+        line = self._python(_week_backup())
+        self.assertEqual(line, "This week: 1 applied, 1 moved forward, 1 interview, 1 follow-up due.")
+        # A percentage of one is meaningless, and the summary never shows one (Issue #1285)
+        self.assertNotIn("%", line)
+
+    def test_bigger_counts_pluralise_the_nouns_that_take_an_s(self):
+        line = self._python(_two_applications_backup())
+        self.assertEqual(line, "This week: 2 applied, 2 interviews.")
+        # Neither of those two counts is zero here, and the ones that are zero are dropped
+        self.assertNotIn("follow-up", line)
+        self.assertNotIn("moved forward", line)
+
+
+@unittest.skipUnless(NODE, "needs node")
+class WeekLineParity(unittest.TestCase):
+    """Issue #1285: the phone engine and the service build the same sentence from the same board and
+    the same clock — words, order, pluralisation and the zero-count drop all come out identically."""
+
+    def _engine(self, backup):
+        script = (
+            "(() => { const { Engine } = __engine;"
+            "const data = " + json.dumps(backup)
+            + "; const e = new Engine(data, { now: () => " + repr(WEEK_LINE_CLOCK) + " });"
+            "console.log(JSON.stringify(e.pulse().week_line)); })();"
+        )
+        return run_engine(script, env={**os.environ, "TZ": "UTC"})
+
+    def _python(self, backup):
+        db = Database()
+        self.addCleanup(db.close)
+        t = Tracker(db, lambda: WEEK_LINE_CLOCK, tz=WEEK_LINE_TZ)
+        t.restore(backup)
+        return t.pulse()["week_line"]
+
+    def test_both_engines_build_the_same_sentence_on_a_small_board(self):
+        backup = _week_backup()
+        engine = self._engine(backup)
+        self.assertEqual(engine, self._python(backup))
+        self.assertEqual(engine, "This week: 1 applied, 1 moved forward, 1 interview, 1 follow-up due.")
+
+    def test_both_engines_drop_zero_counts_and_show_no_percentage(self):
+        for backup in (_empty_backup(), _two_applications_backup()):
+            with self.subTest(jobs=len(backup["jobs"])):
+                engine = self._engine(backup)
+                self.assertEqual(engine, self._python(backup))
+                self.assertNotIn("%", engine)
+        self.assertEqual(self._engine(_empty_backup()), "Nothing yet this week.")
 
 
 if __name__ == "__main__":

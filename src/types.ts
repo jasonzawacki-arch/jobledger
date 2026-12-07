@@ -17,6 +17,7 @@ export interface DueItem { id: number; company: string; title: string; stage_nam
 export interface Pulse {
   active: number; total: number; reached: number[]; closed: Record<string, number>; reached_screen_pct: number | null;
   avg_days_in_stage: number | null; in_flight: number; follow_ups_due: DueItem[]; stale_days: number;
+  week_line: string;
   applied_total: number; heard_back: number; response_rate_pct: number | null; median_days_to_reply: number | null;
   weekly_applied: { week_of: string; applied: number }[]; by_source: { source: string; applied: number; heard_back: number }[];
   upcoming_interviews: Upcoming[];

@@ -552,9 +552,64 @@ class Tracker:
             "in_flight": len(in_flight),
             "follow_ups_due": [{"id": j["id"], "company": j["company"], "title": j["title"], "stage_name": j["stage_name"], "days_in_stage": j["days_in_stage"], "idle_days": j["idle_days"], "follow_up_on": j["follow_up_on"]} for j in due],
             "stale_days": self.stale_days,
+            "week_line": self._week_line(len(due)),
             **self._response_stats(jobs),
             "upcoming_interviews": self.upcoming_interviews(),
         }
+
+    def _week_line(self, due_count: int) -> str:
+        """Issue #1285: the one-sentence summary the Pulse opens with. Built from jobs applied in the
+        current week (Monday..Sunday in this server's zone), jobs that moved to a later stage this
+        week, interviews scheduled to start this week, and the number of follow-ups now due. Zero
+        counts are dropped from the sentence so a quiet board reads "Nothing yet this week." never
+        "0 applied" — and never a percentage (a percentage of one is meaningless and one is never
+        what a person needs first). The twin of Engine.pulse's week_line in src/engine/local.ts;
+        change the two together."""
+        today = self._today()
+        week_start = today - dt.timedelta(days=today.weekday())
+        week_end = week_start + dt.timedelta(days=7)  # exclusive
+
+        def in_week(t: float) -> bool:
+            d = dt.datetime.fromtimestamp(t, self.tz).date()
+            return week_start <= d < week_end
+
+        with self.db.lock:
+            evs = self.db.conn.execute("SELECT job_id, at, kind, text FROM events ORDER BY at, id").fetchall()
+            ivs = self.db.conn.execute("SELECT starts_at FROM interviews").fetchall()
+        idx = {n: i for i, n in enumerate(STAGES)}
+        first_applied: dict[int, float] = {}
+        moved: set[int] = set()
+        for e in evs:
+            if e["kind"] == "stage":
+                m = STAGE_MOVE.match(e["text"])
+                if m:
+                    to, frm = idx.get(m.group(2), 0), idx.get(m.group(1), 0)
+                    if to >= 1 and e["job_id"] not in first_applied:
+                        first_applied[e["job_id"]] = e["at"]
+                    if in_week(e["at"]) and to > frm:
+                        moved.add(e["job_id"])
+            elif e["kind"] == "created" and e["text"] == "Applied.":
+                if e["job_id"] not in first_applied:
+                    first_applied[e["job_id"]] = e["at"]
+        applied = sum(1 for t in first_applied.values() if in_week(t))
+        interviews = 0
+        for r in ivs:
+            d = dt.datetime.fromisoformat(r["starts_at"]).date()
+            if week_start <= d < week_end:
+                interviews += 1
+
+        parts: list[str] = []
+        if applied:
+            parts.append(f"{applied} applied")
+        if moved:
+            parts.append(f"{len(moved)} moved forward")
+        if interviews:
+            parts.append(f"{interviews} interview{'' if interviews == 1 else 's'}")
+        if due_count:
+            parts.append(f"{due_count} follow-up{'' if due_count == 1 else 's'} due")
+        if not parts:
+            return "Nothing yet this week."
+        return "This week: " + ", ".join(parts) + "."
 
     def _response_stats(self, jobs: list[dict]) -> dict:
         """When each job was applied to and when it first heard back, worked out from its history.
