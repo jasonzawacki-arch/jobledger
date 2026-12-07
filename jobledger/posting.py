@@ -9,6 +9,7 @@ are checked the same way, the download is size-capped, and nothing is fetched un
 """
 from __future__ import annotations
 
+import codecs
 import datetime as dt
 import html
 import ipaddress
@@ -24,6 +25,9 @@ from urllib.parse import urljoin, urlsplit
 MAX_BYTES = 3_000_000
 TIMEOUT = 12
 MAX_REDIRECTS = 5
+CHARSET_SNIFF_BYTES = 2048  # how far into the body we look for <meta charset> when the header names none
+_HEADER_CHARSET = re.compile(r"charset\s*=\s*[\"']?\s*([\w.:-]+)", re.I)
+_META_CHARSET = re.compile(rb"<meta\b[^>]*?charset\s*=\s*[\"']?\s*([A-Za-z0-9_.:-]+)", re.I)
 UA = "Mozilla/5.0 (JobLedger; personal job tracker) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129 Safari/537.36"
 
 
@@ -100,6 +104,23 @@ def _http_get(url: str) -> tuple[int, dict, bytes]:
         return e.code, {k.lower(): v for k, v in (e.headers or {}).items()}, b""
 
 
+def _decode(body: bytes, ctype: str) -> str:
+    """Decodes a page: a byte order mark wins, then the header's charset, then <meta charset> in the first
+    2048 bytes, then UTF-8. An unknown charset name falls back to UTF-8 rather than failing the read."""
+    if body.startswith(codecs.BOM_UTF8):
+        return body[len(codecs.BOM_UTF8):].decode("utf-8", errors="replace")
+    m = _HEADER_CHARSET.search(ctype)
+    if m:
+        name = m.group(1)
+    else:
+        sniff = _META_CHARSET.search(body[:CHARSET_SNIFF_BYTES])
+        name = sniff.group(1).decode("ascii") if sniff else "utf-8"
+    try:
+        return body.decode(name, errors="replace")
+    except LookupError:
+        return body.decode("utf-8", errors="replace")
+
+
 def fetch(url: str, get: Fetcher = _http_get, resolve: Resolver = _resolve) -> tuple[str, str]:
     """Downloads a page, following up to five redirects and checking each address. Returns (final url, html)."""
     for _ in range(MAX_REDIRECTS + 1):
@@ -122,12 +143,7 @@ def fetch(url: str, get: Fetcher = _http_get, resolve: Resolver = _resolve) -> t
         ctype = headers.get("content-type", "text/html").lower()
         if "html" not in ctype and "xml" not in ctype:
             raise PostingError("That link is not a web page (it may be a PDF or a download)")
-        m = re.search(r"charset=([\w-]+)", ctype)
-        try:
-            text = body.decode(m.group(1) if m else "utf-8", errors="replace")
-        except LookupError:
-            text = body.decode("utf-8", errors="replace")
-        return url, text
+        return url, _decode(body, ctype)
     raise PostingError("That link redirects too many times")
 
 
