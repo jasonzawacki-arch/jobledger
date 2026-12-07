@@ -8,6 +8,8 @@ self.addEventListener('fetch', (e) => {
   const u = new URL(e.request.url);
   if (e.request.method !== 'GET' || u.origin !== location.origin || u.pathname.startsWith('/api/')) return;
   if (e.request.mode === 'navigate') {
-    e.respondWith(fetch(e.request).then((r) => { const copy = r.clone(); caches.open(CACHE).then((c) => c.put('/', copy)); return r; }).catch(() => caches.match('/')));
+    // Only a good '/' document becomes the offline shell: a 404 ('UI not built') or proxy error page, or any other
+    // navigation URL, must not overwrite the last good shell. The response itself still goes to the page as-is.
+    e.respondWith(fetch(e.request).then((r) => { if (r.ok && u.pathname === '/') { const copy = r.clone(); caches.open(CACHE).then((c) => c.put('/', copy)); } return r; }).catch(() => caches.match('/')));
   }
 });

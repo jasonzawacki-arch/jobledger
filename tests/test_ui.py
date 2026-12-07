@@ -1934,5 +1934,84 @@ class UI(unittest.TestCase):
             pg.screenshot(path=f"{SHOTS}/{name}-pulse.png", full_page=True)
 
 
+# Issue #44: runs a service worker in node against a fake cache and network. A navigation that comes back
+# non-ok (a 404 'UI not built', a 500 proxy page) or to a URL other than the shell must not reach the cache,
+# so the offline shell is still the last good '/' document.
+NAV_CHECK = r"""
+const vm = require('node:vm');
+const fs = require('node:fs');
+const [file, base] = process.argv.slice(1);
+const served = new Map();
+const stores = new Map();
+let offline = false;
+const net = async (url) => {
+  if (offline) throw new TypeError('offline');
+  const [status, body] = served.get(url) || [404, 'not found'];
+  return new Response(body, { status });
+};
+const caches = {
+  open: async (name) => {
+    if (!stores.has(name)) stores.set(name, new Map());
+    const m = stores.get(name);
+    return { add: async (u) => { const url = new URL(u, base).href; const r = await net(url); if (!r.ok) throw new TypeError('bad ' + r.status); m.set(url, r); },
+      put: async (u, r) => { m.set(new URL(u, base).href, r); } };
+  },
+  match: async (req) => { const key = typeof req === 'string' ? new URL(req, base).href : req.url; for (const m of stores.values()) if (m.has(key)) return m.get(key).clone(); },
+  keys: async () => [...stores.keys()],
+  delete: async (name) => stores.delete(name),
+};
+const handlers = {};
+const self = { addEventListener: (t, f) => { handlers[t] = f; }, skipWaiting: async () => {}, clients: { claim: async () => {} }, registration: { scope: base } };
+vm.runInNewContext(fs.readFileSync(file, 'utf8'), { self, caches, fetch: (r) => net(r.url), Response, URL, location: new URL(base), console });
+const run = (type, ev) => { const waits = []; handlers[type]({ ...ev, waitUntil: (p) => waits.push(p) }); return Promise.all(waits); };
+const settle = () => new Promise((done) => setTimeout(done, 10));  // the worker's cache write is not awaited
+const nav = async (url) => {
+  let responded = null;
+  handlers.fetch({ request: { url, method: 'GET', mode: 'navigate' }, respondWith: (p) => { responded = p; } });
+  const r = responded ? await responded : await net(url);
+  await settle();
+  return r;
+};
+(async () => {
+  const out = {};
+  served.set(base, [200, 'shell v1']); served.set(base + 'index.html', [200, 'shell v1']);
+  await run('install', {});
+  await run('activate', {});
+  served.set(base + 'board', [200, 'board page']);
+  out.board = (await nav(base + 'board')).status;
+  served.set(base + 'board', [404, 'UI not built']);
+  out.board404 = (await nav(base + 'board')).status;
+  served.set(base, [500, 'proxy error']); served.set(base + 'index.html', [500, 'proxy error']);
+  out.root500 = (await nav(base)).status;
+  offline = true;
+  out.offlineAfterErrors = await (await nav(base)).text();
+  offline = false;
+  served.set(base, [200, 'shell v2']); served.set(base + 'index.html', [200, 'shell v2']);
+  await nav(base);
+  offline = true;
+  out.offlineAfterUpdate = await (await nav(base)).text();
+  console.log(JSON.stringify(out));
+})().catch((err) => { console.error(err); process.exit(1); });
+"""
+
+
+class ServiceWorkerNavigation(unittest.TestCase):
+    """Issue #44: both service workers keep only ok responses for the shell, and the offline shell survives errors."""
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_only_ok_shell_navigations_are_cached(self):
+        for swfile, base in (("sw.js", "http://jobledger.test/"), ("sw-phone.js", "http://phone.test/app/")):
+            with self.subTest(worker=swfile):
+                proc = subprocess.run(["node", "-e", NAV_CHECK, str(ROOT / "src" / "pwa" / swfile), base],
+                                      capture_output=True, text=True, timeout=60)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                out = json.loads(proc.stdout)
+                self.assertEqual(out["board"], 200)
+                self.assertEqual(out["board404"], 404)  # the page still sees the real response
+                self.assertEqual(out["root500"], 500)
+                self.assertEqual(out["offlineAfterErrors"], "shell v1", "an error navigation replaced the shell")
+                self.assertEqual(out["offlineAfterUpdate"], "shell v2")  # a good '/' still refreshes the shell
+
+
 if __name__ == "__main__":
     unittest.main()
