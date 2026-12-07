@@ -75,9 +75,25 @@ def _check(url: str, resolve: Resolver) -> tuple[str, str]:
         ip = ipaddress.ip_address(a.split("%")[0])
         if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
             ip = ip.ipv4_mapped
+        elif isinstance(ip, ipaddress.IPv6Address) and _embedded_ipv4(ip) is not None:
+            ip = _embedded_ipv4(ip)
         if not ip.is_global or ip.is_multicast:
             raise PostingError("That address is on this computer or your local network, so it is not fetched")
     return url, addrs[0]
+
+
+_NAT64 = ipaddress.IPv6Network("64:ff9b::/96")
+_SIX_TO_FOUR = ipaddress.IPv6Network("2002::/16")
+_IPV4_COMPATIBLE = ipaddress.IPv6Network("::/96")
+
+
+def _embedded_ipv4(ip: ipaddress.IPv6Address) -> Optional[ipaddress.IPv4Address]:
+    """The IPv4 address inside a NAT64, 6to4 or IPv4-compatible IPv6 address, or None for any other address."""
+    if ip in _NAT64 or ip in _IPV4_COMPATIBLE:
+        return ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+    if ip in _SIX_TO_FOUR:
+        return ipaddress.IPv4Address((int(ip) >> 80) & 0xFFFFFFFF)
+    return None
 
 
 def _is_ip(host: str) -> bool:
