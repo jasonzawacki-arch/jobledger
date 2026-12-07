@@ -363,3 +363,10 @@ a.btn:not(.job-link) { color: var(--ink); } a.btn { display: inline-flex; align-
   button:focus-visible, a:focus-visible,
   input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
 }
+
+/* Issue #1217: with the on-screen keyboard up the viewport is about 500px tall, so the Add job, Edit
+   details and Interview forms keep their Save row in view and the focused field clear of it. */
+@media (max-width: 560px) and (max-height: 560px) {
+  form[data-form] > .btns, [data-interview-form] > .btns { position: sticky; bottom: 0; z-index: 2; background: var(--panel); padding: 8px 0; }
+  form[data-form] :is(input, select, textarea), [data-interview-form] :is(input, select, textarea) { scroll-margin-bottom: 76px; }
+}

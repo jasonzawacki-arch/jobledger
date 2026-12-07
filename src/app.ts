@@ -1181,6 +1181,13 @@ document.addEventListener('input', (ev) => {
   clearTimeout(searchTimer);
   searchTimer = window.setTimeout(runSearch, 150);
 });
+/* Issue #1217: with the keyboard up (a short viewport), a field that is only partly on screen is not
+   scrolled by focus alone; bring all of it above the form's pinned Save row (scroll-margin in style.css). */
+document.addEventListener('focusin', (ev) => {
+  const t = ev.target as HTMLElement;
+  if (t.matches('input, select, textarea') && t.closest('form[data-form], [data-interview-form]')
+    && matchMedia('(max-width: 560px) and (max-height: 560px)').matches) t.scrollIntoView({ block: 'nearest' });
+});
 window.addEventListener('popstate', () => {
   closeFormFromBack();
 });
