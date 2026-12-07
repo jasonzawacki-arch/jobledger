@@ -26,6 +26,10 @@
   import and restore alike — instead of saved as overdue forever and written into a nonsense
   calendar event (Issue #541). Interviews already refuse years outside the same range.
 
+* The Pulse's upcoming interviews are cut on wall-clock time in both engines: a window of N days ends at the same
+  wall time N days on, and an interview is over at its wall-clock end, so a clock change never moves a cutoff by an hour
+  (Issue #1164). Five edge cases around the cutoff and the end time, on 2027's clock-change days and an ordinary day.
+
 * Editing a contact's email to one another contact on the same job uses is refused with the same
   words ("That email is already on <name>") in both engines, and the contact is left unchanged;
   keeping its own email or clearing it still goes through (Issue #483).
@@ -34,6 +38,7 @@ The TypeScript half is skipped when Node is not installed."""
 import datetime as dt, json, os, re, shutil, subprocess, sys, unittest
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
+from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))  # the repo root, so `python3 tests/test_engine_parity.py` runs like `unittest discover`
@@ -801,6 +806,82 @@ class InterviewLinkParity(unittest.TestCase):
                 self.assertEqual(engine["phone"], engine["phonePython"])
                 self.assertEqual(parse_qs(urlparse(engine["phone"]).query)["dates"][0], utc)
                 self.assertEqual(engine["ics"], python_ics)
+
+
+# Issue #1164: the Pulse's upcoming window. Both engines cut it on wall-clock time in New York: a window of
+# N days ends at the same wall time N days on, and an interview is over when its wall-clock end has passed.
+# The 2027 clock changes (spring forward Sun Mar 14 at 02:00, fall back Sun Nov 7 at 02:00) are run directly:
+# a window that spans the change, and a clock placed after it so an interview that starts in the lost or
+# repeated hour is judged. A January day is the ordinary control.
+UPCOMING_TZ = ZoneInfo("America/New_York")
+
+
+def NY(*wall):
+    """A New York wall-clock time as an aware datetime, so .timestamp() is the real instant."""
+    return dt.datetime(*wall, tzinfo=UPCOMING_TZ)
+
+
+UPCOMING_SCENARIOS = [
+    # (label, clock as New York wall time, window in days, extra interviews as (starts_at, minutes, in the window?))
+    ("ordinary", NY(2027, 1, 15, 8, 0), 14, []),
+    ("spring forward, clock before", NY(2027, 3, 14, 1, 0), 1, []),
+    ("spring forward, clock after", NY(2027, 3, 14, 3, 0), 14, [("2027-03-14T01:30", 60, False)]),  # ends 02:30 wall, an hour before 03:00
+    ("fall back, clock before", NY(2027, 11, 7, 0, 30), 1, []),
+    ("fall back, clock after", NY(2027, 11, 7, 3, 0), 14, [("2027-11-07T01:30", 90, True)]),  # ends 03:00 wall, exactly now
+]
+
+
+@unittest.skipUnless(NODE, "needs node")
+class UpcomingWindowParity(unittest.TestCase):
+    """Both engines return the same upcoming interview ids, in the same order, for five edge cases around
+    the window's cutoff and the interview's end time, with a different length on each. Each scenario is
+    run on a clock-change day of 2027 (and on an ordinary day), with TZ pinned to New York on both sides."""
+
+    JOB = {"id": 1, "company": "Acme", "title": "Analyst", "location": "", "pay": "", "url": "", "posted_on": "",
+           "description": "", "source": "", "stage": 1, "max_stage": 1, "closed_reason": None, "follow_up_on": None,
+           "stage_changed_at": 0, "created_at": 0, "updated_at": 0}
+
+    def _python(self, clock, days, interviews):
+        db = Database()
+        self.addCleanup(db.close)
+        t = Tracker(db, lambda: clock.timestamp(), tz=UPCOMING_TZ)
+        jid = t.add_job({"company": "Acme", "title": "Analyst", "stage": 1})["id"]
+        for label, starts_at, minutes in interviews:
+            t.add_interview(jid, {"starts_at": starts_at, "minutes": minutes, "label": label})
+        stored = t.get_job(jid)["interviews"]  # the rows both engines are handed, with the ids Python assigned
+        return [i["id"] for i in t.upcoming_interviews(days=days)], {i["id"]: i["label"] for i in stored}, stored
+
+    def _engine(self, clock, days, stored):
+        rows = [{"id": i["id"], "job_id": 1, "starts_at": i["starts_at"], "minutes": i["minutes"], "label": i["label"], "place": ""}
+                for i in stored]
+        script = (
+            "const { Engine } = __engine;"
+            "const data = { app: 'jobledger', version: 1, jobs: " + json.dumps([self.JOB])
+            + ", events: [], contacts: [], prep: [], interviews: " + json.dumps(rows) + ", resume: '' };"
+            "const e = new Engine(data, { now: () => " + repr(clock.timestamp()) + " });"
+            "console.log(JSON.stringify(e.upcoming(" + str(days) + ").map((i) => i.id)));"
+        )
+        return run_engine(script, env={**os.environ, "TZ": "America/New_York"})
+
+    def test_both_engines_return_the_same_ids_in_the_same_order(self):
+        for label, clock, days, extra in UPCOMING_SCENARIOS:
+            with self.subTest(scenario=label):
+                cutoff = clock + dt.timedelta(days=days)
+                fmt = lambda d: d.strftime("%Y-%m-%dT%H:%M")
+                # The five edge cases: starts on the cutoff, one minute past it, ends exactly now, ended one
+                # minute before now, and a long one still running. Minute lengths: 30, 15, 45, 60, 600.
+                interviews = [
+                    ("on the cutoff", fmt(cutoff), 30),
+                    ("one minute past the cutoff", fmt(cutoff + dt.timedelta(minutes=1)), 15),
+                    ("ends exactly now", fmt(clock - dt.timedelta(minutes=45)), 45),
+                    ("ended a minute before now", fmt(clock - dt.timedelta(minutes=61)), 60),
+                    ("still running", fmt(clock - dt.timedelta(hours=2)), 600),
+                ] + [(f"transition {n}", s, m) for n, (s, m, _) in enumerate(extra)]
+                expect_in = {"on the cutoff", "ends exactly now", "still running"} | {f"transition {n}" for n, (_, _, inside) in enumerate(extra) if inside}
+                python_ids, names, stored = self._python(clock, days, interviews)
+                self.assertEqual(sorted(names[i] for i in python_ids), sorted(expect_in))
+                engine_ids = self._engine(clock, days, stored)
+                self.assertEqual(engine_ids, python_ids)
 
 
 class DateYearMixin:
