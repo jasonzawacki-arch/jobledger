@@ -1715,6 +1715,73 @@ class UI(unittest.TestCase):
         self.assertEqual(self.errors, [])
         pg.context.close()
 
+    def assert_keyboard_open(self, pg, form, fields, save, where):
+        # Issue #1217: with the on-screen keyboard up, the viewport is about 500px tall at 360px wide.
+        # Focusing each field must leave that field and the form's Save button inside the viewport.
+        # Scrolling the form to get there is fine; the check is on the rects after each focus.
+        for name in fields:
+            with self.subTest(form=where, field=name):
+                pg.focus("%s [name=%s]" % (form, name))
+                got = pg.evaluate(
+                    """([fs, ss]) => {
+                      const f = document.querySelector(fs).getBoundingClientRect();
+                      const s = document.querySelector(ss).getBoundingClientRect();
+                      return { focused: document.activeElement.getAttribute('name'), h: innerHeight,
+                               field: [f.top, f.bottom], save: [s.top, s.bottom] };
+                    }""",
+                    ["%s [name=%s]" % (form, name), save],
+                )
+                self.assertEqual(got["focused"], name)
+                self.assertGreaterEqual(got["field"][0], 0, "%s field top above the viewport" % name)
+                self.assertLessEqual(got["field"][1], got["h"], "%s field bottom below the viewport" % name)
+                self.assertGreaterEqual(got["save"][0], 0, "Save top above the viewport after %s" % name)
+                self.assertLessEqual(got["save"][1], got["h"], "Save bottom below the viewport after %s" % name)
+        self.assertEqual(self.errors, [])
+
+    def test_keyboard_open_add_job_keeps_field_and_save_in_view(self):
+        # Issue #1217: 360x500 stands in for the keyboard being open. Company, Title, then every
+        # other field of the Add job form, each focused in turn.
+        pg = self.page(w=360, h=740)
+        pg.set_viewport_size({"width": 360, "height": 500})
+        pg.click("[data-add]")
+        pg.wait_for_selector("form[data-form=add]")
+        self.assert_keyboard_open(
+            pg, "form[data-form=add]",
+            ["company", "title", "location", "pay", "url", "posted_on", "source", "stage", "description"],
+            "form[data-form=add] button[type=submit]", "Add job",
+        )
+        pg.context.close()
+
+    def test_keyboard_open_edit_details_keeps_field_and_save_in_view(self):
+        pg = self.page(w=360, h=740)
+        pg.click("[data-add]")
+        pg.fill("input[name=company]", "Keyboard Co"); pg.fill("input[name=title]", "Role")
+        pg.click("form[data-form=add] button[type=submit]")
+        pg.wait_for_selector(".hero h2")
+        pg.set_viewport_size({"width": 360, "height": 500})
+        pg.click(".hero [data-edit]")
+        pg.wait_for_selector("form[data-form=edit]")
+        self.assert_keyboard_open(
+            pg, "form[data-form=edit]",
+            ["company", "title", "location", "pay", "url", "posted_on", "source", "description"],
+            "form[data-form=edit] button[type=submit]", "Edit details",
+        )
+        pg.context.close()
+
+    def test_keyboard_open_interview_form_keeps_field_and_save_in_view(self):
+        pg = self.page(w=360, h=740)
+        pg.click("[data-add]")
+        pg.fill("input[name=company]", "Keyboard Co"); pg.fill("input[name=title]", "Role")
+        pg.click("form[data-form=add] button[type=submit]")
+        pg.wait_for_selector(".hero h2")
+        pg.set_viewport_size({"width": 360, "height": 500})
+        pg.wait_for_selector("[data-interview-form]")
+        self.assert_keyboard_open(
+            pg, "[data-interview-form]", ["starts_at", "minutes", "label", "place"],
+            "[data-interview-form] button[type=submit]", "Interview",
+        )
+        pg.context.close()
+
     def test_phone_toolbar_at_390px(self):
         # Issue #76: same stacking rules hold at 390px, without injecting the Play-build-only counter.
         pg = self.page(w=390, h=800)
