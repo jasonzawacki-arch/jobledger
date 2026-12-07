@@ -1379,6 +1379,27 @@ class UI(unittest.TestCase):
         self.assertEqual(self.errors, [])
         pg.context.close()
 
+    def test_close_as_row_is_a_named_group_at_360px(self):
+        # Item #1163: the "Close as:" row is a group named by its label, so the accessibility tree
+        # announces what the three buttons do. Each button keeps its data-close hook and 48px height
+        # at a 360px phone width, and the label's size comes from the .close-label class.
+        pg = self.page(w=360, h=800)
+        self.add(pg, "Group Co", "Analyst")
+        pg.click(".card >> text=Group Co")
+        pg.wait_for_selector(".hero")
+        group = pg.get_by_role("group", name="Close as")
+        self.assertEqual(group.count(), 1)
+        buttons = group.get_by_role("button")
+        self.assertEqual(buttons.count(), 3)
+        self.assertEqual(pg.locator(".btns[role=group] [data-close]").count(), 3)
+        for r in ["rejected", "withdrawn", "ghosted"]:
+            box = pg.locator(f"[data-close={r}]").bounding_box()
+            self.assertGreaterEqual(box["height"], 48, r)
+        self.assertEqual(pg.locator(".close-label").inner_text(), "Close as:")
+        self.assertEqual(pg.locator(".close-label").evaluate("e => getComputedStyle(e).fontSize"), "13px")
+        self.assertEqual(self.errors, [])
+        pg.context.close()
+
     def test_board_move_menu_keyboard_focus(self):
         # Issue #19: render() replaces the board DOM; opening/closing the Move
         # menu must not drop keyboard focus to <body>.
