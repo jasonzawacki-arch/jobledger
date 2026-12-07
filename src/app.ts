@@ -1,4 +1,5 @@
 import { api, ApiError, getAiKey, getToken, setAiKey, setToken } from './api';
+import { calendarName, downloadName } from './engine/local';
 import { dataKept } from './engine/store';
 import { FREE_JOB_CAP, isPro, restoreGateMessage } from './pro';
 import { CLOSED_LABEL, Job, Match, Pulse, Rewrite, SOURCES, STAGES } from './types';
@@ -128,15 +129,6 @@ const plusDaysIso = (days: number): string => {
   t.setDate(t.getDate() + days);
   return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
 };
-/** Issue #411: the name a download saves as. It carries the day the file was made — the viewer's
- *  own local day, not UTC's — and how many jobs it holds, closed ones included: a second backup
- *  never lands as "jobledger-backup (1).json" with nobody able to tell which is newest when
- *  restoring on a new phone, and one job reads "1job". Mirrors download_name() in
- *  jobledger/service.py; change the two together. */
-function downloadName(kind: 'backup' | 'export', day: string, jobs: number): string {
-  const ext = kind === 'backup' ? 'json' : 'csv';
-  return `jobledger-${kind}-${day}-${jobs}job${jobs === 1 ? '' : 's'}.${ext}`;
-}
 /* Issue #488: which backup a chosen file is, before it replaces everything. Three similar files on a
    phone are indistinguishable by name, and the person is deciding whether this is yesterday's backup
    or an old one. The file's own exported_at (epoch seconds, written by both the phone engine's
@@ -935,10 +927,10 @@ document.addEventListener('click', async (ev) => {
     }
     return;
   }
-  else if (d.ics !== undefined && S.sel !== null) { if (await guard(async () => { await api.download(`/api/jobs/${S.sel}/calendar.ics?tz=${encodeURIComponent(userTimeZone())}`, `jobledger-follow-up-${S.sel}.ics`); return true; })) toast('Calendar file downloaded.'); return; }
+  else if (d.ics !== undefined && S.sel !== null) { if (await guard(async () => { await api.download(`/api/jobs/${S.sel}/calendar.ics?tz=${encodeURIComponent(userTimeZone())}`, calendarName(S.sel, todayIso())); return true; })) toast('Calendar file downloaded.'); return; }
   else if (d.icsAll !== undefined) {
     if (!S.jobs.some((j) => !j.closed_reason && j.reminder_on)) { toast('No open jobs have a follow-up yet.'); return; }
-    if (await guard(async () => { await api.download(`/api/calendar.ics?tz=${encodeURIComponent(userTimeZone())}`, 'jobledger-follow-ups.ics'); return true; })) toast('Calendar file downloaded.'); return;
+    if (await guard(async () => { await api.download(`/api/calendar.ics?tz=${encodeURIComponent(userTimeZone())}`, calendarName(null, todayIso())); return true; })) toast('Calendar file downloaded.'); return;
   }
   else if (d.backup !== undefined) {
     // Issue #212: a successful download records today as the last backup, so the Data tab can show

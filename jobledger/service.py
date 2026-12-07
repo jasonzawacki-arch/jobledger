@@ -815,6 +815,9 @@ class Tracker:
         with self.db.lock:
             return download_name("export", self._today(), self._job_count())
 
+    def calendar_filename(self, job_id: int | None) -> str:
+        return calendar_name(job_id, self._today())
+
     def backup(self) -> dict:
         with self.db.lock:
             jobs = [dict(r) for r in self.db.conn.execute("SELECT * FROM jobs ORDER BY id")]
@@ -946,3 +949,11 @@ def download_name(kind: str, day: dt.date, jobs: int) -> str:
         raise ValueError("kind must be backup or export")
     ext = "json" if kind == "backup" else "csv"
     return f"jobledger-{kind}-{day.isoformat()}-{jobs}job{'' if jobs == 1 else 's'}.{ext}"
+
+
+def calendar_name(job_id: int | None, day: dt.date) -> str:
+    """The name a calendar file saves as: the local day it was made, one job's or all open follow-ups.
+    The twin of calendarName() in src/app.ts and the phone engine's filenames; change them together."""
+    if job_id is None:
+        return f"jobledger-follow-ups-{day.isoformat()}.ics"
+    return f"jobledger-follow-up-{job_id}-{day.isoformat()}.ics"

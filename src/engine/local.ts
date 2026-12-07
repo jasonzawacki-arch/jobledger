@@ -43,6 +43,20 @@ const CLOSED = ['rejected', 'withdrawn', 'ghosted'];
 const CLOSED_TEXT: Record<string, string> = { rejected: 'Rejected.', withdrawn: 'Withdrew the application.', ghosted: 'No response.' };
 /** close()'s history line for a reason — exported so tests can compare it with the Python service's. */
 export function closeEventText(reason: string): string { return CLOSED_TEXT[reason]; }
+/** Issue #411: the name a download saves as. It carries the day the file was made — the viewer's
+ *  own local day, not UTC's — and how many jobs it holds, closed ones included: a second backup
+ *  never lands as "jobledger-backup (1).json" with nobody able to tell which is newest when
+ *  restoring on a new phone, and one job reads "1job". Mirrors download_name() in
+ *  jobledger/service.py; change the two together. */
+export function downloadName(kind: 'backup' | 'export', day: string, jobs: number): string {
+  const ext = kind === 'backup' ? 'json' : 'csv';
+  return `jobledger-${kind}-${day}-${jobs}job${jobs === 1 ? '' : 's'}.${ext}`;
+}
+/** The name a calendar file saves as: the day it was made, for one job's follow-up or all of them.
+ *  Mirrors calendar_name() in jobledger/service.py; change the two together. */
+export function calendarName(jobId: number | null, day: string): string {
+  return jobId === null ? `jobledger-follow-ups-${day}.ics` : `jobledger-follow-up-${jobId}-${day}.ics`;
+}
 const LIMITS: Record<string, number> = { company: 120, title: 160, location: 120, pay: 80, url: 500, posted_on: 10, applied_on: 10, description: 60000, source: 80 };
 const EDITABLE = ['company', 'title', 'location', 'pay', 'url', 'posted_on', 'applied_on', 'description', 'source'] as const;
 type Editable = typeof EDITABLE[number];
@@ -944,9 +958,9 @@ export class Engine {
     if (path === '/api/import') { if (this.demo) sandbox('Importing a file'); const t = (body as { csv?: unknown } | null)?.csv; return this.changed(this.importCsv(t), 201); }
     if (path === '/api/restore') { if (this.demo) sandbox('Restoring a backup'); const c = this.restore(body); this.restoredSync = true; return this.changed(c); }
     if (path === '/api/erase') { if (this.demo) sandbox('Erasing the data'); this.erase(); return this.changed({ jobs: 0, events: 0 }); }
-    if (path === '/api/export.csv') { if (this.demo) sandbox('Downloading files'); return { status: 200, text: this.exportCsv(), type: 'text/csv', filename: 'jobledger.csv' }; }
-    if (path === '/api/backup') { if (this.demo) sandbox('Downloading files'); return { status: 200, text: JSON.stringify(this.backup()), type: 'application/json', filename: 'jobledger-backup.json' }; }
-    if (path === '/api/calendar.ics') { if (this.demo) sandbox('Downloading files'); return { status: 200, text: this.calendar(null), type: 'text/calendar', filename: 'jobledger-follow-ups.ics' }; }
+    if (path === '/api/export.csv') { if (this.demo) sandbox('Downloading files'); return { status: 200, text: this.exportCsv(), type: 'text/csv', filename: downloadName('export', this.today(), this.d.jobs.length) }; }
+    if (path === '/api/backup') { if (this.demo) sandbox('Downloading files'); return { status: 200, text: JSON.stringify(this.backup()), type: 'application/json', filename: downloadName('backup', this.today(), this.d.jobs.length) }; }
+    if (path === '/api/calendar.ics') { if (this.demo) sandbox('Downloading files'); return { status: 200, text: this.calendar(null), type: 'text/calendar', filename: calendarName(null, this.today()) }; }
     const m = /^\/api\/jobs\/(\d+)(\/.*)?$/.exec(path);
     if (!m) throw new Missing();
     const id = Number(m[1]), rest = m[2] ?? '';
@@ -960,7 +974,7 @@ export class Engine {
     if (rest === '/close') return this.changed(this.close(id, (body as { reason?: unknown } | null)?.reason));
     if (rest === '/reopen') { const r = this.row(id); return this.changed(r.closed_reason !== null ? this.move(id, r.stage) : this.getJob(id)); }
     if (rest === '/match') return { status: 200, json: this.matchJob(id) };
-    if (rest === '/calendar.ics') { if (this.demo) sandbox('Downloading files'); return { status: 200, text: this.calendar(id), type: 'text/calendar', filename: `jobledger-follow-up-${id}.ics` }; }
+    if (rest === '/calendar.ics') { if (this.demo) sandbox('Downloading files'); return { status: 200, text: this.calendar(id), type: 'text/calendar', filename: calendarName(id, this.today()) }; }
     if (rest === '/rewrite') {
       if (this.demo) throw new Bad('Wording suggestions need the phone app or the full app, with your own API key.');
       return this.rewrite(id, (headers.get('x-anthropic-key') ?? '').trim(), body);

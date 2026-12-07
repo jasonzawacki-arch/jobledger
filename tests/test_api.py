@@ -229,6 +229,27 @@ class SearchAndCalendar(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertIn(b"Initech", raw); self.assertNotIn(b"Hooli", raw)
 
+    def test_download_names_carry_the_local_day_and_type(self):
+        # Issue #1041: every download names its file with the local day and sends the type that matches
+        # it, so a phone browser saves a .ics, .csv or .json rather than a bare name or text/plain.
+        from jobledger.service import calendar_name, download_name
+        c = self.s.call
+        today = self.s.app.state.tracker._today()
+        _, a = j(c("POST", "/api/jobs", {"company": "Globex", "title": "Clerk", "stage": 1}))
+        jobs = len(json.loads(c("GET", "/api/backup")[1])["jobs"])
+        cases = [
+            (f"/api/jobs/{a['id']}/calendar.ics", "text/calendar", calendar_name(a["id"], today)),
+            ("/api/calendar.ics", "text/calendar", calendar_name(None, today)),
+            ("/api/export.csv", "text/csv", download_name("export", today, jobs)),
+            ("/api/backup", "application/json", download_name("backup", today, jobs)),
+        ]
+        for path, ctype, name in cases:
+            with self.subTest(path=path):
+                with urllib.request.urlopen(urllib.request.Request(self.s.base + path)) as r:
+                    self.assertTrue(r.headers["Content-Type"].startswith(ctype), r.headers["Content-Type"])
+                    self.assertEqual(r.headers["Content-Disposition"], f'attachment; filename="{name}"')
+                    self.assertRegex(name, r"\d{4}-\d{2}-\d{2}")
+
 
 class PostingAndInterviews(unittest.TestCase):
     def test_posting_endpoint_and_interviews(self):
