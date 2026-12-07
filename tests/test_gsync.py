@@ -639,6 +639,39 @@ class GoogleDriveSync(unittest.TestCase):
         self.assertEqual(a.input_value("textarea[name=description]"), "remote tie text")
         self.assertEqual(self.errors, [])
 
+    def test_failed_apply_save_does_not_stop_later_edits_from_syncing(self):
+        # A pulled change whose save rejects once must not leave the sync stuck in its applying
+        # state: no jobledger:data on the failed apply, and the next edit still reaches sync.changed().
+        a = self.device()
+        self.add(a, "Acme")
+        self.turn_on(a)
+        a.wait_for_timeout(1500)  # first sync uploads the starting records
+        a.evaluate("""() => {
+          window.__failSave = false; window.__failSaveFired = false; window.__dataEvents = 0; window.__changed = 0;
+          const stringify = JSON.stringify;
+          JSON.stringify = function (v, ...rest) {  // save() rejects on the one whole-dataset write after arming
+            if (window.__failSave && v && Array.isArray(v.jobs)) {
+              window.__failSave = false; window.__failSaveFired = true;
+              throw new Error('forced save failure for test');
+            }
+            return stringify.call(this, v, ...rest);
+          };
+          window.addEventListener('jobledger:data', () => window.__dataEvents++);
+          const s = window.__JL_SYNC__, changed = s.changed.bind(s);
+          s.changed = () => { window.__changed++; changed(); };
+        }""")
+        self.set_remote("jobs:9001", 2000000000000, self.job_record(9001, "Remote Co", 2000000000000))
+        a.evaluate("window.__failSave = true")
+        self.sync_now(a)  # the pull applies the remote job; its save rejects
+        self.assertTrue(a.evaluate("window.__failSaveFired"))
+        self.assertEqual(a.evaluate("window.__dataEvents"), 0)
+
+        self.edit_description(a, "Acme", "edit after the failed save")
+        a.wait_for_timeout(600)
+        self.assertGreaterEqual(a.evaluate("window.__changed"), 1)
+        self.assertEqual(a.evaluate("window.__dataEvents"), 0)
+        self.assertEqual(self.errors, [])
+
     def test_expired_access_shows_sync_button(self):
         a = self.device(exp=30)  # 30 s minus the 60 s margin: expired at once
         self.turn_on(a)

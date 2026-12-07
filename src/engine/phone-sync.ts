@@ -129,12 +129,15 @@ export function startSync(engine: Engine, tr: Tracker): Sync | null {
     items: async () => tr.items(engine.d),
     async apply(items, keys) {
       applying = true;
-      applyItems(engine.d, items, keys);
-      tr.snap = snapshot(engine.d);
-      for (const k of keys) tr.mt[k] = items[k].t;
-      await saveMeta(tr.mt);
-      await save(engine.d);
-      applying = false;
+      try {
+        applyItems(engine.d, items, keys);
+        tr.snap = snapshot(engine.d);
+        for (const k of keys) tr.mt[k] = items[k].t;
+        await saveMeta(tr.mt);
+        await save(engine.d);
+      } finally {
+        applying = false;
+      }
       window.dispatchEvent(new CustomEvent('jobledger:data'));
     },
     hasData: () => engine.d.jobs.length > 0,

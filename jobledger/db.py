@@ -90,6 +90,7 @@ SCHEMA = [
     # version 5: the application date supplied by a spreadsheet
     "ALTER TABLE jobs ADD COLUMN applied_on TEXT NOT NULL DEFAULT '';",
 ]
+SCHEMA_VERSION = len(SCHEMA)  # the version a new or upgraded database ends at
 
 
 def private_db_files(path: str) -> list[str]:
@@ -135,9 +136,9 @@ class Database:
     def migrate(self) -> None:
         with self.lock:
             v = self.conn.execute("PRAGMA user_version").fetchone()[0]
-            if v > len(SCHEMA):
+            if v > SCHEMA_VERSION:
                 raise RuntimeError(f"Database is from a newer JobLedger (schema {v}). Update the app.")
-            for i in range(v, len(SCHEMA)):
+            for i in range(v, SCHEMA_VERSION):
                 self.conn.executescript("BEGIN;" + SCHEMA[i] + f"PRAGMA user_version = {i + 1};COMMIT;")
 
     def close(self) -> None:
