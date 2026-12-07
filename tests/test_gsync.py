@@ -362,6 +362,62 @@ class GoogleDriveSync(unittest.TestCase):
         self.assertEqual(pushed, {e["text"] for e in events})  # every one of them reached Drive too
         self.assertEqual(self.errors, [])
 
+    def test_combine_moves_child_records_with_a_renumbered_job_and_keeps_identical_records(self):
+        # Local job 1 means another job in Drive, so it gets a new id; its contacts, interviews, prep and events
+        # must follow it there, and every child with a colliding id is renumbered separately. Job 2 and its event
+        # are the same on both sides, so they keep their ids.
+        pin = 2000000000000
+        shared_job = self.job_record(2, "Shared Co", pin + 5)
+        shared_event = {"id": 2, "job_id": 2, "at": pin, "kind": "note", "text": "shared note"}
+        remote = {
+            "jobs:1": {"t": pin, "v": self.job_record(1, "Remote Co", pin)},
+            "jobs:2": {"t": pin, "v": shared_job},
+            "events:1": {"t": pin, "v": {"id": 1, "job_id": 1, "at": pin, "kind": "note", "text": "remote note"}},
+            "events:2": {"t": pin, "v": shared_event},
+            "contacts:1": {"t": pin, "v": {"id": 1, "job_id": 1, "name": "Remote Person", "role": "", "email": "", "last_contacted_on": ""}},
+            "interviews:1": {"t": pin, "v": {"id": 1, "job_id": 1, "starts_at": "2030-01-01T10:00", "minutes": 30, "label": "Remote call", "place": ""}},
+            "prep:1": {"t": pin, "v": {"id": 1, "job_id": 1, "text": "remote prep", "done": False, "position": 1}},
+        }
+        self.drive.seed(remote)
+        b = self.device(pin=pin)
+        self.seed_record(b, {
+            "app": "jobledger", "version": 1, "resume": "",
+            "jobs": [self.job_record(1, "Local Co", pin + 1000), shared_job],
+            "events": [{"id": 1, "job_id": 1, "at": pin + 1000, "kind": "note", "text": "local note"}, shared_event],
+            "contacts": [{"id": 1, "job_id": 1, "name": "Local Person", "role": "", "email": "", "last_contacted_on": ""}],
+            "interviews": [{"id": 1, "job_id": 1, "starts_at": "2030-02-01T10:00", "minutes": 45, "label": "Local call", "place": ""}],
+            "prep": [{"id": 1, "job_id": 1, "text": "local prep", "done": False, "position": 1}],
+        })
+        self.turn_on(b)
+        self.assertEqual(b.locator("[data-gs-ch]").count(), 3)
+        b.click("[data-gs-ch=combine]")
+        expected = {"jobs": 3, "events": 3, "contacts": 2, "interviews": 2, "prep": 2}  # Drive after the Combine
+        for _ in range(75):
+            items = self.drive.items()
+            if all(len([k for k in items if k.startswith(t + ":")]) == n for t, n in expected.items()):
+                break
+            b.wait_for_timeout(200)
+
+        data = self.saved_record(b)
+        for t in expected:
+            ids = [r["id"] for r in data[t]]
+            self.assertEqual(len(ids), len(set(ids)), "ids repeat in " + t)  # no id is used twice in any table
+        jobs = {j["company"]: j["id"] for j in data["jobs"]}
+        self.assertEqual(sorted(jobs), ["Local Co", "Remote Co", "Shared Co"])
+        self.assertEqual(jobs["Remote Co"], 1)  # Drive's job 1 keeps id 1
+        self.assertEqual(jobs["Shared Co"], 2)  # identical on both sides: keeps its id
+        new = jobs["Local Co"]
+        self.assertGreater(new, 10**12)  # the local job that conflicted got a fresh id
+        self.assertEqual({e["text"]: e["job_id"] for e in data["events"]}, {"remote note": 1, "shared note": 2, "local note": new})
+        self.assertEqual([(e["id"], e["text"]) for e in data["events"] if e["text"] == "shared note"], [(2, "shared note")])
+        self.assertEqual({c["name"]: c["job_id"] for c in data["contacts"]}, {"Remote Person": 1, "Local Person": new})
+        self.assertEqual({i["label"]: i["job_id"] for i in data["interviews"]}, {"Remote call": 1, "Local call": new})
+        self.assertEqual({p["text"]: p["job_id"] for p in data["prep"]}, {"remote prep": 1, "local prep": new})
+        pushed = self.drive.items()
+        self.assertEqual(pushed["jobs:%d" % new]["v"]["company"], "Local Co")  # the renumbered job reached Drive
+        self.assertEqual({v["v"]["job_id"] for k, v in pushed.items() if k.startswith("contacts:") and v["v"]["name"] == "Local Person"}, {new})
+        self.assertEqual(self.errors, [])
+
     def test_restore_does_not_clobber_newer_synced_changes(self):
         a = self.device()
         self.add(a, "Acme"); self.add(a, "Zeta")
@@ -581,6 +637,39 @@ class GoogleDriveSync(unittest.TestCase):
         a.click("[data-view=board]")  # sync_now leaves the page on the Data view
         a.click(".card >> text=Acme"); a.click("[data-edit]")
         self.assertEqual(a.input_value("textarea[name=description]"), "remote tie text")
+        self.assertEqual(self.errors, [])
+
+    def test_failed_apply_save_does_not_stop_later_edits_from_syncing(self):
+        # A pulled change whose save rejects once must not leave the sync stuck in its applying
+        # state: no jobledger:data on the failed apply, and the next edit still reaches sync.changed().
+        a = self.device()
+        self.add(a, "Acme")
+        self.turn_on(a)
+        a.wait_for_timeout(1500)  # first sync uploads the starting records
+        a.evaluate("""() => {
+          window.__failSave = false; window.__failSaveFired = false; window.__dataEvents = 0; window.__changed = 0;
+          const stringify = JSON.stringify;
+          JSON.stringify = function (v, ...rest) {  // save() rejects on the one whole-dataset write after arming
+            if (window.__failSave && v && Array.isArray(v.jobs)) {
+              window.__failSave = false; window.__failSaveFired = true;
+              throw new Error('forced save failure for test');
+            }
+            return stringify.call(this, v, ...rest);
+          };
+          window.addEventListener('jobledger:data', () => window.__dataEvents++);
+          const s = window.__JL_SYNC__, changed = s.changed.bind(s);
+          s.changed = () => { window.__changed++; changed(); };
+        }""")
+        self.set_remote("jobs:9001", 2000000000000, self.job_record(9001, "Remote Co", 2000000000000))
+        a.evaluate("window.__failSave = true")
+        self.sync_now(a)  # the pull applies the remote job; its save rejects
+        self.assertTrue(a.evaluate("window.__failSaveFired"))
+        self.assertEqual(a.evaluate("window.__dataEvents"), 0)
+
+        self.edit_description(a, "Acme", "edit after the failed save")
+        a.wait_for_timeout(600)
+        self.assertGreaterEqual(a.evaluate("window.__changed"), 1)
+        self.assertEqual(a.evaluate("window.__dataEvents"), 0)
         self.assertEqual(self.errors, [])
 
     def test_expired_access_shows_sync_button(self):
