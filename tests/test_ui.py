@@ -765,6 +765,8 @@ class UI(unittest.TestCase):
         self.add_with_follow_up(pg, "Overdue Co", "Analyst", "2020-01-01")
         self.assertEqual(badge().inner_text(), "2")
         self.assertEqual(pg.get_attribute(tab, "aria-label"), "Pulse, 2 follow-ups due")
+        # the visible badge is hidden from assistive tech: the tab's name already says the count
+        self.assertEqual(badge().get_attribute("aria-hidden"), "true")
         # the badge is the engine's due list, not a second calculation: /api/pulse and the Pulse
         # view's Follow-ups due panel both say the same number
         self.assertEqual(len(json.loads(self.s.call("GET", "/api/pulse")[1])["follow_ups_due"]), 2)
