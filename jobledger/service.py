@@ -10,7 +10,7 @@ import unicodedata
 import zoneinfo
 from typing import Callable, Optional
 
-from . import reminders
+from . import __version__, reminders
 
 from . import matcher
 from .db import Database
@@ -841,7 +841,11 @@ class Tracker:
             contacts = [dict(r) for r in self.db.conn.execute("SELECT * FROM contacts ORDER BY id")]
             prep = [dict(r) for r in self.db.conn.execute("SELECT * FROM prep_items ORDER BY id")]
             interviews = [dict(r) for r in self.db.conn.execute("SELECT * FROM interviews ORDER BY id")]
-        return {"app": "jobledger", "version": 1, "exported_at": self.clock(), "jobs": jobs, "events": events, "resume": self.get_resume()["text"],
+        # Issue #1139: the file names the app that wrote it (package.json's version, mirrored in
+        # jobledger.__version__) and the local day it was saved, so a restore onto an older install
+        # can say the file is from a newer JobLedger. restore() ignores both, so a file without them
+        # (saved before this change, when exported_at was epoch seconds) restores as before.
+        return {"app": "jobledger", "version": 1, "app_version": __version__, "exported_at": self._today().isoformat(), "jobs": jobs, "events": events, "resume": self.get_resume()["text"],
                 "contacts": contacts, "prep": prep, "interviews": interviews}
 
     def backup_filename(self) -> str:

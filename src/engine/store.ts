@@ -61,7 +61,9 @@ function read(raw: unknown): Data | undefined {
   // The backup format treats these as optional (see Engine.restore), so fill them in rather than call
   // a record that simply predates them unreadable.
   return {
-    app: 'jobledger', version: 1, exported_at: typeof o.exported_at === 'number' ? o.exported_at : undefined,
+    app: 'jobledger', version: 1,
+    app_version: typeof o.app_version === 'string' ? o.app_version : undefined,
+    exported_at: typeof o.exported_at === 'number' || typeof o.exported_at === 'string' ? o.exported_at : undefined,
     jobs: o.jobs as Data['jobs'], events: o.events as Data['events'],
     contacts: Array.isArray(o.contacts) ? (o.contacts as Data['contacts']) : [],
     prep: Array.isArray(o.prep) ? (o.prep as Data['prep']) : [],

@@ -175,6 +175,39 @@ class Api(unittest.TestCase):
                              re.compile(rf'^attachment; filename="jobledger-{kind}-\d{{4}}-\d{{2}}-\d{{2}}-\d+jobs?\.{ext}"$'))
 
 
+    def test_backup_names_its_app_version_and_restores_across_versions(self):
+        # Issue #1139: every backup names the JobLedger that wrote it (package.json's version) and
+        # the local day it was saved, so a restore onto an older install can say the file is newer.
+        # The restore itself never depends on them: a file saved before they existed (epoch-second
+        # exported_at, no app_version), one from this version and one from a newer version carrying
+        # fields this build does not know all restore.
+        import jobledger
+        version = json.loads((Path(__file__).resolve().parent.parent / "package.json").read_text())["version"]
+        self.assertEqual(jobledger.__version__, version)  # the server mirrors package.json
+        c = self.s.call
+        self.assertEqual(c("POST", "/api/jobs", {"company": "Vers Co", "title": "Analyst"})[0], 201)
+        st, backup = j(c("GET", "/api/backup"))
+        self.assertEqual(st, 200)
+        self.assertEqual(backup["app_version"], version)
+        self.assertEqual(backup["exported_at"], self.s.app.state.tracker._today().isoformat())
+        self.assertRegex(backup["exported_at"], r"^\d{4}-\d{2}-\d{2}$")
+        older = {k: v for k, v in backup.items() if k != "app_version"}
+        older["exported_at"] = 1764763200  # epoch seconds, as files saved before #1139 carry
+        newer = json.loads(json.dumps(backup))
+        newer["app_version"] = "99.0.0"
+        newer["goals"] = [{"weekly": 5}]  # a section a newer build might add
+        for j0 in newer["jobs"]:
+            j0["salary_band"] = "B3"  # and a field on a job
+        for name, doc in (("older", older), ("same", backup), ("newer", newer)):
+            with self.subTest(name):
+                st, out = j(c("POST", "/api/restore", doc))
+                self.assertEqual(st, 200, out)
+                self.assertEqual(out["jobs"], len(backup["jobs"]))
+                companies = [x["company"] for x in j(c("GET", "/api/jobs?closed=1"))[1]]
+                self.assertIn("Vers Co", companies)
+        # and the next backup is this version's again, whatever the restored file said
+        self.assertEqual(j(c("GET", "/api/backup"))[1]["app_version"], version)
+
 class Auth(unittest.TestCase):
     def test_token(self):
         s = Server(token="s3cret")

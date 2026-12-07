@@ -5,6 +5,7 @@
 import { match as runMatch } from './matcher';
 import { DEFAULT_MODEL, SYSTEM, diffParts, guard } from './rewrite';
 import { gateMessage, importGateMessage, isPro } from '../pro';
+import { CURRENT_VERSION } from '../update';
 
 export interface JobRow {
   id: number; company: string; title: string; location: string; pay: string; url: string; posted_on: string; description: string; source: string;
@@ -16,7 +17,9 @@ export interface ContactRow { id: number; job_id: number; name: string; role: st
 export interface PrepRow { id: number; job_id: number; text: string; done: boolean | number; position: number }
 export interface InterviewRow { id: number; job_id: number; starts_at: string; minutes: number; label: string; place: string }
 export interface Data {
-  app: 'jobledger'; version: 1; exported_at?: number; jobs: JobRow[]; events: EventRow[]; contacts: ContactRow[]; prep: PrepRow[];
+  /** Issue #1139: the app version that wrote the file and its local save day ("YYYY-MM-DD"). Files saved
+   *  before then have no app_version and carry exported_at as epoch seconds, or not at all. */
+  app: 'jobledger'; version: 1; app_version?: string; exported_at?: number | string; jobs: JobRow[]; events: EventRow[]; contacts: ContactRow[]; prep: PrepRow[];
   interviews: InterviewRow[]; resume: string;
 }
 export const emptyData = (): Data => ({ app: 'jobledger', version: 1, jobs: [], events: [], contacts: [], prep: [], interviews: [], resume: '' });
@@ -818,7 +821,7 @@ export class Engine {
   /** Empties every record, for Erase everything on this phone. The save that follows writes the empty set. */
   erase(): void { this.d = emptyData(); }
   backup(): Data {
-    return JSON.parse(JSON.stringify({ ...this.d, app: 'jobledger', version: 1, exported_at: this.now(),
+    return JSON.parse(JSON.stringify({ ...this.d, app: 'jobledger', version: 1, app_version: CURRENT_VERSION, exported_at: this.today(),
       prep: this.d.prep.map((p) => ({ ...p, done: p.done ? 1 : 0 })) }));
   }
   /** Replaces everything with a backup (from the phone or the server). Validated first; all or nothing.

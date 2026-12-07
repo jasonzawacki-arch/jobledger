@@ -593,6 +593,47 @@ class Phone(unittest.TestCase):
         self.assertIn("via Referral", pg.inner_text(".hero"))
         self.assertEqual((self.errors, self.api_calls), ([], []))
 
+    def test_backup_names_its_version_and_restores_older_same_and_newer(self):
+        # Issue #1139: the phone's backup names the JobLedger that wrote it (package.json's version)
+        # and the local day it was saved. The restore confirm names both with the job count; a file
+        # from a newer JobLedger adds a plain warning and can still be restored, and a file from
+        # before the fields existed restores as it always did.
+        version = json.loads((ROOT / "package.json").read_text())["version"]
+        pg = self.open()
+        self.add(pg, "Initech", "Analyst")
+        pg.click("[data-view=data]")
+        with pg.expect_download() as dl:
+            pg.click("[data-backup]")
+        backup = json.loads(Path(dl.value.path()).read_text())
+        today = pg.evaluate("() => { const t = new Date(); return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; }")
+        self.assertEqual((backup["app_version"], backup["exported_at"]), (version, today))
+        stamp = pg.evaluate("() => Math.floor(new Date(2026, 11, 3, 12).getTime() / 1000)")
+        job = dict(backup["jobs"][0])
+        newer_job = dict(job, company="Newco", salary_band="B3")  # a field this build does not know
+        cases = (
+            ("older", {"app": "jobledger", "version": 1, "exported_at": stamp, "jobs": [dict(job, company="Oldco")], "events": []},
+             "Backup from an earlier JobLedger, 2026-12-03, 1 job, 0 contacts. This replaces your current 1 job.", False, "Oldco"),
+            ("same", dict(backup, jobs=[dict(job, company="Sameco")], events=[]),
+             f"Backup from JobLedger {version}, {today}, 1 job, 0 contacts. This replaces your current 1 job.", False, "Sameco"),
+            ("newer", dict(backup, app_version="99.0.0", exported_at="2026-12-06", jobs=[newer_job], events=[], goals=[{"weekly": 5}]),
+             "Backup from JobLedger 99.0.0, 2026-12-06, 1 job, 0 contacts. This replaces your current 1 job.", True, "Newco"),
+        )
+        for name, doc, summary, warns, company in cases:
+            with self.subTest(name):
+                f = Path(tempfile.mkdtemp()) / f"{name}.json"
+                f.write_text(json.dumps(doc))
+                pg.click("[data-view=data]")
+                pg.set_input_files("[data-restore-file]", str(f))
+                pg.wait_for_selector("[data-restore-yes]")
+                text = pg.inner_text("[data-restore-summary]")
+                self.assertTrue(text.startswith(summary), text)
+                self.assertEqual("This backup is from a newer JobLedger. Some details may not carry over." in text, warns, text)
+                pg.click("[data-restore-yes]")
+                pg.wait_for_selector("[data-restore-yes]", state="detached")
+                pg.click("[data-view=board]")
+                pg.wait_for_selector(f".card >> text={company}")
+        self.assertEqual((self.errors, self.api_calls), ([], []))
+
     def test_csv_and_calendar_files(self):
         pg = self.open()
         f = Path(tempfile.mkdtemp()) / "jobs.csv"

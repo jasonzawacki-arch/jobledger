@@ -3,8 +3,8 @@ import { calendarName, downloadName } from './engine/local';
 import { dataKept } from './engine/store';
 import { FREE_JOB_CAP, isPro, restoreGateMessage } from './pro';
 import { CLOSED_LABEL, Job, Match, Pulse, Rewrite, SOURCES, STAGES } from './types';
-import { checkForUpdate, snoozeVersion, ReleaseInfo } from './update';
-import { calLink, contactedAgo, esc, fullDate, haptic, userTimeZone, isoDay, MONTHS_SHORT, plural, safeUrl, shortDate, tile, whenLocal } from './util';
+import { checkForUpdate, CURRENT_VERSION, isNewer, normalizeVersion, snoozeVersion, ReleaseInfo } from './update';
+import { calLink, contactedAgo, esc, fullDate, haptic, userTimeZone, isoDay, plural, safeUrl, shortDate, tile, whenLocal } from './util';
 
 /** Which build this is: served by the Python server, the installable phone app, the demo, or the Play build. */
 const BUILD: 'server' | 'phone' | 'demo' | 'play' = ((window as unknown as { __JL_MODE__?: string }).__JL_MODE__ as 'phone' | 'demo' | 'play') || 'server';
@@ -131,21 +131,32 @@ const plusDaysIso = (days: number): string => {
 };
 /* Issue #488: which backup a chosen file is, before it replaces everything. Three similar files on a
    phone are indistinguishable by name, and the person is deciding whether this is yesterday's backup
-   or an old one. The file's own exported_at (epoch seconds, written by both the phone engine's
-   backup() and the server's Tracker.backup) names the day it was saved, read in the viewer's own
-   calendar as "3 Dec 2026"; the jobs and contacts it holds say how much it brings, and the current
-   job count says what it replaces. A file saved before the field existed, or one whose exported_at
-   is not a real time, reads "Backup of unknown date" instead of being given a guessed one. */
+   or an old one. The file's own exported_at names the day it was saved; the jobs and contacts it holds
+   say how much it brings, and the current job count says what it replaces. Issue #1139: the file also
+   names the JobLedger that wrote it (app_version), so a restore onto an older install says the file is
+   from a newer one, whose extra details this build may not keep, and still lets the restore go ahead.
+   exported_at is the local day ("2026-12-06") from #1139 on; older files carry epoch seconds, read in
+   the viewer's own calendar. A file saved before a field existed, or one whose value is not a real day
+   or version, names none rather than a guessed one. */
 function backupSavedOn(exportedAt: unknown): string | null {
+  if (typeof exportedAt === 'string') {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(exportedAt);
+    if (!m) return null;
+    const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    return d.getFullYear() === Number(m[1]) && d.getMonth() === Number(m[2]) - 1 && d.getDate() === Number(m[3]) ? exportedAt : null;
+  }
   if (typeof exportedAt !== 'number' || !Number.isFinite(exportedAt) || exportedAt <= 0) return null;
   const d = new Date(exportedAt * 1000);
   if (Number.isNaN(d.getTime())) return null;
-  return `${d.getDate()} ${MONTHS_SHORT[d.getMonth()]} ${d.getFullYear()}`;
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
-function restoreSummary(backup: { jobs: unknown[]; contacts?: unknown[]; exported_at?: unknown }, currentJobs: number): string {
+function restoreSummary(backup: { jobs: unknown[]; contacts?: unknown[]; exported_at?: unknown; app_version?: unknown }, currentJobs: number): string {
   const on = backupSavedOn(backup.exported_at);
+  const version = typeof backup.app_version === 'string' && backup.app_version.length <= 40 ? normalizeVersion(backup.app_version) : null;
+  const from = version ? `JobLedger ${version}` : backup.app_version === undefined ? 'an earlier JobLedger' : 'JobLedger';
   const jobs = backup.jobs.length, contacts = Array.isArray(backup.contacts) ? backup.contacts.length : 0;
-  return `${on ? `Backup saved ${on}` : 'Backup of unknown date'}: ${plural(jobs, 'job')}, ${plural(contacts, 'contact')}. This replaces your current ${plural(currentJobs, 'job')}.`;
+  const newer = version && isNewer(version, CURRENT_VERSION) ? ' This backup is from a newer JobLedger. Some details may not carry over.' : '';
+  return `Backup from ${from}, ${on ?? 'date unknown'}, ${plural(jobs, 'job')}, ${plural(contacts, 'contact')}. This replaces your current ${plural(currentJobs, 'job')}.${newer}`;
 }
 /** Issue #311 (DESIGN W1, fewer taps): the add-interview date-time prefilled with the next weekday at
  *  10:00 in the viewer's own local time, as a datetime-local value. "Next weekday" is the day after

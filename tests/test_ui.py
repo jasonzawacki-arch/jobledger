@@ -994,11 +994,13 @@ class UI(unittest.TestCase):
     def test_restore_confirm_names_the_backup_before_replacing(self):
         # Issue #488: with three similar backup files on a phone, the confirm step has to name
         # which one this is before a stray tap replaces everything. It reads the file's own
-        # exported_at as the day it was saved ("Backup saved 3 Dec 2026"), says how many jobs
-        # and contacts it brings, and says what it replaces. A file saved before the field
-        # existed, or written with a value that is not a real time, is 'Backup of unknown
-        # date' — never a guessed day. Cancel takes the focus, so nothing is replaced until
-        # the second tap.
+        # exported_at as the day it was saved, says how many jobs and contacts it brings, and
+        # says what it replaces. Issue #1139: it also names the JobLedger that wrote it, and a
+        # file from a newer one says so ("Some details may not carry over") without blocking
+        # the restore. exported_at is the local day from #1139 on; older files carry epoch
+        # seconds. A file saved before the field existed, or written with a value that is not
+        # a real day, is 'date unknown' — never a guessed day. Cancel takes the focus, so
+        # nothing is replaced until the second tap.
         pg = self.page()
         self.add(pg, "Current Co", "Analyst")
         pg.click("[data-view=data]")
@@ -1015,7 +1017,8 @@ class UI(unittest.TestCase):
         jobs = [{"id": i + 1, "company": "C%d" % (i + 1), "title": "Analyst"} for i in range(12)]
         contacts = [{"name": "Person %d" % i} for i in range(4)]
         summary = pick({"app": "jobledger", "version": 1, "exported_at": stamp, "jobs": jobs, "contacts": contacts})
-        self.assertIn("Backup saved 3 Dec 2026: 12 jobs, 4 contacts. This replaces your current 1 job.", summary)
+        self.assertIn("Backup from an earlier JobLedger, 2026-12-03, 12 jobs, 4 contacts. This replaces your current 1 job.", summary)
+        self.assertNotIn("newer JobLedger", summary)
         # Cancel is the default focus, and nothing is replaced until the second tap
         self.assertTrue(pg.evaluate("document.activeElement.matches('[data-restore-no]')"))
         self.assertEqual([j["company"] for j in json.loads(self.s.call("GET", "/api/jobs")[1])], ["Current Co"])
@@ -1025,12 +1028,23 @@ class UI(unittest.TestCase):
 
         # A file without exported_at names no day, not a made-up one
         summary = pick({"app": "jobledger", "version": 1, "jobs": jobs[:1], "contacts": []})
-        self.assertIn("Backup of unknown date: 1 job, 0 contacts. This replaces your current 1 job.", summary)
+        self.assertIn("Backup from an earlier JobLedger, date unknown, 1 job, 0 contacts. This replaces your current 1 job.", summary)
         self.assertTrue(pg.evaluate("document.activeElement.matches('[data-restore-no]')"))
 
-        # A value that is not a Unix time in seconds is unknown too, never a guessed day
-        summary = pick({"app": "jobledger", "version": 1, "exported_at": "2026-12-03", "jobs": jobs[:1]})
-        self.assertTrue(summary.startswith("Backup of unknown date:"), summary)
+        # A value that is neither a local day nor a Unix time in seconds is unknown too, never a guessed day
+        for bad in ("yesterday", "2026-02-30", "2026-12-03T10:00"):
+            summary = pick({"app": "jobledger", "version": 1, "exported_at": bad, "jobs": jobs[:1]})
+            self.assertTrue(summary.startswith("Backup from an earlier JobLedger, date unknown,"), summary)
+
+        # Issue #1139: the version and day the file names, and a newer file warns but still restores
+        version = json.loads((Path(__file__).resolve().parent.parent / "package.json").read_text())["version"]
+        summary = pick({"app": "jobledger", "version": 1, "app_version": version, "exported_at": "2026-12-06", "jobs": jobs[:1]})
+        self.assertTrue(summary.startswith(f"Backup from JobLedger {version}, 2026-12-06, 1 job, 0 contacts."), summary)
+        self.assertNotIn("newer JobLedger", summary)
+        summary = pick({"app": "jobledger", "version": 1, "app_version": "99.0.0", "exported_at": "2026-12-06", "jobs": jobs[:1]})
+        self.assertIn("Backup from JobLedger 99.0.0, 2026-12-06, 1 job, 0 contacts. This replaces your current 1 job. "
+                      "This backup is from a newer JobLedger. Some details may not carry over.", summary)
+        self.assertEqual(pg.locator("[data-restore-yes]").count(), 1)  # still allowed
         self.assertEqual(self.errors, [])
 
     def test_rejected_restore_keeps_confirm_and_resets_input(self):
