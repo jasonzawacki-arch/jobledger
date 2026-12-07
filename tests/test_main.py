@@ -1,5 +1,5 @@
 """Phone setup through Tailscale, with the tailscale command faked."""
-import contextlib, io, json, socket, subprocess, sys, unittest
+import contextlib, io, json, socket, subprocess, sys, tempfile, unittest
 from unittest import mock
 from pathlib import Path
 
@@ -192,6 +192,24 @@ class DemoGuard(unittest.TestCase):
             with self.assertRaises(ValueError):
                 load_demo(self.tracker)
         self.assertIs(self.tracker.clock, clock)
+
+
+class Durability(unittest.TestCase):
+    def test_file_database_is_wal_with_synchronous_normal(self):
+        with tempfile.TemporaryDirectory() as d:
+            db = Database(str(Path(d) / "ledger.db"))
+            try:
+                self.assertEqual(db.conn.execute("PRAGMA journal_mode").fetchone()[0], "wal")
+                self.assertEqual(db.conn.execute("PRAGMA synchronous").fetchone()[0], 1)  # 1 = NORMAL
+            finally:
+                db.close()
+
+    def test_memory_database_synchronous_is_unchanged(self):
+        db = Database()
+        try:
+            self.assertEqual(db.conn.execute("PRAGMA synchronous").fetchone()[0], 2)  # 2 = FULL, SQLite's default
+        finally:
+            db.close()
 
 
 if __name__ == "__main__":

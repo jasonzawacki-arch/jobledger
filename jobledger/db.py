@@ -126,6 +126,7 @@ class Database:
             self.conn.execute("PRAGMA foreign_keys = ON")
             if path != ":memory:":
                 self.conn.execute("PRAGMA journal_mode = WAL")
+                self.conn.execute("PRAGMA synchronous = NORMAL")  # WAL + NORMAL: a power cut may lose the last commit, never corrupts
             self.migrate()
             private_db_files(path)  # the -wal and -shm files exist only once the database is in use
         except BaseException:
