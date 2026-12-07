@@ -27,7 +27,7 @@ jobs:
       - uses: actions/setup-python@v6
         with: { python-version: "${{ matrix.python }}", cache: pip }
       - run: pip install -r requirements.txt
-      - run: python -m unittest tests.test_service tests.test_api tests.test_rewrite tests.test_eval tests.test_main tests.test_posting tests.test_matcher tests.test_browser_gate tests.test_db_private -v
+      - run: python -m unittest tests.test_service tests.test_api tests.test_rewrite tests.test_eval tests.test_main tests.test_posting tests.test_matcher tests.test_browser_gate tests.test_db_private tests.test_workflows -v
   browser:
     runs-on: ubuntu-24.04
     env:
