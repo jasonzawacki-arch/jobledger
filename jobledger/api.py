@@ -169,7 +169,8 @@ def make_app(db_path: str = ":memory:", token: Optional[str] = None, static_dir:
         d = await body(req)
         url = d.get("url") if isinstance(d, dict) else None
         try:
-            # urllib blocks, so run it in a worker thread and keep the server responsive
+            # urllib blocks, so run it in a worker thread and keep the server responsive (as the slow tracker
+            # calls below do, issue #1153; Tracker serialises on db.lock and the connection allows other threads)
             r = await run_in_threadpool(read_posting or posting.from_url, url)
         except posting.PostingError as e:
             raise ValidationError(str(e)) from None
@@ -184,7 +185,7 @@ def make_app(db_path: str = ":memory:", token: Optional[str] = None, static_dir:
         return JSONResponse(tracker.update_interview(jid(req), sub(req), await body(req)))
 
     async def search(req):
-        return JSONResponse({"ids": tracker.search(req.query_params.get("q", ""))})
+        return JSONResponse({"ids": await run_in_threadpool(tracker.search, req.query_params.get("q", ""))})
 
     def ics(text: str, name: str) -> Response:
         return Response(text, media_type="text/calendar; charset=utf-8",
@@ -197,19 +198,20 @@ def make_app(db_path: str = ":memory:", token: Optional[str] = None, static_dir:
         return ics(tracker.calendar(None, req.query_params.get("tz")), tracker.calendar_filename(None))
 
     async def pulse(req):
-        return JSONResponse(tracker.pulse())
+        return JSONResponse(await run_in_threadpool(tracker.pulse))
 
     # Issue #411: the header names the file the way the app saves it (the local day and the job count),
     # so a download taken with curl or a link lands under the same name as one taken in the page.
     async def export_csv(req):
-        return PlainTextResponse(tracker.export_csv(), media_type="text/csv",
-                                 headers={"Content-Disposition": f'attachment; filename="{tracker.export_filename()}"'})
+        text, name = await run_in_threadpool(lambda: (tracker.export_csv(), tracker.export_filename()))
+        return PlainTextResponse(text, media_type="text/csv", headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
     async def backup(req):
-        return JSONResponse(tracker.backup(), headers={"Content-Disposition": f'attachment; filename="{tracker.backup_filename()}"'})
+        snap, name = await run_in_threadpool(lambda: (tracker.backup(), tracker.backup_filename()))
+        return JSONResponse(snap, headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
     async def restore(req):
-        return JSONResponse(tracker.restore(await body(req)))
+        return JSONResponse(await run_in_threadpool(tracker.restore, await body(req)))
 
     def sub(req) -> int:
         try:
@@ -240,7 +242,8 @@ def make_app(db_path: str = ":memory:", token: Optional[str] = None, static_dir:
 
     async def import_csv(req):
         d = await body(req)
-        return JSONResponse(tracker.import_csv(d.get("csv") if isinstance(d, dict) else None), status_code=201)
+        return JSONResponse(await run_in_threadpool(tracker.import_csv, d.get("csv") if isinstance(d, dict) else None),
+                            status_code=201)
 
     async def rewrite_line(req):
         key = req.headers.get("x-anthropic-key", "").strip()
