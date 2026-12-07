@@ -750,6 +750,59 @@ class ReminderIcsParity(unittest.TestCase):
         self.assertEqual(starts[2], dt.datetime(2027, 2, 1, 9, 0, tzinfo=dt.timezone.utc))
 
 
+# Issue #1113: (starts_at, minutes, the naive dates the server writes, the same instants in UTC for a viewer in
+# New York, which is UTC-5 in December). The first interview runs past midnight; the second is 600 minutes.
+INTERVIEW_CASES = [
+    ("2026-12-06T23:30", 90, "20261206T233000/20261207T010000", "20261207T043000Z/20261207T060000Z"),
+    ("2026-12-06T09:00", 600, "20261206T090000/20261206T190000", "20261206T140000Z/20261207T000000Z"),
+]
+INTERVIEW_CLOCK = dt.datetime(2026, 12, 1, 12, tzinfo=dt.timezone.utc).timestamp()
+
+
+@unittest.skipUnless(NODE, "needs node")
+class InterviewLinkParity(unittest.TestCase):
+    """Issue #1113: the interview's Google Calendar link and .ics event come out the same from the phone engine
+    and from Python, and the phone's calLink (src/util.ts) turns both into the same UTC instants for the viewer.
+    TZ is pinned to New York so the zone conversion is actually exercised."""
+
+    JOB = {"id": 1, "company": "Acme", "title": "Analyst", "location": "", "pay": "", "url": "https://example.com/job",
+           "posted_on": "", "description": "", "source": "", "stage": 1, "max_stage": 1, "closed_reason": None,
+           "follow_up_on": None, "stage_changed_at": INTERVIEW_CLOCK, "created_at": INTERVIEW_CLOCK, "updated_at": INTERVIEW_CLOCK}
+
+    def _python(self, starts_at, minutes):
+        db = Database()
+        self.addCleanup(db.close)
+        t = Tracker(db, lambda: INTERVIEW_CLOCK, tz=dt.timezone.utc)
+        jid = t.add_job({"company": "Acme", "title": "Analyst", "stage": 1, "url": "https://example.com/job"})["id"]
+        iv = t.add_interview(jid, {"starts_at": starts_at, "minutes": minutes, "label": "Final", "place": "Room 4"})["interviews"][0]
+        return iv["calendar_link"], t.calendar(None, "America/New_York")
+
+    def _engine(self, starts_at, minutes, python_link):
+        iv = {"id": 1, "job_id": 1, "starts_at": starts_at, "minutes": minutes, "label": "Final", "place": "Room 4"}
+        script = (
+            "const { Engine } = __engine;"
+            "const data = { app: 'jobledger', version: 1, jobs: " + json.dumps([self.JOB])
+            + ", events: [], contacts: [], prep: [], interviews: " + json.dumps([iv]) + ", resume: '' };"
+            "const e = new Engine(data, { now: () => " + repr(INTERVIEW_CLOCK) + " });"
+            "const { calLink } = load(" + json.dumps(str(ROOT / "src/util.ts")) + ");"
+            "const link = e.getJob(1).interviews[0].calendar_link;"
+            "console.log(JSON.stringify({ link, phone: calLink(link), phonePython: calLink(" + json.dumps(python_link) + "),"
+            " ics: e.calendar(null) }));"
+        )
+        return run_engine(script, env={**os.environ, "TZ": "America/New_York"})
+
+    def test_both_engines_write_the_same_link_phone_link_and_event(self):
+        for starts_at, minutes, naive, utc in INTERVIEW_CASES:
+            with self.subTest(starts_at=starts_at, minutes=minutes):
+                python_link, python_ics = self._python(starts_at, minutes)
+                engine = self._engine(starts_at, minutes, python_link)
+                self.assertEqual(engine["link"], python_link)
+                self.assertEqual(parse_qs(urlparse(python_link).query)["dates"][0], naive)
+                self.assertEqual(engine["phone"], engine["phonePython"])
+                self.assertEqual(parse_qs(urlparse(engine["phone"]).query)["dates"][0], utc)
+                self.assertEqual(engine["ics"], python_ics)
+
+
 class DateYearMixin:
     """Issue #541's four routes (add, edit, CSV import, restore), driven the same way on each engine,
     so the answers can be compared as plain data. 'ok' means the value went through; anything else
