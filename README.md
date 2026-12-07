@@ -81,6 +81,10 @@ Open http://127.0.0.1:8000. Settings come from environment variables:
 | `JL_TZ` | this computer's zone | time zone for follow-up dates, e.g. `America/New_York` |
 | `JL_ORIGINS` | unset | phone-app addresses allowed to use this server, e.g. `https://you.github.io` (needs `JL_TOKEN`) |
 
+**Check the setup first:** `python -m jobledger --check` prints one `OK` or `PROBLEM` line each for the database (opened read-only, with its schema version), the built UI in `dist/`, the port (`JL_PORT`, free?), and whether `JL_TOKEN` is set (its value is never printed). Each problem says what to run. It exits 1 if anything is a problem. It starts no server and creates no database.
+
+**Backups without the browser:** `python -m jobledger --backup PATH` reads the database named by `JL_DB`, writes the same JSON backup the Data tab downloads, and exits without starting the server. Give a file name, or a folder and the backup gets its usual name (`jobledger-backup-2026-12-07-4jobs.json`). An existing file is never overwritten, and a missing database is reported rather than created. The file is owner-only (0600), so it can go in a cron job or be copied before a Python upgrade.
+
 ### Open the server's own page on your phone
 
 The simplest private way is [Tailscale](https://tailscale.com/download) (free for personal use):
@@ -150,6 +154,7 @@ Rule tests use an injected clock, so "10 idle days" is tested without waiting. B
 - CSV cells that start with `=`, `+`, `-` or `@` are prefixed with `'` so spreadsheets do not run them as formulas.
 - The UI escapes all text before rendering and only links http(s) addresses.
 - The UI is TypeScript compiled by a small dependency-free `build.mjs` into one HTML file, four times: for the server (`dist/index.html`), the phone app (`dist/app/`), the demo (`dist/demo/`) and the Google Play build (`dist/play/`).
+- **Flat surfaces.** Every panel, card, chip and control is one solid colour token with a single hairline border, in both themes; nothing is see-through, so the system's reduced-transparency setting has nothing to switch off. No rule writes a colour of its own — `tests/test_flat_surfaces.py` checks both that and the light/dark contrast pairs.
 - The phone app and the demo use the phone engine (`src/engine/`), a TypeScript twin of the server's rules that answers the same `/api` requests inside the page, so the interface code is identical in all three. Its data is kept in backup format in the browser's IndexedDB. The matcher exists in both languages and a test keeps them identical; when you change a rule, change `service.py` and `src/engine/local.ts` together.
 - Other websites open in your browser cannot use the API. Writes from another origin are refused, request bodies must be `application/json` (which a plain form cannot send), and without a token the server only answers to `localhost`, `127.0.0.1` or names in `JL_HOSTS`, which blocks DNS rebinding.
 - The token is accepted only in the `Authorization` header, never in the URL, so it does not end up in logs or history.

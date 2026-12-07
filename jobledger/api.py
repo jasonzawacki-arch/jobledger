@@ -23,6 +23,10 @@ from .service import NotFound, Tracker, ValidationError
 
 MAX_BODY = 5_000_000
 LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+class TooLarge(Exception):
+    """A request body over MAX_BODY. Its own type so it answers 413, not the 400 of other validation errors."""
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
 
@@ -79,9 +83,18 @@ def make_app(db_path: str = ":memory:", token: Optional[str] = None, static_dir:
         return None
 
     async def body(req: Request):
-        raw = await req.body()
-        if len(raw) > MAX_BODY:
-            raise ValidationError("Request is too large")
+        # Refuse on the declared size before reading anything, then count a streamed body as it arrives,
+        # so an oversized upload is never buffered whole.
+        declared = req.headers.get("content-length", "")
+        if declared.isdigit() and int(declared) > MAX_BODY:
+            raise TooLarge()
+        chunks, size = [], 0
+        async for chunk in req.stream():
+            size += len(chunk)
+            if size > MAX_BODY:
+                raise TooLarge()
+            chunks.append(chunk)
+        raw = b"".join(chunks)
         # A plain HTML form or a no-cors fetch cannot send this type, so this also blocks cross-site writes.
         if raw and req.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
             raise ValidationError("Request body must be sent as application/json")
@@ -100,6 +113,8 @@ def make_app(db_path: str = ":memory:", token: Optional[str] = None, static_dir:
                 return err("A valid token is required", 401)
             try:
                 return await fn(req)
+            except TooLarge:
+                return err("Request is too large", 413)
             except ValidationError as e:
                 return err(str(e), 400)
             except NotFound:
@@ -154,7 +169,8 @@ def make_app(db_path: str = ":memory:", token: Optional[str] = None, static_dir:
         d = await body(req)
         url = d.get("url") if isinstance(d, dict) else None
         try:
-            # urllib blocks, so run it in a worker thread and keep the server responsive
+            # urllib blocks, so run it in a worker thread and keep the server responsive (as the slow tracker
+            # calls below do, issue #1153; Tracker serialises on db.lock and the connection allows other threads)
             r = await run_in_threadpool(read_posting or posting.from_url, url)
         except posting.PostingError as e:
             raise ValidationError(str(e)) from None
@@ -169,30 +185,33 @@ def make_app(db_path: str = ":memory:", token: Optional[str] = None, static_dir:
         return JSONResponse(tracker.update_interview(jid(req), sub(req), await body(req)))
 
     async def search(req):
-        return JSONResponse({"ids": tracker.search(req.query_params.get("q", ""))})
+        return JSONResponse({"ids": await run_in_threadpool(tracker.search, req.query_params.get("q", ""))})
 
     def ics(text: str, name: str) -> Response:
         return Response(text, media_type="text/calendar; charset=utf-8",
                         headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
     async def job_calendar(req):
-        return ics(tracker.calendar(jid(req), req.query_params.get("tz")), f"jobledger-follow-up-{jid(req)}.ics")
+        return ics(tracker.calendar(jid(req), req.query_params.get("tz")), tracker.calendar_filename(jid(req)))
 
     async def all_calendar(req):
-        return ics(tracker.calendar(None, req.query_params.get("tz")), "jobledger-follow-ups.ics")
+        return ics(tracker.calendar(None, req.query_params.get("tz")), tracker.calendar_filename(None))
 
     async def pulse(req):
-        return JSONResponse(tracker.pulse())
+        return JSONResponse(await run_in_threadpool(tracker.pulse))
 
+    # Issue #411: the header names the file the way the app saves it (the local day and the job count),
+    # so a download taken with curl or a link lands under the same name as one taken in the page.
     async def export_csv(req):
-        return PlainTextResponse(tracker.export_csv(), media_type="text/csv",
-                                 headers={"Content-Disposition": 'attachment; filename="jobledger.csv"'})
+        text, name = await run_in_threadpool(lambda: (tracker.export_csv(), tracker.export_filename()))
+        return PlainTextResponse(text, media_type="text/csv", headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
     async def backup(req):
-        return JSONResponse(tracker.backup(), headers={"Content-Disposition": 'attachment; filename="jobledger-backup.json"'})
+        snap, name = await run_in_threadpool(lambda: (tracker.backup(), tracker.backup_filename()))
+        return JSONResponse(snap, headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
     async def restore(req):
-        return JSONResponse(tracker.restore(await body(req)))
+        return JSONResponse(await run_in_threadpool(tracker.restore, await body(req)))
 
     def sub(req) -> int:
         try:
@@ -223,7 +242,8 @@ def make_app(db_path: str = ":memory:", token: Optional[str] = None, static_dir:
 
     async def import_csv(req):
         d = await body(req)
-        return JSONResponse(tracker.import_csv(d.get("csv") if isinstance(d, dict) else None), status_code=201)
+        return JSONResponse(await run_in_threadpool(tracker.import_csv, d.get("csv") if isinstance(d, dict) else None),
+                            status_code=201)
 
     async def rewrite_line(req):
         key = req.headers.get("x-anthropic-key", "").strip()
