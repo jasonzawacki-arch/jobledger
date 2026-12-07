@@ -1,5 +1,7 @@
 # JobLedger — Code Review & Refined Requirements for the Android Release
 
+> **Superseded in part (2026-12-07, issue #878):** `docs/REQUIREMENTS.md` governs. The Android release is a native app, not a Capacitor wrap (R-A1), so the Capacitor, WebView storage and WebView OAuth framing in section 2 Gap 3, sections 2 N-3 and 6 items 2 and 3 is superseded. The UX, requirements and haptics sections still stand as the review record.
+
 > The JobLedger spec, committed to the repo on 2026-12-01 from the workspace app-plans document (jobledger-review-and-requirements.md) so it is reachable from build sessions. Content unchanged from the source.
 
 > **Decisions added 2026-10-22 (Jason):** (1) The desktop capture companion (bookmarklet → own-device handoff for job postings) is IN v1 scope. It must preserve the no-cloud-ingestion stance — capture hands the posting to the user's own device, never to a vendor server. Source: competitor comparison 2026-10-22, candidate item 7 / O-6. (2) Production appId is `com.jasonzawacki.jobledger` — confirmed, permanent.
@@ -142,9 +144,9 @@ Scope clarification (Jason, 2026-10-22): Play supersedes this wherever Play dist
 
 Haptics are a portfolio-wide design standard (Jason, 2026-11-24). This section states the vocabulary as the **normative standard for JobLedger**. It binds every future build and audit. Item #115 bound the standard to the shipped code: the helper and call sites are listed under **Binding** below.
 
-**H-1 — vocabulary.**
-1. Confirm-type feedback on primary confirms.
-2. Light ticks on steppers.
+**H-1 — vocabulary.** Portfolio tokens (Decision log 2026-12-02): `tapLight`, `confirmSuccess` and `selectionTick` are canonical; `warn` and `toggle` are available where needed.
+1. Confirm-type feedback on primary confirms (`confirmSuccess`).
+2. Light ticks on steppers (`selectionTick`). `tapLight` is canonical; its surfaces are not yet specified (pending Jason's confirmation).
 3. No haptics on passive reading surfaces.
 
 **H-2 — primary confirm surfaces:**

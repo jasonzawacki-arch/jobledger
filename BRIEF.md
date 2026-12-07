@@ -1,5 +1,7 @@
 # JobLedger — Android Productize-and-Ship Plan
 
+> **Superseded in part (2026-12-07, issue #878):** `docs/REQUIREMENTS.md` governs. The Android release is a native app (R-A1), so the Capacitor-wrap steps in "Android packaging", "Pickup checklist" step 4 and the WebView notes are superseded. The rest of this brief stays as the product context it was written as.
+
 > The JobLedger brief, committed to the repo on 2026-12-01 from the workspace app-plans document (jobledger-android.md) so it is reachable from build sessions. Content unchanged from the source.
 
 **Status: planned 2026-10-20, not started. Slot: #1 after Daily Lift beta.**
@@ -115,9 +117,10 @@ Job searching is **episodic**: an active search runs roughly 2–4 months, then 
 
 Haptics are a portfolio-wide design standard, and this section states the vocabulary as the **normative standard for JobLedger**. It is a to-be-bound standard: it binds every future build and audit of this app. It does **not** claim that haptic calls exist in the code today (they do not); a call-site binding item follows once haptic calls land.
 
-**Vocabulary**
-- **Confirm-type feedback** on primary confirms: the action the user deliberately commits.
-- **Light ticks** on steppers: stepwise controls that move a value one notch at a time.
+**Vocabulary** (the portfolio vocabulary, Decision log 2026-12-02: `tapLight`, `confirmSuccess` and `selectionTick` canonical, plus `warn` and `toggle`)
+- **Confirm-type feedback** (`confirmSuccess`) on primary confirms: the action the user deliberately commits.
+- **Light ticks** (`selectionTick`) on steppers: stepwise controls that move a value one notch at a time.
+- **`tapLight`** is canonical. Which surfaces use it is not yet specified (pending Jason's confirmation). `warn` and `toggle` are used where needed.
 - **No haptics on passive reading surfaces.**
 
 **Primary confirm surfaces (confirm-type feedback applies)**

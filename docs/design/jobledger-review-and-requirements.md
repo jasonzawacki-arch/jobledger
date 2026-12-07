@@ -1,5 +1,7 @@
 # JobLedger — Code Review & Refined Requirements for the Android Release
 
+> **Descriptive review, not the governing requirements (2026-12-07, issue #878).** Section 1 is a read of what the app does today. `docs/REQUIREMENTS.md` governs. The Android release is a native app (R-A1), so the Capacitor, WebView storage and WebView OAuth plans in sections 2 and 6 are superseded.
+
 > **Decisions added 2026-10-22 (Jason):** (1) The desktop capture companion (bookmarklet → own-device handoff for job postings) is IN v1 scope. It must preserve the no-cloud-ingestion stance — capture hands the posting to the user's own device, never to a vendor server. Source: competitor comparison 2026-10-22, candidate item 7 / O-6. (2) Production appId is `com.jasonzawacki.jobledger` — confirmed, permanent.
 
 **Written 2026-10-20, from a full read of the public repo `jasonzawacki-arch/jobledger` (main, last pushed 2026-10-15) plus local execution of the build and test suites.** This refines — and where noted supersedes — the gap list in `jobledger-android.md`. Nothing in the repo or the ship plan was modified.

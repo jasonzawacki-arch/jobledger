@@ -1,8 +1,8 @@
 # JobLedger design constraints
 
-Status: DRAFT for Jason's review. Codifies the interface that exists (TypeScript SPA, `src/style.css`; the shipped code still draws liquid glass, which Jason ruled out on 2026-12-02, see Decision log; migration is tracked in jobledger issue #304) and the UX review already in `docs/SPEC.md`; no new style is introduced.
+Status: GOVERNING. This file sets the bar for JobLedger's design. Where the shipped code differs, the code is the thing to change: the liquid-glass look in `src/style.css` is being retired (Jason ruled out glass on 2026-12-02, see Decision log; migration is tracked in jobledger issue #304). Requirements that this file designs against live in `docs/REQUIREMENTS.md`.
 
-**How to read this file.** It is an index and consolidation of design rules that were already written down. Bracketed references name the source. Anything marked *(inferred, confirm with Jason)* is my synthesis from code or neighbouring documents and is not stated in any source I found. The portfolio standard and the app plans are copied into `docs/design/` so every citation resolves inside this repo (section 6).
+**How to read this file.** Every rule carries a bracketed source naming the ruling or document it comes from. A rule with no ruling behind it is marked *(pending Jason's confirmation)* and does not govern reviews until confirmed (see the UI PR checklist). The portfolio standard and the app plans are copied into `docs/design/` so every citation resolves inside this repo (section 6).
 
 ## 1. Visual style
 
@@ -13,7 +13,7 @@ Status: DRAFT for Jason's review. Codifies the interface that exists (TypeScript
 - **Type.** Display face `Avenir Next` / `Segoe UI Variable Display` / system sans for headings (negative letter-spacing, balanced wrap); body system sans 15px; `--mono` (`JetBrains Mono` or system mono) 11.5px uppercase for eyebrow labels.
 - **Shape.** Panels and columns 14 px radius, tabs and inputs 9 to 12 px, logo tile 9 px. Max content width 1200 px. Board is five columns of at least 220 px with horizontal scroll.
 - **Focus.** `:focus-visible` 2 px accent outline with 2 px offset on buttons, links, inputs.
-- **Haptics.** Normative vocabulary in `docs/SPEC.md` (confirm-type on primary confirms, light ticks on steppers, none on passive reading). These map to the portfolio vocabulary `confirmSuccess` and `selectionTick`; `warn` and `toggle` are available where needed (Decision log 2026-12-02). Per that addendum, no haptic calls exist yet; binding is owed.
+- **Haptics.** The portfolio vocabulary is canonical and every JobLedger haptic uses one of its five tokens: `tapLight`, `confirmSuccess` and `selectionTick` (the three canonical tokens), plus `warn` and `toggle` where needed (Decision log 2026-12-02). Surface rules: confirm-type (`confirmSuccess`) on primary confirms, light ticks (`selectionTick`) on steppers, none on passive reading surfaces (`docs/SPEC.md` addendum H-1 to H-5; `BRIEF.md` Haptics section). Which surfaces use `tapLight` is not yet specified (pending Jason's confirmation). Per the SPEC addendum, the code's current `haptic('confirm')` / `haptic('tick')` calls are not yet bound to these tokens; binding is owed.
 
 ## 2. UX quality bar
 
@@ -53,14 +53,15 @@ From `docs/SPEC.md` section 4 (UX design review of the core flows) and README:
 - Drive sync is never load-bearing; the demo/no-sync build stays fully usable (`BRIEF.md`).
 - Drag-and-drop is never the only way to move a job (`docs/SPEC.md` A-2, Req. 9).
 - No haptics on passive reading surfaces (`docs/SPEC.md` haptics addendum H-4).
-- Do not regress the accessibility features listed in SPEC U-4 in the Capacitor port.
+- Do not regress the accessibility features listed in SPEC U-4 in the native Android build (`docs/REQUIREMENTS.md`, Android release).
 
 ## 6. Supporting docs
 
-Every deeper design document found, with what it covers. Existing docs stay as supporting material; new design decisions go into this file, not new loose files.
+Every deeper design document found, with what it covers. Existing docs stay as supporting material; new design decisions go into this file, not new loose files. The requirements this design serves are in `docs/REQUIREMENTS.md`, which governs over the plans and reviews below wherever they conflict.
 
 | Path | Covers |
 |---|---|
+| `docs/REQUIREMENTS.md` | Governing requirements: product, pricing, billing, sync, Android release (native app). Read with this file |
 | `BRIEF.md` | Android productize plan (committed 2026-12-01 from the app-plans document `jobledger-android.md`); "Haptics (portfolio design standard, Jason 2026-11-24)" section |
 | `docs/SPEC.md` | Review and refined requirements: section 4 UX review of core flows, section 5 UI improvements U-1 to U-5, requirements 9 and 12, "Haptics standard (RB-1)" addendum H-1 to H-5 |
 | `README.md` | "Liquid-glass interface in light and dark, usable at phone width"; screenshots `docs/board-light.png`, `job-dark.png`, `pulse-phone.png`, `docs/screenshots/` |
@@ -77,25 +78,25 @@ The playbook and app plans were previously only in Maren's workspace; they are n
 
 - `docs/SPEC.md` section 4 (UX design review of the core flows) and section 5 (UI improvements U-1 to U-5: 44 px targets, phone board layout, text floors, accessibility to protect, icon and splash); section 6 requirements 9 and 12 (touch pipeline, touch sizing).
 - `BRIEF.md` and `docs/SPEC.md` "Haptics standard (RB-1)": the normative haptic vocabulary, confirm surfaces, stepper surfaces, passive surfaces, with the call-site audit lists.
-- `README.md`: "Liquid-glass interface in light and dark, usable at phone width."
+- `README.md`: describes the glass interface as built. It is the shipped look being retired (section 1), not the target.
 - Portfolio standard: the Wak Design System (`docs/design/portfolio-design-playbook-2026-11-28/wds/DESIGN.md`, `docs/design/portfolio-design-playbook-2026-11-28/portfolio-design-playbook.md`). SPEC U-1 already adopts a 44 px phone bar as the house standard.
-- This file adds the visual style in one place, the wow bar and the UI PR checklist.
+- This file adds the visual style in one place, the wow bar and the UI PR checklist. `docs/REQUIREMENTS.md` holds the requirements it designs against.
 
 ## UI PR checklist
 
-*(Synthesised from the sources above: inferred, confirm with Jason)* The reviewer grades the PR against these.
+The reviewer grades the PR against the items marked **binding**. Each binding item cites the ruling it comes from. Items marked **pending** have no ruling behind them yet; they are proposals, do not gate a review, and become binding only when Jason confirms them (open decision in `docs/REQUIREMENTS.md`).
 
-1. Do all colours come from the `:root` tokens (light and dark), with no new hex in the stylesheet or TypeScript?
-2. Does new UI use flat `--panel` token surfaces (no glass, blur or translucency, per the 2026-12-02 ruling)?
-3. Are phone targets at least 44 px and the text at least 12 px (labels) and 13 px (hints), at 560 px width?
-4. Can every drag action also be done by tap (at most 2 taps) on touch?
-5. Does every control have a `:focus-visible` outline, a label and a correct ARIA role or state?
-6. Is a stage, due or error state conveyed by more than colour (name, icon, position or text)?
-7. Does it have designed empty, error and no-results states with a next action?
-8. If it adds a confirm or stepper, does it follow the haptics addendum surface lists using only the portfolio vocabulary (`tapLight`, `confirmSuccess`, `selectionTick`, `warn`, `toggle`), with no haptic on passive surfaces?
-9. Does the copy avoid inflated matching claims and "AI-powered" language?
-10. Does the PR show phone-width and desktop screenshots (light and dark), or name what was not run?
-11. Is every flow at least as short as the incumbent's (no incumbent (Jason, 2026-12-02): the bar is that it looks great and is easy to use, judged against award-winning Android and iPhone apps), with touch targets, empty/error states and one-hand use no worse? A "worse than incumbent" answer fails the PR (ship gate, Jason 2026-12-02).
+1. **Pending.** Do all colours come from the `:root` tokens (light and dark), with no new hex in the stylesheet or TypeScript?
+2. **Binding** [Decision log 2026-12-02, flat rule]. Does new UI use flat `--panel` token surfaces (no glass, blur or translucency)?
+3. **Binding** [SPEC U-1, U-3; portfolio 48 dp floor, ship gate 2026-12-02]. At 560 px width, are existing phone targets at least 44 px and new controls at least 48 px; are labels at least 12 px and hints at least 13 px?
+4. **Binding** [SPEC Req. 9, section 2 above]. Can every drag action also be done by tap (at most 2 taps) on touch?
+5. **Binding** [SPEC U-4]. Does every control have a `:focus-visible` outline, a label and a correct ARIA role or state?
+6. **Pending.** Is a stage, due or error state conveyed by more than colour (name, icon, position or text)? (Proposed from WCAG-style practice; the SPEC stage strip already pairs colour with name.)
+7. **Binding** [SPEC section 4, empty and error states]. Does it have designed empty, error and no-results states with a next action?
+8. **Binding** [BRIEF.md Haptics section; SPEC H-1 to H-5; Decision log 2026-12-02 vocabulary row]. If it adds a confirm or stepper, does it use only the portfolio vocabulary (`tapLight`, `confirmSuccess`, `selectionTick`, `warn`, `toggle`) on the surfaces the addendum lists, with no haptic on passive surfaces and a visual or ARIA-live equivalent?
+9. **Binding** [BRIEF.md copy rules; Decision log 2026-12-02 copy honesty]. Does the copy avoid inflated matching claims and "AI-powered" language?
+10. **Pending.** Does the PR show phone-width and desktop screenshots (light and dark), or name what was not run?
+11. **Binding** [Ship gate, Jason 2026-12-02]. Is every core flow at least as short as the bar set in section 3 on taps, touch-target size, empty and error states, one-hand use and visual polish? A "worse" answer fails the PR.
 
 ## Decision log
 
@@ -103,7 +104,7 @@ Every design or UX decision goes here, dated, with who decided it and where it i
 
 ### Open decisions (needs Jason)
 
-- **Pro gate:** whether job-fit matching is Pro or free (the free cap is set at 15 to 25 applications, 2026-12-02) (`BRIEF.md` open question 2; pricing).
+- **Pro gate:** answered 2026-10-20 in Jason's response to the review: job-fit matching stays free and the free cap is 20 applications with closed jobs counted. The Decision log row of 2026-12-02 says "15 to 25". Confirm 20 (`docs/REQUIREMENTS.md` R-14 and section 5, item 3).
 - **Restore re-timestamps records (data integrity):** `Tracker.saved()` in `src/engine/phone-sync.ts` stamps every differing record with the current time on restore, so a restored snapshot can outrank newer edits from another device and resurrect records that device deleted. The restore confirm warns only about local replacement. Fix it, or accept it and say so in the confirm? (Recommendation: fix before the next restore-path change.) Source: retired CHATGPT.md and GROK.md, 2026-12.
 - **Sync tie rule:** per-record last-writer-wins, with ties going to the remote copy (`mergeItems()` in `src/engine/gsync.ts`). Confirm this is the intended rule. `gsync.ts` is duplicated verbatim in the Daily Lift repo, so any change must be mirrored there until the duplication is settled. Source: retired CHATGPT.md and GROK.md, 2026-12.
 - **Review priority order:** restore and sync semantics first, then sync conflicts, backup and restore, test coverage, touch UX, release hygiene. Keep this as the review order for lane reviews, or retire it? Source: retired CHATGPT.md and GROK.md, 2026-12.
@@ -126,3 +127,5 @@ Every design or UX decision goes here, dated, with who decided it and where it i
 | 2026-12-02 | The public name is Roleboard (working name pending Jason's free USPTO check of 'role board' in classes 9, 35 and 42 and a direct Play and App Store search); the repo, package ID and display-name rename wait for that result. FOOTHOLD, CAIRN, FIELDBOOK, RUNGS and HUNTLOG were rejected on collisions | Jason | ops-seat chat 2026-12-02; handover/audits/name-screening-5-2026-12-02.md | the 'JobLedger' name ruling logged earlier today |
 | 2026-12-02 | Price: $9.99 launch, $12.99 list, one-time, no subscription. Free tier tracks a real search (15 to 25 applications) | Jason (rec. accepted) | ops-seat chat 2026-12-02; handover/audits/pricing-audit-portfolio-2026-12-02.md | the open price-point item ($9.99 to $14.99) |
 | 2026-12-03 | Design intent for every app: beat the named incumbent on UX and UI, borrowing the best patterns from award-winning apps that excel at each thing (borrow the pattern, name the source in the PR, never copy assets or branding) | Jason | ops-seat chat 2026-12-03 | - |
+| 2026-12-07 | DESIGN.md is the governing design standard (was DRAFT). Requirements it serves are in docs/REQUIREMENTS.md. Checklist items with no ruling are marked pending and do not gate reviews | Seat (issue #878, Maren audit 2026-12-05); awaiting Jason's confirmation of the pending items | docs/REQUIREMENTS.md; issue #878 | the DRAFT status line |
+| 2026-12-05 | JobLedger's Android release is a native app, not a Capacitor (WebView) wrap of the TypeScript SPA. Capacitor, WebView storage and WebView OAuth wording in the review, SPEC and BRIEF is superseded | Jason, per the Maren audit of 2026-12-05 (ruling text not found in the repo; confirm the source) | issue #878; docs/REQUIREMENTS.md section 3 | the Capacitor-wrap plan in BRIEF.md, docs/SPEC.md section 6 and docs/design/jobledger-review-and-requirements.md section 6 |
