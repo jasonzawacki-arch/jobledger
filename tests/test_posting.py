@@ -1,5 +1,6 @@
 """Reading a job from its link. The network is faked: tests never leave this machine."""
-import json, unittest
+import http.server, json, threading, unittest
+from unittest import mock
 from jobledger import posting as p
 
 GREENHOUSE_LIKE = """<!doctype html><html><head><title>Data Analyst - Initech Careers</title>
@@ -23,7 +24,7 @@ PUBLIC = lambda host: ["93.184.216.34"]
 
 
 def page(body, status=200, ctype="text/html; charset=utf-8", headers=None):
-    return lambda url: (status, {"content-type": ctype, **(headers or {})}, body.encode())
+    return lambda url, ip: (status, {"content-type": ctype, **(headers or {})}, body.encode())
 
 
 class Read(unittest.TestCase):
@@ -80,7 +81,7 @@ class Addresses(unittest.TestCase):
 
     def test_redirect_to_private_is_refused(self):
         hops = {"https://short.example/a": (302, {"location": "http://192.168.0.1/admin"}, b"")}
-        get = lambda url: hops[url]
+        get = lambda url, ip: hops[url]
         res = lambda h: ["192.168.0.1"] if h == "192.168.0.1" else ["93.184.216.34"]
         with self.assertRaisesRegex(p.PostingError, "local network"):
             p.fetch("https://short.example/a", get, res)
@@ -88,26 +89,92 @@ class Addresses(unittest.TestCase):
     def test_follows_public_redirects(self):
         hops = {"https://short.example/a": (301, {"location": "/b"}, b""),
                 "https://short.example/b": (200, {"content-type": "text/html"}, GRAPH_REMOTE.encode())}
-        url, html = p.fetch("https://short.example/a", lambda u: hops[u], PUBLIC)
+        url, html = p.fetch("https://short.example/a", lambda u, ip: hops[u], PUBLIC)
         self.assertEqual(url, "https://short.example/b")
 
     def test_redirect_loop(self):
         with self.assertRaisesRegex(p.PostingError, "too many"):
-            p.fetch("https://a.example/", lambda u: (302, {"location": "https://a.example/"}, b""), PUBLIC)
+            p.fetch("https://a.example/", lambda u, ip: (302, {"location": "https://a.example/"}, b""), PUBLIC)
 
     def test_blocked_too_big_and_not_html(self):
         with self.assertRaisesRegex(p.PostingError, "Paste the posting text"):
             p.fetch("https://x.example/", page("", status=999), PUBLIC)  # LinkedIn's "go away"
         with self.assertRaisesRegex(p.PostingError, "too large"):
-            p.fetch("https://x.example/", lambda u: (200, {"content-type": "text/html"}, b"x" * (p.MAX_BYTES + 1)), PUBLIC)
+            p.fetch("https://x.example/", lambda u, ip: (200, {"content-type": "text/html"}, b"x" * (p.MAX_BYTES + 1)), PUBLIC)
         with self.assertRaisesRegex(p.PostingError, "not a web page"):
             p.fetch("https://x.example/", page("%PDF", ctype="application/pdf"), PUBLIC)
 
     def test_network_failure(self):
-        def boom(url):
+        def boom(url, ip):
             raise OSError("timed out")
         with self.assertRaisesRegex(p.PostingError, "Could not load"):
             p.fetch("https://x.example/", boom, PUBLIC)
+
+    def test_connects_to_the_address_that_was_checked(self):
+        # the name answers a public address first and loopback second: the second answer must never be used
+        answers = iter([["93.184.216.34"], ["127.0.0.1"]])
+        lookups, dialed = [], []
+
+        def resolve(host):
+            lookups.append(host)
+            return next(answers)
+
+        def get(url, ip):
+            dialed.append(ip)
+            return 200, {"content-type": "text/html"}, GRAPH_REMOTE.encode()
+
+        url, html = p.fetch("https://rebind.example/job", get, resolve)
+        self.assertEqual((lookups, dialed), (["rebind.example"], ["93.184.216.34"]))
+        self.assertEqual(url, "https://rebind.example/job")
+
+    def test_rebinding_redirect_is_checked_on_its_own_hop(self):
+        # hop 2 resolves to loopback: refused before anything is connected to
+        answers = {"first.example": ["93.184.216.34"], "second.example": ["127.0.0.1"]}
+        dialed = []
+        hops = {"https://first.example/a": (302, {"location": "https://second.example/b"}, b""),
+                "https://second.example/b": (200, {"content-type": "text/html"}, GRAPH_REMOTE.encode())}
+
+        def get(url, ip):
+            dialed.append(ip)
+            return hops[url]
+
+        with self.assertRaisesRegex(p.PostingError, "local network"):
+            p.fetch("https://first.example/a", get, lambda h: answers[h])
+        self.assertEqual(dialed, ["93.184.216.34"])
+
+    def test_socket_goes_to_the_checked_ip_with_the_name_kept(self):
+        with mock.patch.object(p.socket, "create_connection", side_effect=OSError("stop")) as cc:
+            with self.assertRaises(OSError):
+                p._http_get("http://rebind.example:8080/job", "93.184.216.34")
+            self.assertEqual(cc.call_args[0][0], ("93.184.216.34", 8080))
+            with self.assertRaises(OSError):
+                p._http_get("https://rebind.example/job", "93.184.216.34")
+            self.assertEqual(cc.call_args[0][0], ("93.184.216.34", 443))
+
+    def test_real_request_sends_the_name_as_host(self):
+        seen = {}
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen["host"], seen["path"] = self.headers["Host"], self.path
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(b"<title>ok</title>")
+
+            def log_message(self, *a):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            port = server.server_address[1]
+            status, headers, body = p._http_get(f"http://rebind.example:{port}/job?x=1", "127.0.0.1")
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertEqual((status, body), (200, b"<title>ok</title>"))
+        self.assertEqual((seen["host"], seen["path"]), (f"rebind.example:{port}", "/job?x=1"))
 
     def test_from_url_keeps_the_pasted_link(self):
         r = p.from_url("https://jobs.example.com/1?ref=me", page(GREENHOUSE_LIKE), PUBLIC)
