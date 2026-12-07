@@ -1,2 +1,3 @@
-starlette>=0.37
-uvicorn>=0.30
+# Tested 2026-12-06 against starlette 1.10.0 and uvicorn 0.55.0 (local Python 3.12; CI runs 3.11 and 3.13).
+starlette>=0.37,<2
+uvicorn>=0.30,<1

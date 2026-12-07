@@ -19,10 +19,7 @@ from tests.test_api import Server  # noqa: E402
 ROOT = Path(__file__).resolve().parent.parent
 DIST = ROOT / "dist" / "index.html"
 NODE = shutil.which("node")
-try:
-    from playwright.sync_api import sync_playwright
-except ImportError:  # pragma: no cover
-    sync_playwright = None
+from tests._browser import browser_required, sync_playwright
 
 # company -> the one code point the tile shows. The six the item names, then the states on either
 # side of them: no name at all, a symbol or punctuation with no letter behind it, a leading digit,
@@ -84,7 +81,7 @@ class TileInitial(unittest.TestCase):
                 self.assertEqual(m.group(3), "A")
 
 
-@unittest.skipUnless(sync_playwright and DIST.exists(), "needs playwright and `npm run build`")
+@browser_required(DIST)
 class TileOnTheBoard(unittest.TestCase):
     """The built bundle, in a browser: a board card and the job view show the same whole initial."""
 
