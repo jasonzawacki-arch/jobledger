@@ -781,7 +781,7 @@ class UI(unittest.TestCase):
         rows = pg.eval_on_selector_all(".srcl li", "els => els.map((e) => e.textContent.trim())")
         self.assertIn("LinkedIn: 5 applied, 2 heard back (40%)", rows)
         # 'Not set' (the engine's key for a job filed with no source) never reaches the screen
-        self.assertIn("No source recorded: 3 applied, 1 heard back", rows)
+        self.assertIn("No source recorded: 3 applied, 1 heard back (33%)", rows)
         self.assertNotIn("Not set", pg.inner_text("section:has(h3:text('Where your applications came from'))"))
         # under 3 applied the percentage is left off, the counts stay
         self.assertIn("Referral: 2 applied, 0 heard back", rows)
