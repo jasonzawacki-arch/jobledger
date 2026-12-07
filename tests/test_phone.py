@@ -141,6 +141,89 @@ class ServiceWorkerInstall(unittest.TestCase):
         self.assertFalse(out["oldCacheKept"])  # activate deletes the previous version's cache
 
 
+NAV_CHECK = r"""
+// Runs the source phone worker (src/pwa/sw-phone.js, no build needed) against a fake cache and network, driving
+// the install and navigation handlers through online 200, online 500, offline and other pages (Issue #1074).
+const vm = require('node:vm');
+const fs = require('node:fs');
+const base = 'http://phone.test/app/';
+const pages = new Map();
+let offline = false;
+const net = async (url) => { if (offline) throw new TypeError('offline'); const p = pages.get(url); return p ? new Response(p.body, { status: p.status }) : new Response('', { status: 404 }); };
+const stores = new Map();
+const caches = {
+  open: async (name) => { if (!stores.has(name)) stores.set(name, new Map()); const m = stores.get(name);
+    return { add: async (u) => { const url = new URL(u, base).href; const r = await net(url); if (!r.ok) throw new TypeError('bad ' + r.status); m.set(url, r); },
+      put: async (u, r) => { m.set(new URL(u, base).href, r); } }; },
+  match: async (req) => { const key = typeof req === 'string' ? new URL(req, base).href : req.url; for (const m of stores.values()) if (m.has(key)) return m.get(key).clone(); },
+  keys: async () => [...stores.keys()],
+  delete: async (name) => stores.delete(name),
+};
+const handlers = {};
+const self = { addEventListener: (t, f) => { handlers[t] = f; }, skipWaiting: async () => {}, clients: { claim: async () => {} }, registration: { scope: base } };
+const ctx = { self, caches, fetch: (r) => net(typeof r === 'string' ? r : r.url), Response, URL, location: new URL(base), console };
+vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), ctx);
+const dispatch = (type, ev) => { const waits = []; let responded; handlers[type]({ ...ev, waitUntil: (p) => waits.push(p), respondWith: (p) => { responded = p; } }); return { done: Promise.all(waits), responded }; };
+const navigate = (url) => dispatch('fetch', { request: { url, method: 'GET', mode: 'navigate' } }).responded;
+const cached = async (path) => { const r = await caches.match(base + path); return r ? r.text() : null; };
+const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+const reset = (body) => { stores.clear(); pages.clear(); offline = false;
+  for (const path of ['', 'index.html', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png']) pages.set(base + path, { status: 200, body }); };
+const out = {};
+(async () => {
+  reset('v1');
+  await dispatch('install', {}).done;
+  pages.set(base, { status: 200, body: 'v2' }); pages.set(base + 'index.html', { status: 200, body: 'v2' });
+  let r = await navigate(base);
+  out.online200 = { status: r.status, body: await r.text() };
+  await settle();
+  out.online200.cached = await cached('index.html');
+
+  pages.set(base, { status: 500, body: 'boom' });
+  r = await navigate(base);
+  out.online500 = { status: r.status, body: await r.text() };
+  await settle();
+  out.online500.cached = await cached('index.html');
+
+  offline = true;
+  r = await navigate(base);
+  out.offline = { status: r.status, body: await r.text() };
+  out.otherPageAnswered = navigate(base + 'demo.html') !== undefined;
+  out.crossOriginAnswered = navigate('http://elsewhere.test/app/') !== undefined;
+  offline = false;
+
+  reset('v1'); pages.set(base + 'icon-512.png', { status: 404, body: '' });
+  out.missingIcon = await dispatch('install', {}).done.then(() => 'resolved', () => 'rejected');
+
+  reset('v1'); pages.set(base + 'index.html', { status: 404, body: '' });
+  out.missingIndex = await dispatch('install', {}).done.then(() => 'resolved', () => 'rejected');
+  console.log(JSON.stringify(out));
+})().catch((err) => { console.error(err); process.exit(1); });
+"""
+
+
+class ServiceWorkerNavigation(unittest.TestCase):
+    """Source worker driven through install and navigation: online, a 500, offline and other pages (Issue #1074)."""
+
+    @unittest.skipUnless(shutil.which("node"), "needs `node`")
+    def test_navigation_and_install_guards(self):
+        import subprocess
+        proc = subprocess.run(["node", "-e", NAV_CHECK, str(SW)], capture_output=True, text=True, timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        out = json.loads(proc.stdout)
+        # online 200: the live response is returned and replaces the cached index.html
+        self.assertEqual(out["online200"], {"status": 200, "body": "v2", "cached": "v2"})
+        # online 500: the 500 is returned as is and the cached copy is not overwritten
+        self.assertEqual(out["online500"], {"status": 500, "body": "boom", "cached": "v2"})
+        # offline: the cached copy is served; other pages on the origin and other origins are left to the network
+        self.assertEqual(out["offline"], {"status": 200, "body": "v2"})
+        self.assertFalse(out["otherPageAnswered"])
+        self.assertFalse(out["crossOriginAnswered"])
+        # install: one missing icon does not reject; a missing index.html does
+        self.assertEqual(out["missingIcon"], "resolved")
+        self.assertEqual(out["missingIndex"], "rejected")
+
+
 @unittest.skipUnless(sync_playwright and (APP / "index.html").exists(), "needs playwright and `npm run build`")
 class Phone(unittest.TestCase):
     @classmethod
