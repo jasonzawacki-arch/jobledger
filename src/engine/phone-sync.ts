@@ -76,7 +76,26 @@ function applyItems(d: Data, items: Items, keys: string[]): void {
 
 /** Before the first Combine: local records whose ids mean something else in Drive get new ids. */
 function renumber(d: Data, remote: Items, tr: Tracker): void {
-  const fresh = () => Date.now() * 100 + Math.floor(Math.random() * 100);
+  // Issue #507: the new ids come from a counter seeded once from Date.now()*100, stepping past any id
+  // already used in that table here or anywhere in the Drive copy (a tombstone there still owns its
+  // key). Drawing each id at random from about 1,100 values instead meant that with a few hundred
+  // conflicting events two records almost surely got the same new id — and since sync items are keyed
+  // by table:id, the second of the pair then overwrote the first and it was lost on the next sync.
+  const taken = new Map<Table, Set<number>>();
+  for (const t of TABLES) taken.set(t, new Set<number>());
+  for (const t of TABLES) for (const r of d[t] as Rec[]) taken.get(t)!.add(r.id);
+  for (const k of Object.keys(remote)) {
+    const [t, sid = ''] = k.split(':');
+    const ids = taken.get(t as Table);
+    if (ids && /^\d+$/.test(sid)) ids.add(Number(sid));
+  }
+  let next = Date.now() * 100;
+  const fresh = (t: Table): number => {
+    const ids = taken.get(t)!;
+    while (ids.has(next)) next++;
+    ids.add(next);
+    return next++;
+  };
   const jobMap = new Map<number, number>();
   for (const t of TABLES) {
     for (const r of d[t] as Rec[]) {
@@ -85,7 +104,7 @@ function renumber(d: Data, remote: Items, tr: Tracker): void {
       const o = other.v as Rec | null; // null: deleted in Drive, so this id is taken by another record
       const same = !!o && (t === 'jobs' ? o.created_at === r.created_at : JSON.stringify(o) === JSON.stringify(r));
       if (same) continue;
-      const nid = fresh() + Math.floor(Math.random() * 1000);
+      const nid = fresh(t);
       if (t === 'jobs') jobMap.set(r.id, nid);
       delete tr.snap[k]; // the old key now means the record from Drive: no delete mark for it
       delete tr.mt[k];
@@ -110,12 +129,15 @@ export function startSync(engine: Engine, tr: Tracker): Sync | null {
     items: async () => tr.items(engine.d),
     async apply(items, keys) {
       applying = true;
-      applyItems(engine.d, items, keys);
-      tr.snap = snapshot(engine.d);
-      for (const k of keys) tr.mt[k] = items[k].t;
-      await saveMeta(tr.mt);
-      await save(engine.d);
-      applying = false;
+      try {
+        applyItems(engine.d, items, keys);
+        tr.snap = snapshot(engine.d);
+        for (const k of keys) tr.mt[k] = items[k].t;
+        await saveMeta(tr.mt);
+        await save(engine.d);
+      } finally {
+        applying = false;
+      }
       window.dispatchEvent(new CustomEvent('jobledger:data'));
     },
     hasData: () => engine.d.jobs.length > 0,

@@ -93,6 +93,24 @@ class PhoneAndPythonAgree(unittest.TestCase):
         self.assertEqual(got, want)
 
 
+    def test_a_word_never_spans_two_fields_and_different_words_may_use_different_fields(self):
+        """Each query word must sit inside one field value (a field, one note, one contact or one interview),
+        never across the boundary between two. Company 'Acme' and title 'Corp Dev': 'mecorp' runs across
+        the company/title boundary and must find nothing, while 'acme dev' has one word in each field and
+        must find the job. Both engines answer the same."""
+        data = sample_data()
+        data["jobs"].append(job(4, "Acme", "Corp Dev", location="", stage=1))
+        queries = ["mecorp", "acme dev", "acme corp", "corp dev"]
+        got = run_ts("searchJobs", [[data, q] for q in queries])
+        db = Database()
+        self.addCleanup(db.close)
+        t = Tracker(db, lambda: 1_700_000_000.0)
+        t.restore(copy.deepcopy(data))
+        want = [t.search(q) for q in queries]
+        self.assertEqual(want, [[], [4], [1, 4], [4]])  # job 1 is 'Acme Corp' in the sample
+        self.assertEqual(got, want)
+
+
     def test_contact_interview_and_note_text_finds_its_job_in_both_engines(self):
         """Item #270: a job found only through a contact name, an interview label or a note must come back
         from both engines with the same id. Job 4 is closed, so the same answer also shows that closed jobs
@@ -137,6 +155,39 @@ class PhoneAndPythonAgree(unittest.TestCase):
         want = [t.search(q) for q in queries]
         self.assertEqual(want, [[7], [5], [6], [1, 2, 5], [7], [6]])
         self.assertEqual(got, want)  # the phone half answers the same ids as the Python half
+
+
+    def test_timeline_lines_are_not_searched_only_notes_and_fields_are(self):
+        """Search reads a job's own fields, its notes, its contacts and its interviews, never its timeline.
+        The timeline's own words ('Moved from ...', 'Follow-up set for ...', 'Rejected.', 'Applied.') are on
+        nearly every job, so a search for them must find nothing unless a note, company, title or person
+        says the word. Built with the real Tracker, so the timeline lines are the ones the app writes. Job 4
+        has 'closed' in its company name, so it is the one legitimate hit for 'closed'. After a note with
+        'moved' and 'follow-up' is added, exactly that job answers, and both engines agree on every id."""
+        db = Database()
+        self.addCleanup(db.close)
+        t = Tracker(db, lambda: 1_700_000_000.0)
+        t.add_job({"company": "Acme Corp", "title": "Data Analyst", "location": "Boston"})  # Saved the posting.
+        t.add_job({"company": "Globex", "title": "Analyst", "location": "Boston", "stage": 1})  # Applied.
+        t.update_job(1, {"follow_up_on": "2027-01-10"})  # Follow-up set for 2027-01-10.
+        t.move(2, 2)  # Moved from Applied to ...
+        t.add_job({"company": "Initech", "title": "Manager", "location": "Boston"})
+        t.close(3, "rejected")  # Rejected.
+        t.add_job({"company": "Closed Doors Labs", "title": "Engineer", "location": "Boston"})
+
+        def agree(queries):
+            got = run_ts("searchJobs", [[fixture, q] for q in queries])
+            want = [t.search(q) for q in queries]
+            self.assertEqual(got, want)
+            return want
+
+        fixture = t.backup()
+        self.assertEqual(agree(["moved", "follow-up", "applied", "saved", "rejected"]), [[], [], [], [], []])
+        self.assertEqual(agree(["closed"]), [[4]])
+
+        t.add_note(2, "Moved the follow-up call to Friday")
+        fixture = t.backup()
+        self.assertEqual(agree(["moved", "follow-up", "closed"]), [[2], [2], [4]])
 
 
 class SearchHint(unittest.TestCase):
