@@ -12,6 +12,7 @@ import zoneinfo
 import uvicorn
 
 from .api import make_app
+from .db import private_db_files
 from .seed import DAY, DEMO, DEMO_POSTINGS, DEMO_RESUME
 
 
@@ -127,8 +128,12 @@ def main() -> None:
         if not token:
             print("  Tip: set JL_TOKEN too, so a shared or lost device on your tailnet still needs it.")
     origins = [o for o in os.environ.get("JL_ORIGINS", "").split(",") if o.strip()]
+    db_path = os.environ.get("JL_DB", "jobledger.sqlite3")
+    loosened = private_db_files(db_path)
+    if loosened:
+        print("Database file was readable by other users; set it to owner-only (0600): " + ", ".join(loosened))
     try:
-        app = make_app(os.environ.get("JL_DB", "jobledger.sqlite3"), token, hosts=hosts, tz=time_zone(), origins=origins)
+        app = make_app(db_path, token, hosts=hosts, tz=time_zone(), origins=origins)
     except ValueError as e:
         sys.exit(f"{e}. Set JL_TOKEN to a password, then start again.")
     if origins:
