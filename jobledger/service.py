@@ -370,23 +370,39 @@ class Tracker:
             return jobs
 
     def search(self, query) -> list[int]:
-        """Ids of jobs (open or closed) where every word of the query appears somewhere: the job's own
-        fields, its notes, or its contacts. Folding ignores accents and case on both engines (Issue #469):
-        NFKD, combining marks stripped, then case fold (the twin of searchFold in src/engine/local.ts)."""
+        """Ids of jobs (open or closed) where every word of the query appears inside one field: the job's own
+        fields, one of its notes, one contact or one interview. Different words may sit in different fields,
+        but no word is matched across the boundary between two fields. Folding ignores accents and case on
+        both engines (Issue #469): NFKD, combining marks stripped, then case fold (the twin of searchFold in
+        src/engine/local.ts)."""
         if not isinstance(query, str) or len(query) > 200:
             raise ValidationError("Search for up to 200 characters")
         words = _search_fold(query).split()
         if not words:
             return []
         with self.db.lock:
-            rows = self.db.conn.execute(
-                "SELECT j.id, j.company || ' ' || j.title || ' ' || j.location || ' ' || j.pay || ' ' || j.description"
-                " || ' ' || COALESCE((SELECT group_concat(text, ' ') FROM events e WHERE e.job_id = j.id AND e.kind = 'note'), '')"
-                " || ' ' || COALESCE((SELECT group_concat(name || ' ' || role || ' ' || email, ' ') FROM contacts c WHERE c.job_id = j.id), '')"
-                " || ' ' || j.source || ' ' || COALESCE((SELECT group_concat(label || ' ' || place, ' ') FROM interviews i WHERE i.job_id = j.id), '')"
-                " AS hay FROM jobs j ORDER BY j.id"
+            jobs = self.db.conn.execute(
+                "SELECT id, company, title, location, pay, description, source FROM jobs ORDER BY id"
             ).fetchall()
-        return [r["id"] for r in rows if all(w in _search_fold(r["hay"]) for w in words)]
+            notes = self._group_by_job("SELECT job_id, text AS f FROM events WHERE kind = 'note'")
+            people = self._group_by_job("SELECT job_id, name || ' ' || role || ' ' || email AS f FROM contacts")
+            meetings = self._group_by_job("SELECT job_id, label || ' ' || place AS f FROM interviews")
+        found = []
+        for r in jobs:
+            fields = [r[k] for k in ("company", "title", "location", "pay", "description", "source")]
+            fields += notes.get(r["id"], []) + people.get(r["id"], []) + meetings.get(r["id"], [])
+            folded = [_search_fold(f) for f in fields]
+            if all(any(w in f for f in folded) for w in words):
+                found.append(r["id"])
+        return found
+
+    def _group_by_job(self, sql: str) -> dict[int, list[str]]:
+        """Rows of `SELECT job_id, f ...` as {job_id: [f, ...]}, one value per row, in id order. Each value is
+        one search field, so a word is never matched across two of them."""
+        groups: dict[int, list[str]] = {}
+        for row in self.db.conn.execute(sql + " ORDER BY id"):
+            groups.setdefault(row["job_id"], []).append(row["f"])
+        return groups
 
     def update_job(self, job_id: int, patch: dict) -> dict:
         if not isinstance(patch, dict):
