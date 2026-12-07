@@ -1135,12 +1135,12 @@ class UI(unittest.TestCase):
         self.assertEqual(len(pg.evaluate(THEME_COLORS)), 2, "exactly one meta per OS setting")
         # a manual pick rewrites the live content of both, whichever way it goes
         pg.click("[data-view=data]")
-        pg.select_option("[data-theme]", "dark")
+        pg.select_option("select[data-theme]", "dark")  # <html> carries data-theme too once a theme is picked
         self.assertEqual([m["content"] for m in pg.evaluate(THEME_COLORS)], [dark_bg, dark_bg])
-        pg.select_option("[data-theme]", "light")
+        pg.select_option("select[data-theme]", "light")
         self.assertEqual([m["content"] for m in pg.evaluate(THEME_COLORS)], [light_bg, light_bg])
         # System removes data-theme and gives each meta its own theme's surface back
-        pg.select_option("[data-theme]", "system")
+        pg.select_option("select[data-theme]", "system")
         self.assertEqual(pg.get_attribute("html", "data-theme"), None)
         self.assertEqual(self.theme_colors(pg),
                          {"(prefers-color-scheme: light)": light_bg,

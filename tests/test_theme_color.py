@@ -49,14 +49,11 @@ class ThemeColorMetas(unittest.TestCase):
 
     def test_the_toggle_rewrites_the_live_metas(self):
         # The browser never re-reads these metas on its own when data-theme changes, so applyTheme()
-        # has to rewrite them; the values it writes are the same --bg tokens the template ships.
+        # has to rewrite them, from the --bg token itself (DESIGN checklist item 1: no hex in TypeScript).
         src = APP_PATH.read_text()
-        light = tokens(r"(?m)^:root\s*\{([^}]*)\}")
-        dark = tokens(r':root\[data-theme="dark"\]\s*\{([^}]*)\}')
-        m = re.search(r"const THEME_COLOR: Record<'light' \| 'dark', string> = \{([^}]*)\};", src)
-        self.assertIsNotNone(m, "src/app.ts has no THEME_COLOR map of the two theme surfaces")
-        self.assertEqual(dict(re.findall(r"(\w+): '([^']+)'", m.group(1))),
-                         {"light": light["--bg"], "dark": dark["--bg"]})
+        self.assertIn("getPropertyValue('--bg')", src)
+        for theme in (tokens(r"(?m)^:root\s*\{([^}]*)\}"), tokens(r':root\[data-theme="dark"\]\s*\{([^}]*)\}')):
+            self.assertNotIn(theme["--bg"], src, "src/app.ts repeats a theme colour instead of reading --bg")
         body = re.search(r"function applyTheme\(t: string\): void \{(.*?)\n\}", src, re.S)
         self.assertIsNotNone(body, "src/app.ts has no applyTheme function")
         self.assertIn("syncThemeColor(t)", body.group(1),
