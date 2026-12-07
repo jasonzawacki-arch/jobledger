@@ -191,7 +191,7 @@ mark { background: var(--accent-soft); color: var(--ink); border-radius: 4px; pa
   .menui { min-height: 48px; min-width: 48px; }
   .step { min-height: 48px; min-width: 48px; padding-block: 8px; }
   .back { min-height: 48px; min-width: 48px; display: inline-flex; align-items: center; }
-  .update-dismiss { min-height: 48px; min-width: 48px; display: inline-flex; align-items: center; justify-content: center; }
+  .update-dismiss, .corrupt-dismiss { min-height: 48px; min-width: 48px; display: inline-flex; align-items: center; justify-content: center; }
   .linkbtn { min-height: 48px; min-width: 48px; display: inline-flex; align-items: center; }
   .strip div[data-jump] { min-height: 48px; min-width: 48px; }
   #gsc { min-height: 48px; min-width: 48px; }
