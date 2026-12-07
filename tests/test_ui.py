@@ -1502,7 +1502,7 @@ class UI(unittest.TestCase):
         btn_h2 = pg2.evaluate("document.querySelector('button.btn').getBoundingClientRect().height")
         self.assertLess(btn_h2, 44, "desktop button stays small")
         badge_fs2 = float(pg2.evaluate("getComputedStyle(document.querySelector('[data-view=pulse] .tabcount')).fontSize").replace("px", ""))
-        self.assertEqual(badge_fs2, 11.5, "desktop tab count unchanged")
+        self.assertEqual(badge_fs2, 12, "desktop tab count is on the same 12px label floor (#1200)")
         snap2 = pg2.evaluate("getComputedStyle(document.querySelector('.board')).scrollSnapType")
         self.assertEqual(snap2, "none")
         self.assertEqual(self.errors, [])
