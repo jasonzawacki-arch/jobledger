@@ -617,6 +617,9 @@ export class Engine {
       const x = waits.length % 2 ? waits[mid] : (waits[mid - 1] + waits[mid]) / 2;
       const r = Math.round(x); median = Math.abs(x % 1) === 0.5 && r % 2 ? r - 1 : r; // Python rounds halves to even
     }
+    // Issue #1067: the chart is the 8 weeks ending this week; the totals count every application. One dated
+    // after today (or before the window) is counted in applied_total and the response numbers but left off
+    // the chart. The twin of Tracker._response_stats; change the two together.
     const t = this.nowDate(); t.setHours(0, 0, 0, 0);
     const start = new Date(t); start.setDate(t.getDate() - ((t.getDay() + 6) % 7) - 49);
     const weeks = Array.from({ length: 8 }, (_, w) => { const d = new Date(start); d.setDate(start.getDate() + 7 * w); return { week_of: isoDate(d), applied: 0 }; });

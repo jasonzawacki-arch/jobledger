@@ -559,6 +559,8 @@ class Tracker:
             median = round(waits[mid] if len(waits) % 2 else (waits[mid - 1] + waits[mid]) / 2)
 
         # applications per week for the last 8 weeks, weeks starting on Monday in the user's time zone
+        # Issue #1067: the chart is a window ending this week; the totals above count every application, so one
+        # dated after today (or before the window) is counted there but left off the chart. Same rule in local.ts.
         today = self._today()
         start = today - dt.timedelta(days=today.weekday() + 7 * 7)
         weeks = [{"week_of": (start + dt.timedelta(weeks=i)).isoformat(), "applied": 0} for i in range(8)]
