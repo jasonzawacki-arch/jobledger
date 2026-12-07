@@ -572,6 +572,9 @@ class Phone(unittest.TestCase):
         pg.fill("textarea[name=text]", "- Built SQL dashboards")
         pg.click("[data-resume-form] button[type=submit]")
         pg.wait_for_selector("#toast >> text=Resume saved")
+        pg.fill("[data-key-form] input[name=key]", "sk-ant-test")  # the suggestion button needs a key
+        pg.click("[data-key-form] button[type=submit]")
+        pg.wait_for_selector("[data-key-remove]")
         pg.click("[data-view=board]")
         pg.click(".card >> text=Initech")
         # Add persisted interview/reminder state so the rendered job view exercises every affected
