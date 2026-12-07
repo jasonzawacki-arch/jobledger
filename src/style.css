@@ -50,7 +50,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 #view:focus { outline: none; } /* focus lands here after a view change; the tab already names it for screen readers */
 h1, h2, h3 { font-family: var(--display); margin: 0; letter-spacing: -0.015em; text-wrap: balance; }
-.mono { font-family: var(--mono); font-size: 11.5px; letter-spacing: 0.04em; text-transform: uppercase; }
+.mono { font-family: var(--mono); font-size: 12px; letter-spacing: 0.04em; text-transform: uppercase; }
 .mute { color: var(--mute); }
 
 .top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px; padding-block: 20px 14px; }
@@ -62,7 +62,7 @@ h1, h2, h3 { font-family: var(--display); margin: 0; letter-spacing: -0.015em; t
 .tab[aria-selected="true"] { background: var(--ink); color: var(--bg); }
 /* Issue #144: the Pulse tab's due count. Same colours as the "Follow-up due" pill (an already
    checked 4.5:1 pair), so the badge reads as the same warning it counts. Hidden at 0. */
-.tabcount { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; margin-left: 6px; padding: 0 5px; border-radius: 999px; background: var(--warn-soft); color: var(--warn); font-family: var(--body); font-size: 11.5px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
+.tabcount { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; margin-left: 6px; padding: 0 5px; border-radius: 999px; background: var(--warn-soft); color: var(--warn); font-family: var(--body); font-size: 12px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
 
 .strip { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 3px; margin-bottom: 16px; }
 .strip div { padding: 8px 10px 9px; background: var(--panel); border: 1px solid var(--line); border-top: 3px solid var(--c); border-radius: 4px 4px 8px 8px; display: flex; justify-content: space-between; align-items: baseline; gap: 6px; box-shadow: var(--shadow); min-width: 0; }
@@ -212,11 +212,6 @@ mark { background: var(--accent-soft); color: var(--ink); border-radius: 4px; pa
   /* Req. 12 (U-3): small-text floor — 12px labels, 13px hints — at phone widths */
   .strip span { font-size: 12px; }
   .step { font-size: 12px; }
-  .mono { font-size: 12px; }
-  .tl .kind { font-size: 12px; }
-  .wk small { font-size: 12px; }
-  /* #422: the Pulse tab's due count is the number a person most needs to read, so it takes the same 12px floor */
-  .tabcount { font-size: 12px; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 
@@ -243,7 +238,7 @@ textarea { resize: vertical; min-height: 84px; }
 .closed-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; margin-top: 10px; }
 .sect { margin-top: 18px; }
 .sect > .btn { margin-bottom: 4px; }
-.tl .kind { font-size: 11.5px; }
+.tl .kind { font-size: 12px; }
 .confirm { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; background: var(--bad-soft); border-radius: 12px; padding: 10px 13px; }
 .job-link { color: var(--accent); font-weight: 500; overflow-wrap: anywhere; }
 .desc { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; max-height: 260px; overflow: auto; }
@@ -265,10 +260,12 @@ a.btn:not(.job-link) { color: var(--ink); } a.btn { display: inline-flex; align-
 .inline .btn { white-space: nowrap; }
 .fu.past { opacity: 0.6; }
 .weeks { display: grid; grid-template-columns: repeat(8, 1fr); gap: 6px; align-items: end; height: 150px; padding-top: 4px; }
+/* #1200: at the 12px label floor an MM/DD week label needs about 32px; a 6px gap leaves 29px a column at 360px, so the bars sit 2px apart at phone widths */
+@media (max-width: 560px) { .weeks { gap: 2px; } }
 .wk { display: flex; flex-direction: column; justify-content: flex-end; align-items: center; height: 100%; gap: 4px; min-width: 0; }
 .wk span { width: 100%; max-width: 34px; min-height: 2px; background: var(--accent); border-radius: 6px 6px 2px 2px; opacity: 0.85; }
 .wk b { font-size: 12px; }
-.wk small { font-size: 10.5px; color: var(--mute); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.wk small { font-size: 12px; color: var(--mute); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 .srct { width: 100%; border-collapse: collapse; font-size: 13.5px; }
 .srct th { text-align: left; font-weight: 600; color: var(--mute); font-size: 12px; padding: 4px 6px; border-bottom: 1px solid var(--rule); }
 .srct td { padding: 6px; border-bottom: 1px solid var(--rule); }
