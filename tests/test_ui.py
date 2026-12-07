@@ -685,8 +685,11 @@ class UI(unittest.TestCase):
         self.assertEqual(pg.locator("[data-interview-form]").count(), 1)
         form.locator("input[name=starts_at]").fill("2031-05-07T09:15")
         form.locator("input[name=place]").fill("Room 4, 2nd floor")
+        pg.evaluate("""() => { window.__vibes = [];
+            Object.defineProperty(navigator, 'vibrate', {configurable: true, value: p => { window.__vibes.push(p); return true; }}); }""")
         form.locator("button[type=submit]").click()
         pg.wait_for_selector("#toast >> text=Interview updated.")
+        self.assertEqual(pg.evaluate("window.__vibes"), [20])  # H-2: one confirm haptic on Save
         pg.wait_for_selector("[data-interview-edit]", state="detached")
         # focus hands back to that interview's Edit button, not to <body>
         self.assertTrue(pg.evaluate("document.activeElement.matches('[data-edit-interview]')"))
