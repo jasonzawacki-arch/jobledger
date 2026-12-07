@@ -103,13 +103,15 @@ function searchFold(s: string): string {
 
 /** Answers which jobs (open or closed) match every word of the query, in job-id order.
  *
+ *  Each word must appear inside one search field: the job's own fields, one of its notes, one contact
+ *  (name, role and email as one line) or one interview (label and place as one line). Different words
+ *  may sit in different fields, but no word is matched across the boundary between two fields. The twin
+ *  of Tracker.search in jobledger/service.py; change the two together.
+ *
  *  The job's notes, contacts and interviews are grouped by job id once per call, so a big history
- *  costs O(jobs + events + contacts + interviews) per keystroke rather than jobs x events. Each
- *  haystack is assembled from those groups in the same shape the Python service (Tracker.search)
- *  concatenates in SQL, right down to the space between a contact's name, role and email and the
- *  order of the sections inside each job, so the answer is unchanged. Both the query words and the
- *  haystack go through searchFold (Issue #469), so the ids match the Python service's for an accented
- *  or a differently-cased query too. */
+ *  costs O(jobs + events + contacts + interviews) per keystroke rather than jobs x events. Both the
+ *  query words and every field go through searchFold (Issue #469), so the ids match the Python
+ *  service's for an accented or a differently-cased query too. */
 export function searchJobs(d: Pick<Data, 'jobs' | 'events' | 'contacts' | 'interviews'>, q: unknown): number[] {
   if (typeof q !== 'string' || q.length > 200) throw new Bad('Search for up to 200 characters');
   const words = searchFold(q).split(/\s+/).filter(Boolean);
@@ -128,11 +130,11 @@ export function searchJobs(d: Pick<Data, 'jobs' | 'events' | 'contacts' | 'inter
     if (list) list.push(line); else meetings.set(i.job_id, [line]);
   }
   return [...d.jobs].sort((a, b) => a.id - b.id).filter((j) => {
-    const hay = searchFold([j.company, j.title, j.location, j.pay, j.description, j.source,
+    const fields = [j.company, j.title, j.location, j.pay, j.description, j.source,
       ...(notes.get(j.id) ?? []),
       ...(people.get(j.id) ?? []),
-      ...(meetings.get(j.id) ?? [])].join(' '));
-    return words.every((w) => hay.includes(w));
+      ...(meetings.get(j.id) ?? [])].map(searchFold);
+    return words.every((w) => fields.some((f) => f.includes(w)));
   }).map((j) => j.id);
 }
 
@@ -170,6 +172,16 @@ export const parseLocal = (s: string): Date => {
   const [d, t = '00:00'] = s.split('T');
   const [y, m, day] = d.split('-').map(Number), [hh, mm] = t.split(':').map(Number);
   return new Date(y, m - 1, day, hh, mm);
+};
+/** Local wall-clock time as milliseconds on a UTC-like axis. Adding minutes or days to it is calendar
+ *  arithmetic, which a clock change does not shift, the way naive datetimes on the server behave (#1164). */
+const wallMs = (d: Date): number => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds(), d.getMilliseconds());
+/** A stored "YYYY-MM-DDTHH:MM" as wall-clock milliseconds. Read straight off the string, so a time the
+ *  clock skips (02:30 on a spring-forward day) keeps its wall time rather than moving to 03:30. */
+const wallOf = (s: string): number => {
+  const [d, t = '00:00'] = s.split('T');
+  const [y, m, day] = d.split('-').map(Number), [hh, mm] = t.split(':').map(Number);
+  return Date.UTC(y, m - 1, day, hh, mm);
 };
 /** The one rule for a stored day (posted_on, follow_up_on, a contact's last_contacted_on): a real
  *  calendar day whose year is 2000-2100, so a typo like 0026-12-04 is refused instead of saved as
@@ -598,13 +610,15 @@ export class Engine {
     return x;
   }
   upcoming(days: number) {
-    const t = this.nowDate(), until = new Date(t.getTime() + days * DAY * 1000);
+    // Wall-clock, the same cut Tracker.upcoming_interviews makes (#1164): the window ends `days` calendar
+    // days on at the same wall time, and an interview is over once its wall-clock end has passed.
+    const t = wallMs(this.nowDate()), until = t + days * DAY * 1000;
     const out = [];
     for (const i of this.d.interviews) {
       const j = this.d.jobs.find((x) => x.id === i.job_id);
       if (!j || j.closed_reason !== null) continue;
-      const s = parseLocal(i.starts_at);
-      if (s > until || new Date(s.getTime() + i.minutes * 60000) < t) continue;
+      const s = wallOf(i.starts_at);
+      if (s > until || s + i.minutes * 60000 < t) continue;
       out.push({ id: i.id, job_id: j.id, starts_at: i.starts_at, minutes: i.minutes, label: i.label, place: i.place, company: j.company, title: j.title,
         url: j.url, stage: j.stage, calendar_link: this.interviewLink(i, j), ...prepProgress(this.d.prep, j.id) });
     }
