@@ -2,7 +2,7 @@
 // and interview is one sync item ("jobs:12"), plus the resume; a change time is kept per item by comparing each
 // save with the one before. See gsync.ts for how a sync runs.
 import type { Data, Engine } from './local';
-import { Sync, type Items, type SyncState } from './gsync';
+import { Sync, TOMBSTONE_MS, type Items, type SyncState } from './gsync';
 import { clientId } from './gsync-config';
 import { loadMeta, save, saveMeta } from './store';
 
@@ -31,8 +31,11 @@ export class Tracker {
     let changed = false;
     for (const k of Object.keys(next)) if (next[k] !== this.snap[k]) { this.mt[k] = now; changed = true; }
     for (const k of Object.keys(this.snap)) if (!(k in next)) { this.mt[k] = now; changed = true; }
+    // A tombstone past the window leaves the change-time map too (compact() in gsync.ts leaves it out of the file).
+    let pruned = false;
+    for (const k of Object.keys(this.mt)) if (!(k in next) && now - this.mt[k] > TOMBSTONE_MS) { delete this.mt[k]; pruned = true; }
     this.snap = next;
-    if (changed) void saveMeta(this.mt);
+    if (changed || pruned) void saveMeta(this.mt);
     return changed;
   }
   /** Called with the dataset right after a backup restore: the restored records are historical values,

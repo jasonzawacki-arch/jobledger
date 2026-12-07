@@ -25,6 +25,23 @@ export function mergeItems(local: Items, remote: Items): { merged: Items; toLoca
   return { merged, toLocal, toRemote };
 }
 
+/** A deleted item (v === null) is dropped from the Drive file once its change time is this old (SPEC N-2). Safe because
+ * a device whose last successful sync is older than this asks before it merges (staleSince), so it cannot bring back a
+ * record another device deleted and then compacted away. */
+export const TOMBSTONE_MS = 90 * 24 * 60 * 60 * 1000;
+
+/** True when this device last synced more than TOMBSTONE_MS ago: it may hold records deleted and compacted since. */
+export function staleSince(last: number, now: number): boolean {
+  return !!last && now - last > TOMBSTONE_MS;
+}
+
+/** The items to upload: tombstones older than TOMBSTONE_MS are left out. */
+export function compact(items: Items, now: number): Items {
+  const kept: Items = {};
+  for (const k of Object.keys(items)) if (!(items[k].v === null && now - items[k].t > TOMBSTONE_MS)) kept[k] = items[k];
+  return kept;
+}
+
 const SCOPE = 'https://www.googleapis.com/auth/drive.appdata openid email';
 const API = 'https://www.googleapis.com';
 
@@ -266,13 +283,15 @@ export class Sync {
     this.set({ busy: false, msg: 'Sync failed: ' + ((e && e.message) || e) });
   }
   private async upload(items: Items) {
-    this.fileId = await this.file.write(this.fileId, { app: this.app, version: 1, at: Date.now(), items });
+    this.fileId = await this.file.write(this.fileId, { app: this.app, version: 1, at: Date.now(), items: compact(items, Date.now()) });
   }
   private async merge(remote: SyncFile | null) {
     const local = await this.adapter.items();
     const r = mergeItems(local, (remote && remote.items) || {});
     if (r.toLocal.length) await this.adapter.apply(r.merged, r.toLocal);
-    if (r.toRemote || !remote) await this.upload(r.merged);
+    // An expired tombstone already in the Drive file is a reason to rewrite it, even when nothing else changed.
+    const shrinks = Object.keys(compact(r.merged, Date.now())).length < Object.keys(r.merged).length;
+    if (r.toRemote || !remote || shrinks) await this.upload(r.merged);
   }
   private async run() {
     this.set({ busy: true, msg: 'Syncing...' });
@@ -283,7 +302,10 @@ export class Sync {
         remote = await this.file.read(this.fileId);
         if (remote && remote.app !== this.app) throw new Error('The file in Drive belongs to another app.');
       }
-      if (remote && !this.state.last && this.adapter.hasData() && Object.keys(remote.items || {}).length) {
+      // The first sync of a device with data, and any sync of a device that has been away past the tombstone window
+      // (it may still hold records the other device deleted and Drive has compacted): the user decides, nothing merges.
+      const firstWithData = !this.state.last && this.adapter.hasData();
+      if (remote && Object.keys(remote.items || {}).length && (firstWithData || staleSince(this.state.last, Date.now()))) {
         this.pendingRemote = remote;
         return this.set({ busy: false, choose: true, msg: '' });
       }

@@ -3,8 +3,9 @@ not offered without a client ID or in the demo, turn on, jobs sync between devic
 records from two devices with the same id are renumbered on the first Combine (each to an id no other record in
 that table or in Drive holds, even with 300 conflicting events, Issue #507), restored child records get distinct
 ids so an unrelated remote item at the same small id cannot replace them, conflicting edits resolve per-record
-last-writer-wins (ties go to the remote copy, as mergeItems() implements), and expired access shows a Sync
-button. Skipped when Playwright or the built files are missing.
+last-writer-wins (ties go to the remote copy, as mergeItems() implements), expired access shows a Sync
+button, deletions older than 90 days are compacted out of the Drive file, and a device that has not synced
+in 90 days asks before it merges, so a record deleted on another device cannot come back. Skipped when Playwright or the built files are missing.
 
 Standalone-run prerequisite: the demo check in test_not_offered_without_client_id_or_in_demo loads
 `demo/` served next to the phone app, and that folder only exists after `python preview/build_preview.py`
@@ -637,6 +638,42 @@ class GoogleDriveSync(unittest.TestCase):
         a.click("[data-view=board]")  # sync_now leaves the page on the Data view
         a.click(".card >> text=Acme"); a.click("[data-edit]")
         self.assertEqual(a.input_value("textarea[name=description]"), "remote tie text")
+        self.assertEqual(self.errors, [])
+
+    def test_compaction_drops_expired_tombstones_and_shrinks_the_file(self):
+        DAY = 86400000
+        PIN1 = 2000000000000
+        body = lambda: next(f["body"] for f in self.drive.files.values() if f["name"] == "jobledger-sync.json")
+        a = self.device(pin=PIN1)
+        self.add(a, "Acme")
+        self.turn_on(a)  # first sync uploads the job
+        self.set_remote("jobs:901", PIN1 - 100 * DAY, None)  # deleted 100 days ago: past the window
+        self.set_remote("jobs:902", PIN1 - 10 * DAY, None)  # deleted 10 days ago: kept
+        before = len(body())
+        self.sync_now(a)  # this device synced a moment ago, so it merges as usual
+        items = self.drive.items()
+        self.assertNotIn("jobs:901", items)
+        self.assertIsNone(items["jobs:902"]["v"])
+        self.assertIn("jobs:1", items)
+        self.assertLess(len(body()), before)
+        self.assertEqual(self.errors, [])
+
+    def test_device_away_past_the_tombstone_window_asks_before_merging(self):
+        DAY = 86400000
+        PIN1 = 2000000000000
+        a = self.device(pin=PIN1)
+        self.add(a, "Acme")
+        self.turn_on(a)  # last successful sync: PIN1
+        # Another device deleted Acme, and Drive has since dropped that tombstone entirely.
+        self.del_remote("jobs:1")
+        a.evaluate(f"window.__pin={PIN1 + 91 * DAY}")  # this device has not synced for 91 days
+        self.sync_now(a)
+        # Nothing merged blindly: Acme is not pushed back into Drive, and the device asks what to do.
+        self.assertNotIn("jobs:1", self.drive.items())
+        self.assertEqual(a.locator("[data-gs-ch]").count(), 3)
+        a.click("[data-gs-ch=drive]"); a.wait_for_timeout(1500)
+        self.assertNotIn("Acme", self.board(a))
+        self.assertIsNone(self.drive.items().get("jobs:1", {}).get("v"))  # the deletion stays deleted
         self.assertEqual(self.errors, [])
 
     def test_failed_apply_save_does_not_stop_later_edits_from_syncing(self):
