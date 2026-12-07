@@ -124,7 +124,7 @@ class PulseEarly(unittest.TestCase):
         self.assertEqual(self.rates(pg), ["33%"])
         self.assertNotIn("Too early to read", pg.inner_text("body"))
         self.assertEqual(weekly.locator(".wk").count(), 8)
-        self.assertEqual(weekly.inner_text(".wk:last-child b"), "3")
+        self.assertEqual(weekly.locator(".wk:last-child b").inner_text(), "3")
         self.assertEqual(self.errors, [])
 
 
