@@ -139,6 +139,39 @@ class PhoneAndPythonAgree(unittest.TestCase):
         self.assertEqual(got, want)  # the phone half answers the same ids as the Python half
 
 
+    def test_timeline_lines_are_not_searched_only_notes_and_fields_are(self):
+        """Search reads a job's own fields, its notes, its contacts and its interviews, never its timeline.
+        The timeline's own words ('Moved from ...', 'Follow-up set for ...', 'Rejected.', 'Applied.') are on
+        nearly every job, so a search for them must find nothing unless a note, company, title or person
+        says the word. Built with the real Tracker, so the timeline lines are the ones the app writes. Job 4
+        has 'closed' in its company name, so it is the one legitimate hit for 'closed'. After a note with
+        'moved' and 'follow-up' is added, exactly that job answers, and both engines agree on every id."""
+        db = Database()
+        self.addCleanup(db.close)
+        t = Tracker(db, lambda: 1_700_000_000.0)
+        t.add_job({"company": "Acme Corp", "title": "Data Analyst", "location": "Boston"})  # Saved the posting.
+        t.add_job({"company": "Globex", "title": "Analyst", "location": "Boston", "stage": 1})  # Applied.
+        t.update_job(1, {"follow_up_on": "2027-01-10"})  # Follow-up set for 2027-01-10.
+        t.move(2, 2)  # Moved from Applied to ...
+        t.add_job({"company": "Initech", "title": "Manager", "location": "Boston"})
+        t.close(3, "rejected")  # Rejected.
+        t.add_job({"company": "Closed Doors Labs", "title": "Engineer", "location": "Boston"})
+
+        def agree(queries):
+            got = run_ts("searchJobs", [[fixture, q] for q in queries])
+            want = [t.search(q) for q in queries]
+            self.assertEqual(got, want)
+            return want
+
+        fixture = t.backup()
+        self.assertEqual(agree(["moved", "follow-up", "applied", "saved", "rejected"]), [[], [], [], [], []])
+        self.assertEqual(agree(["closed"]), [[4]])
+
+        t.add_note(2, "Moved the follow-up call to Friday")
+        fixture = t.backup()
+        self.assertEqual(agree(["moved", "follow-up", "closed"]), [[2], [2], [4]])
+
+
 class SearchHint(unittest.TestCase):
     def test_closed_matches_are_counted_in_the_including_closed_hint(self):
         """The hint must name closed jobs whenever closed matches are in the count. It used to be hidden
