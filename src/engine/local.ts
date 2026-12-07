@@ -102,13 +102,15 @@ function searchFold(s: string): string {
 
 /** Answers which jobs (open or closed) match every word of the query, in job-id order.
  *
+ *  Each word must appear inside one search field: the job's own fields, one of its notes, one contact
+ *  (name, role and email as one line) or one interview (label and place as one line). Different words
+ *  may sit in different fields, but no word is matched across the boundary between two fields. The twin
+ *  of Tracker.search in jobledger/service.py; change the two together.
+ *
  *  The job's notes, contacts and interviews are grouped by job id once per call, so a big history
- *  costs O(jobs + events + contacts + interviews) per keystroke rather than jobs x events. Each
- *  haystack is assembled from those groups in the same shape the Python service (Tracker.search)
- *  concatenates in SQL, right down to the space between a contact's name, role and email and the
- *  order of the sections inside each job, so the answer is unchanged. Both the query words and the
- *  haystack go through searchFold (Issue #469), so the ids match the Python service's for an accented
- *  or a differently-cased query too. */
+ *  costs O(jobs + events + contacts + interviews) per keystroke rather than jobs x events. Both the
+ *  query words and every field go through searchFold (Issue #469), so the ids match the Python
+ *  service's for an accented or a differently-cased query too. */
 export function searchJobs(d: Pick<Data, 'jobs' | 'events' | 'contacts' | 'interviews'>, q: unknown): number[] {
   if (typeof q !== 'string' || q.length > 200) throw new Bad('Search for up to 200 characters');
   const words = searchFold(q).split(/\s+/).filter(Boolean);
@@ -127,11 +129,11 @@ export function searchJobs(d: Pick<Data, 'jobs' | 'events' | 'contacts' | 'inter
     if (list) list.push(line); else meetings.set(i.job_id, [line]);
   }
   return [...d.jobs].sort((a, b) => a.id - b.id).filter((j) => {
-    const hay = searchFold([j.company, j.title, j.location, j.pay, j.description, j.source,
+    const fields = [j.company, j.title, j.location, j.pay, j.description, j.source,
       ...(notes.get(j.id) ?? []),
       ...(people.get(j.id) ?? []),
-      ...(meetings.get(j.id) ?? [])].join(' '));
-    return words.every((w) => hay.includes(w));
+      ...(meetings.get(j.id) ?? [])].map(searchFold);
+    return words.every((w) => fields.some((f) => f.includes(w)));
   }).map((j) => j.id);
 }
 
@@ -207,9 +209,11 @@ function gcal(text: string, start: Date, end: Date, details: string, location?: 
   if (location) q.set('location', location);
   return 'https://calendar.google.com/calendar/render?' + q.toString();
 }
-/** RFC 5545 TEXT escaping, the twin of _esc in jobledger/reminders.py: a bare CR is written as \\n like LF, and other
- *  control characters below 0x20 (tab excepted) are dropped. */
-function icsEsc(s: string): string { return s.replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r\n|\r|\n/g, '\\n').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, ''); }
+// Issue #1107: a lone CR becomes a line break; control characters below 0x20 except tab are dropped. Twin of _esc in jobledger/reminders.py.
+function icsEsc(s: string): string {
+  const t = s.replace(/\r\n?/g, '\n').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, '');
+  return t.replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\n/g, '\\n');
+}
 function fold(line: string): string {
   const enc = new TextEncoder(), out: string[] = [];
   let cur = '', size = 0;

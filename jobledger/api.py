@@ -23,6 +23,10 @@ from .service import NotFound, Tracker, ValidationError
 
 MAX_BODY = 5_000_000
 LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+class TooLarge(Exception):
+    """A request body over MAX_BODY. Its own type so it answers 413, not the 400 of other validation errors."""
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
 
@@ -79,9 +83,18 @@ def make_app(db_path: str = ":memory:", token: Optional[str] = None, static_dir:
         return None
 
     async def body(req: Request):
-        raw = await req.body()
-        if len(raw) > MAX_BODY:
-            raise ValidationError("Request is too large")
+        # Refuse on the declared size before reading anything, then count a streamed body as it arrives,
+        # so an oversized upload is never buffered whole.
+        declared = req.headers.get("content-length", "")
+        if declared.isdigit() and int(declared) > MAX_BODY:
+            raise TooLarge()
+        chunks, size = [], 0
+        async for chunk in req.stream():
+            size += len(chunk)
+            if size > MAX_BODY:
+                raise TooLarge()
+            chunks.append(chunk)
+        raw = b"".join(chunks)
         # A plain HTML form or a no-cors fetch cannot send this type, so this also blocks cross-site writes.
         if raw and req.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
             raise ValidationError("Request body must be sent as application/json")
@@ -100,6 +113,8 @@ def make_app(db_path: str = ":memory:", token: Optional[str] = None, static_dir:
                 return err("A valid token is required", 401)
             try:
                 return await fn(req)
+            except TooLarge:
+                return err("Request is too large", 413)
             except ValidationError as e:
                 return err(str(e), 400)
             except NotFound:

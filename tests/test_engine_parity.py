@@ -750,32 +750,57 @@ class ReminderIcsParity(unittest.TestCase):
         self.assertEqual(starts[2], dt.datetime(2027, 2, 1, 9, 0, tzinfo=dt.timezone.utc))
 
 
-    def test_stray_cr_and_control_characters_escape_the_same_on_both_engines(self):
-        # Issue #1107: a pasted company with a bare CR and a contact role with a CR and a form feed
-        # give the same bytes from both engines, with no raw CR left inside a content line.
-        company, role = "A\rB", "Lead\rRecruiter\fCo"
+# Issue #1113: (starts_at, minutes, the naive dates the server writes, the same instants in UTC for a viewer in
+# New York, which is UTC-5 in December). The first interview runs past midnight; the second is 600 minutes.
+INTERVIEW_CASES = [
+    ("2026-12-06T23:30", 90, "20261206T233000/20261207T010000", "20261207T043000Z/20261207T060000Z"),
+    ("2026-12-06T09:00", 600, "20261206T090000/20261206T190000", "20261206T140000Z/20261207T000000Z"),
+]
+INTERVIEW_CLOCK = dt.datetime(2026, 12, 1, 12, tzinfo=dt.timezone.utc).timestamp()
+
+
+@unittest.skipUnless(NODE, "needs node")
+class InterviewLinkParity(unittest.TestCase):
+    """Issue #1113: the interview's Google Calendar link and .ics event come out the same from the phone engine
+    and from Python, and the phone's calLink (src/util.ts) turns both into the same UTC instants for the viewer.
+    TZ is pinned to New York so the zone conversion is actually exercised."""
+
+    JOB = {"id": 1, "company": "Acme", "title": "Analyst", "location": "", "pay": "", "url": "https://example.com/job",
+           "posted_on": "", "description": "", "source": "", "stage": 1, "max_stage": 1, "closed_reason": None,
+           "follow_up_on": None, "stage_changed_at": INTERVIEW_CLOCK, "created_at": INTERVIEW_CLOCK, "updated_at": INTERVIEW_CLOCK}
+
+    def _python(self, starts_at, minutes):
         db = Database()
         self.addCleanup(db.close)
-        t = Tracker(db, lambda: BEFORE_NINE, tz=dt.timezone.utc)
-        t.add_job({"company": company, "title": "Analyst", "stage": 1, "follow_up_on": "2027-01-15"})
-        t.add_contact(1, {"name": "Pat", "role": role, "email": ""})
-        python = t.calendar(None)
-        jobs = [{"id": 1, "company": company, "title": "Analyst", "location": "", "pay": "", "url": "", "posted_on": "",
-                 "description": "", "source": "", "stage": 1, "max_stage": 1, "closed_reason": None,
-                 "follow_up_on": "2027-01-15", "stage_changed_at": BEFORE_NINE, "created_at": BEFORE_NINE,
-                 "updated_at": BEFORE_NINE}]
-        contacts = [{"id": 1, "job_id": 1, "name": "Pat", "role": role, "email": ""}]
+        t = Tracker(db, lambda: INTERVIEW_CLOCK, tz=dt.timezone.utc)
+        jid = t.add_job({"company": "Acme", "title": "Analyst", "stage": 1, "url": "https://example.com/job"})["id"]
+        iv = t.add_interview(jid, {"starts_at": starts_at, "minutes": minutes, "label": "Final", "place": "Room 4"})["interviews"][0]
+        return iv["calendar_link"], t.calendar(None, "America/New_York")
+
+    def _engine(self, starts_at, minutes, python_link):
+        iv = {"id": 1, "job_id": 1, "starts_at": starts_at, "minutes": minutes, "label": "Final", "place": "Room 4"}
         script = (
-            "(() => { const { Engine } = __engine;"
-            "const data = { app: 'jobledger', version: 1, jobs: " + json.dumps(jobs)
-            + ", events: [], contacts: " + json.dumps(contacts) + ", prep: [], interviews: [], resume: '' };"
-            "const e = new Engine(data, { now: () => " + repr(BEFORE_NINE) + " });"
-            "console.log(JSON.stringify(e.calendar(null))); })();"
+            "const { Engine } = __engine;"
+            "const data = { app: 'jobledger', version: 1, jobs: " + json.dumps([self.JOB])
+            + ", events: [], contacts: [], prep: [], interviews: " + json.dumps([iv]) + ", resume: '' };"
+            "const e = new Engine(data, { now: () => " + repr(INTERVIEW_CLOCK) + " });"
+            "const { calLink } = load(" + json.dumps(str(ROOT / "src/util.ts")) + ");"
+            "const link = e.getJob(1).interviews[0].calendar_link;"
+            "console.log(JSON.stringify({ link, phone: calLink(link), phonePython: calLink(" + json.dumps(python_link) + "),"
+            " ics: e.calendar(null) }));"
         )
-        engine = run_engine(script, env={**os.environ, "TZ": "UTC"})
-        self.assertEqual(engine, python)
-        self.assertNotIn("\r", python.replace("\r\n", ""))
-        self.assertIn("SUMMARY:Follow up: Analyst at A\\nB", python.replace("\r\n ", ""))
+        return run_engine(script, env={**os.environ, "TZ": "America/New_York"})
+
+    def test_both_engines_write_the_same_link_phone_link_and_event(self):
+        for starts_at, minutes, naive, utc in INTERVIEW_CASES:
+            with self.subTest(starts_at=starts_at, minutes=minutes):
+                python_link, python_ics = self._python(starts_at, minutes)
+                engine = self._engine(starts_at, minutes, python_link)
+                self.assertEqual(engine["link"], python_link)
+                self.assertEqual(parse_qs(urlparse(python_link).query)["dates"][0], naive)
+                self.assertEqual(engine["phone"], engine["phonePython"])
+                self.assertEqual(parse_qs(urlparse(engine["phone"]).query)["dates"][0], utc)
+                self.assertEqual(engine["ics"], python_ics)
 
 
 class DateYearMixin:
@@ -942,5 +967,121 @@ const e = new __engine.Engine(__engine.emptyData(), { now: () => 1800000000 });
                          {"filename": f"jobledger-follow-up-{out['id']}-{day}.ics", "type": "text/calendar"})
 
 
+class CalendarUidParity(unittest.TestCase):
+    """Calendar UIDs are the stable keys a calendar app uses to update an event on re-import instead of
+    adding a copy. Both engines must write the same UID lines for an unchanged board, export after
+    export, and no UID may carry personal text (company, title) or a random or time-based part."""
+
+    JOB_PATTERN = re.compile(r"^UID:jobledger-(job|interview)-\d+@jobledger\.local$")
+    PERSONAL = ("secret", "hidden", "pilot", "panel")  # the company, title and interview label below
+    # Job 1 has a follow-up; job 2 has only an interview (so it is in the calendar through its interview).
+    JOBS = [("Secret Co", "Pilot Tester", "2027-01-20"), ("Hidden Ltd", "Analyst", None)]
+    INTERVIEW = {"starts_at": "2027-02-01T14:30", "minutes": 60, "label": "Panel", "place": ""}
+
+    @staticmethod
+    def _uids(text):
+        return [line for line in text.split("\r\n") if line.startswith("UID:")]
+
+    def _python_exports(self, clock):
+        db = Database()
+        self.addCleanup(db.close)
+        now = [clock]
+        t = Tracker(db, lambda: now[0], tz=dt.timezone.utc)
+        for company, title, follow in self.JOBS:
+            t.add_job({"company": company, "title": title, "stage": 1, "follow_up_on": follow})
+        t.add_interview(2, self.INTERVIEW)
+        first = t.calendar(None)
+        now[0] = clock + 3 * 3600  # a later export of the same, unchanged board
+        return first, t.calendar(None)
+
+    def _engine_exports(self, clock):
+        jobs = [
+            {"id": i + 1, "company": c, "title": title, "location": "", "pay": "", "url": "", "posted_on": "",
+             "description": "", "source": "", "stage": 1, "max_stage": 1, "closed_reason": None,
+             "follow_up_on": follow, "stage_changed_at": clock, "created_at": clock, "updated_at": clock}
+            for i, (c, title, follow) in enumerate(self.JOBS)
+        ]
+        interviews = [{"id": 1, "job_id": 2, **self.INTERVIEW}]
+        script = (
+            "(() => { const { Engine } = __engine;"
+            "const data = { app: 'jobledger', version: 1, jobs: " + json.dumps(jobs)
+            + ", events: [], contacts: [], prep: [], interviews: " + json.dumps(interviews) + ", resume: '' };"
+            "let clock = " + repr(clock) + ";"
+            "const e = new Engine(data, { now: () => clock });"
+            "const first = e.calendar(null);"
+            "clock += 3 * 3600;"
+            "const second = e.calendar(null);"
+            "console.log(JSON.stringify({ first, second })); })();"
+        )
+        out = run_engine(script, env={**os.environ, "TZ": "UTC"})
+        return out["first"], out["second"]
+
+    def test_unchanged_board_exports_the_same_uids_on_both_engines_every_time(self):
+        py_first, py_second = self._python_exports(CLOCK)
+        eng_first, eng_second = self._engine_exports(CLOCK)
+        py_uids = self._uids(py_first)
+        self.assertEqual(py_uids, self._uids(py_second), "Python re-export changed a UID")
+        self.assertEqual(self._uids(eng_first), self._uids(eng_second), "phone re-export changed a UID")
+        self.assertEqual(self._uids(eng_first), py_uids, "phone and Python UIDs differ")
+        self.assertEqual(py_uids, ["UID:jobledger-job-1@jobledger.local", "UID:jobledger-interview-1@jobledger.local"])
+
+    def test_job_and_interview_uids_differ(self):
+        uids = self._uids(self._python_exports(CLOCK)[0])
+        self.assertEqual(len(uids), 2)
+        self.assertNotEqual(uids[0], uids[1])
+        self.assertTrue(uids[0].startswith("UID:jobledger-job-") and uids[1].startswith("UID:jobledger-interview-"))
+
+    def test_no_uid_carries_personal_text_or_a_random_or_time_part(self):
+        python = self._uids(self._python_exports(CLOCK)[0]) + self._uids(self._python_exports(CLOCK)[1])
+        phone = self._uids(self._engine_exports(CLOCK)[0])
+        for uid in python + phone:
+            with self.subTest(uid=uid):
+                self.assertRegex(uid, self.JOB_PATTERN)
+                for word in self.PERSONAL:
+                    self.assertNotIn(word, uid.lower())
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class CalendarControlCharParity(unittest.TestCase):
+    """Issue #1107: both engines write the same .ics for a company with a lone CR and a contact name with a
+    form feed. The CR becomes \\n, the form feed is dropped, and every line of the file is a valid content
+    line or a folded continuation."""
+
+    COMPANY = "A\rB"
+    CONTACT = "Pat\fLee"
+    FOLLOW = "2027-01-20"
+
+    def _python_ics(self, clock):
+        db = Database()
+        self.addCleanup(db.close)
+        t = Tracker(db, lambda: clock, tz=dt.timezone.utc)
+        a = t.add_job({"company": self.COMPANY, "title": "Analyst", "stage": 1, "follow_up_on": self.FOLLOW})
+        t.add_contact(a["id"], {"name": self.CONTACT, "role": "", "email": ""})
+        return t.calendar(None)
+
+    def _engine_ics(self, clock):
+        jobs = [{"id": 1, "company": self.COMPANY, "title": "Analyst", "location": "", "pay": "", "url": "",
+                 "posted_on": "", "description": "", "source": "", "stage": 1, "max_stage": 1, "closed_reason": None,
+                 "follow_up_on": self.FOLLOW, "stage_changed_at": clock, "created_at": clock, "updated_at": clock}]
+        contacts = [{"id": 1, "job_id": 1, "name": self.CONTACT, "role": "", "email": ""}]
+        script = (
+            "(() => { const { Engine } = __engine;"
+            "const data = { app: 'jobledger', version: 1, jobs: " + json.dumps(jobs)
+            + ", events: [], contacts: " + json.dumps(contacts) + ", prep: [], interviews: [], resume: '' };"
+            "const e = new Engine(data, { now: () => " + repr(clock) + " });"
+            "console.log(JSON.stringify(e.calendar(null))); })();"
+        )
+        return run_engine(script, env={**os.environ, "TZ": "UTC"})
+
+    def test_both_engines_write_the_same_escaped_file(self):
+        python = self._python_ics(BEFORE_NINE)
+        self.assertEqual(self._engine_ics(BEFORE_NINE), python)
+        self.assertNotIn("\r", python.replace("\r\n", ""))  # the only CRs are the CRLF line ends
+        for line in python.split("\r\n")[:-1]:  # the last CRLF ends the file
+            self.assertTrue(line.startswith(" ") or re.match(r"[A-Z][A-Z0-9-]*[;:]", line), repr(line))
+        unfolded = python.replace("\r\n ", "")
+        self.assertIn("SUMMARY:Follow up: Analyst at A\\nB", unfolded)
+        self.assertIn("Contact: PatLee.", unfolded)

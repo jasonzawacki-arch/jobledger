@@ -1,7 +1,7 @@
-import json, re, tempfile, threading, time, unittest, urllib.error, urllib.request
+import http.client, json, re, tempfile, threading, time, unittest, urllib.error, urllib.request
 from pathlib import Path
 import uvicorn
-from jobledger.api import make_app
+from jobledger.api import MAX_BODY, make_app
 
 
 class Server:
@@ -56,6 +56,48 @@ class Api(unittest.TestCase):
         self.assertEqual(j(c("POST", "/api/restore", snap))[0], 200)
         self.assertEqual(c("DELETE", f"/api/jobs/{i}")[0], 204)
         self.assertEqual(c("GET", f"/api/jobs/{i}")[0], 404)
+
+    def raw_post(self, headers, chunks=()):
+        """A POST whose headers and body are sent exactly as given, for size limits urllib cannot express."""
+        conn = http.client.HTTPConnection("127.0.0.1", int(self.s.base.rsplit(":", 1)[1]), timeout=10)
+        try:
+            conn.putrequest("POST", "/api/restore", skip_accept_encoding=True)
+            for k, v in headers.items(): conn.putheader(k, v)
+            conn.endheaders()
+            try:
+                for chunk in chunks: conn.send(chunk)
+            except OSError:
+                pass  # the server may answer and close before the rest of an oversized body is sent
+            r = conn.getresponse()
+            return r.status, json.loads(r.read() or b"null")
+        finally:
+            conn.close()
+
+    def test_body_over_limit_declared_is_refused_unread(self):
+        # The declared size alone is enough: no body bytes are sent, and the 413 still comes back.
+        st, out = self.raw_post({"Content-Type": "application/json", "Content-Length": str(MAX_BODY + 1)})
+        self.assertEqual((st, out), (413, {"error": "Request is too large"}))
+
+    def test_body_over_limit_streamed_is_refused(self):
+        # No Content-Length: the server must count the chunks as they arrive and stop at the limit.
+        piece = b" " * 100_000
+        def chunks():
+            sent = 0
+            while sent < MAX_BODY + 1:
+                sent += len(piece)
+                yield b"%x\r\n%s\r\n" % (len(piece), piece)
+            yield b"0\r\n\r\n"
+        st, out = self.raw_post({"Content-Type": "application/json", "Transfer-Encoding": "chunked"}, chunks())
+        self.assertEqual((st, out), (413, {"error": "Request is too large"}))
+
+    def test_body_exactly_at_limit_still_works(self):
+        # A valid backup padded with trailing spaces to exactly MAX_BODY bytes is accepted by /api/restore.
+        snap = j(self.s.call("GET", "/api/backup"))[1]
+        raw = json.dumps(snap).encode()
+        padded = raw + b" " * (MAX_BODY - len(raw))
+        self.assertEqual(len(padded), MAX_BODY)
+        st, out = self.raw_post({"Content-Type": "application/json", "Content-Length": str(MAX_BODY)}, [padded])
+        self.assertEqual(st, 200)
 
     def test_resume_and_match(self):
         c = self.s.call

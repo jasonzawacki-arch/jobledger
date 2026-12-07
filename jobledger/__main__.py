@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import datetime as dt
+import errno
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import zoneinfo
@@ -12,6 +14,7 @@ import zoneinfo
 import uvicorn
 
 from .api import make_app
+from .db import private_db_files
 from .seed import DAY, DEMO, DEMO_POSTINGS, DEMO_RESUME
 
 
@@ -110,8 +113,33 @@ def tailscale_up(port: int, run=subprocess.run, which=shutil.which) -> tuple[str
     return name, cmd + ["off"]
 
 
+def port_from_env() -> int:
+    raw = os.environ.get("JL_PORT", "8000")
+    try:
+        port = int(raw)
+    except ValueError:
+        port = 0
+    if not 1 <= port <= 65535:
+        sys.exit("JL_PORT must be a number from 1 to 65535")
+    return port
+
+
+def port_in_use(host: str, port: int) -> bool:
+    """True when another program already holds host:port. SO_REUSEADDR matches uvicorn, so a port
+    that only has old closed connections still counts as free."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind((host, port))
+        except OSError as e:
+            return e.errno == errno.EADDRINUSE
+    return False
+
+
 def main() -> None:
-    host, port = os.environ.get("JL_HOST", "127.0.0.1"), int(os.environ.get("JL_PORT", "8000"))
+    host, port = os.environ.get("JL_HOST", "127.0.0.1"), port_from_env()
+    if port_in_use(host, port):
+        sys.exit(f"Port {port} is already in use. Close the other JobLedger or set JL_PORT to another number.")
     token = os.environ.get("JL_TOKEN") or None
     hosts = os.environ.get("JL_HOSTS", "").split(",")
     stop = None
@@ -127,8 +155,12 @@ def main() -> None:
         if not token:
             print("  Tip: set JL_TOKEN too, so a shared or lost device on your tailnet still needs it.")
     origins = [o for o in os.environ.get("JL_ORIGINS", "").split(",") if o.strip()]
+    db_path = os.environ.get("JL_DB", "jobledger.sqlite3")
+    loosened = private_db_files(db_path)
+    if loosened:
+        print("Database file was readable by other users; set it to owner-only (0600): " + ", ".join(loosened))
     try:
-        app = make_app(os.environ.get("JL_DB", "jobledger.sqlite3"), token, hosts=hosts, tz=time_zone(), origins=origins)
+        app = make_app(db_path, token, hosts=hosts, tz=time_zone(), origins=origins)
     except ValueError as e:
         sys.exit(f"{e}. Set JL_TOKEN to a password, then start again.")
     if origins:

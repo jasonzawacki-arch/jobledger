@@ -1,7 +1,9 @@
 """SQLite storage. One file, no server. The schema version lives in PRAGMA user_version."""
 from __future__ import annotations
 
+import os
 import sqlite3
+import stat
 import threading
 
 SCHEMA = [
@@ -90,10 +92,33 @@ SCHEMA = [
 ]
 
 
+def private_db_files(path: str) -> list[str]:
+    """Make the database file and its -wal and -shm files owner-only (0600). Returns the ones that had group or
+    other access. POSIX only: Windows has no such modes, so nothing is done there."""
+    if path == ":memory:" or os.name != "posix":
+        return []
+    loosened = []
+    for p in (path, path + "-wal", path + "-shm"):
+        try:
+            m = stat.S_IMODE(os.stat(p).st_mode)
+        except OSError:
+            continue  # not created yet (or not ours to see)
+        if m != 0o600:
+            os.chmod(p, 0o600)
+        if m & 0o077:
+            loosened.append(p)
+    return loosened
+
+
 class Database:
     """A small wrapper that serializes access so the web server's threads can share one connection."""
 
     def __init__(self, path: str = ":memory:"):
+        if path != ":memory:" and os.name == "posix" and not os.path.exists(path):
+            try:  # create it owner-only before SQLite can create it with the default mode
+                os.close(os.open(path, os.O_RDWR | os.O_CREAT, 0o600))
+            except OSError:
+                pass  # SQLite reports the real problem when it opens the file
         self.conn = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self.conn.row_factory = sqlite3.Row
         self.lock = threading.RLock()
@@ -102,6 +127,7 @@ class Database:
             if path != ":memory:":
                 self.conn.execute("PRAGMA journal_mode = WAL")
             self.migrate()
+            private_db_files(path)  # the -wal and -shm files exist only once the database is in use
         except BaseException:
             self.conn.close()  # e.g. a database from a newer version: do not leave the file open
             raise

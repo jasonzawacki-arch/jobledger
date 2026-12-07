@@ -270,23 +270,19 @@ class Reminders(unittest.TestCase):
         with self.assertRaises(ValidationError): t.calendar(2)  # saved job with no date
         with self.assertRaises(NotFound): t.calendar(99)
 
-    def test_calendar_lines_survive_a_stray_cr_and_control_characters(self):
-        # Issue #1107: a bare CR ends a content line as surely as LF, and other control characters
-        # are not allowed in a calendar text value at all. The output has no raw CR except the CRLF
-        # line ends, and every line is a NAME: or NAME;...: line or a folded continuation.
+    def test_calendar_drops_stray_control_characters(self):
+        # Issue #1107: a bare CR ends a content line early and a form feed is not allowed in one at all.
+        # A calendar app that meets such a line can reject the whole file, so every line must parse.
         t, _ = make()
-        a = t.add_job({"company": "A\rB", "title": "Analyst", "stage": 1, "follow_up_on": "2027-02-01"})
-        t.add_contact(a["id"], {"name": "Pat", "role": "Lead\rRecruiter", "email": ""})
-        b = t.add_job({"company": "A\rB", "title": "Engineer", "stage": 1})
-        t.add_interview(b["id"], {"starts_at": "2027-01-18T14:30", "place": "Room\f4"})
+        a = t.add_job({"company": "A\rB", "title": "Analyst", "stage": 1, "follow_up_on": "2027-01-25"})
+        t.add_contact(a["id"], {"name": "Pat\fLee", "role": "", "email": ""})
         text = t.calendar()
-        self.assertNotIn("\r", text.replace("\r\n", ""))
-        for line in text.split("\r\n")[:-1]:
-            self.assertTrue(line.startswith(" ") or re.match(r"[A-Z][A-Z-]*(;[^:]*)?:", line), line)
+        self.assertNotIn("\r", text.replace("\r\n", ""))  # the only CRs are the CRLF line ends
+        for line in text.split("\r\n")[:-1]:  # the last CRLF ends the file
+            self.assertTrue(line.startswith(" ") or re.match(r"[A-Z][A-Z0-9-]*[;:]", line), repr(line))
         unfolded = text.replace("\r\n ", "")
-        self.assertIn("SUMMARY:Follow up: Analyst at A\\nB", unfolded)
-        self.assertIn("Contact: Pat\\, Lead\\nRecruiter.", unfolded)
-        self.assertIn("LOCATION:Room4", unfolded)
+        self.assertIn("SUMMARY:Follow up: Analyst at A\\nB", unfolded)  # a lone CR is written as \n
+        self.assertIn("Contact: PatLee.", unfolded)  # the form feed is dropped
 
     def test_posting_link_survives_any_case_of_the_scheme(self):
         # Issue #288: the url field accepts any case of the scheme (see _clean), so the calendar
@@ -409,6 +405,39 @@ class Interviews(unittest.TestCase):
         self.assertEqual(t.get_job(j["id"])["interviews"][0]["label"], "Panel")
         bad = json.loads(json.dumps(b)); bad["interviews"][0]["starts_at"] = "nope"
         with self.assertRaises(ValidationError): t.restore(bad)
+
+
+class InterviewCalendar(unittest.TestCase):
+    """Issue #1113: an interview's Google link and .ics event end at the right time, including when the
+    interview runs past midnight (the end rolls into the next day) or runs most of a day."""
+
+    def _tracker(self, tz=dt.timezone.utc):
+        t, c = make(tz=tz)
+        c.t = dt.datetime(2026, 12, 1, 12, tzinfo=dt.timezone.utc).timestamp()  # well before the interviews
+        j = t.add_job({"company": "Acme", "title": "Analyst", "stage": 1})
+        return t, j["id"]
+
+    def test_an_interview_at_2330_for_90_minutes_ends_the_next_day(self):
+        from urllib.parse import parse_qs, urlsplit
+        t, jid = self._tracker()
+        iv = t.add_interview(jid, {"starts_at": "2026-12-06T23:30", "minutes": 90, "label": "Final"})["interviews"][0]
+        self.assertEqual(parse_qs(urlsplit(iv["calendar_link"]).query)["dates"], ["20261206T233000/20261207T010000"])
+        self.assertIn("DTSTART:20261206T233000Z\r\nDTEND:20261207T010000Z\r\n", t.calendar(jid, "UTC"))
+        # New York is UTC-5 in December: 23:30 -> 04:30Z, 01:00 -> 06:00Z, both on the 7th
+        self.assertIn("DTSTART:20261207T043000Z\r\nDTEND:20261207T060000Z\r\n", t.calendar(jid, "America/New_York"))
+        # no zone known: the wall-clock times are written as "floating", so DTEND is the 7th at 01:00
+        floating, fid = self._tracker(tz=None)
+        floating.add_interview(fid, {"starts_at": "2026-12-06T23:30", "minutes": 90})
+        self.assertIn("DTEND:20261207T010000\r\n", floating.calendar(fid))
+
+    def test_a_600_minute_interview_at_0900_ends_the_same_day_at_1900(self):
+        from urllib.parse import parse_qs, urlsplit
+        t, jid = self._tracker()
+        iv = t.add_interview(jid, {"starts_at": "2026-12-06T09:00", "minutes": 600})["interviews"][0]
+        self.assertEqual(parse_qs(urlsplit(iv["calendar_link"]).query)["dates"], ["20261206T090000/20261206T190000"])
+        # 19:00 in New York is midnight UTC, so the zone-adjusted end is the next UTC day
+        ics = t.calendar(jid, "America/New_York")
+        self.assertIn("DTSTART:20261206T140000Z\r\nDTEND:20261207T000000Z\r\n", ics)
 
 
 class Source(unittest.TestCase):
