@@ -1,6 +1,6 @@
 import { api, ApiError, getAiKey, getToken, setAiKey, setToken } from './api';
 import { calendarName, downloadName } from './engine/local';
-import { dataKept } from './engine/store';
+import { dataKept, lastChangedAt } from './engine/store';
 import { FREE_JOB_CAP, isPro, restoreGateMessage } from './pro';
 import { CLOSED_LABEL, Interview, Job, Match, Pulse, Rewrite, SOURCES, STAGES } from './types';
 import { checkForUpdate, snoozeVersion, ReleaseInfo } from './update';
@@ -171,7 +171,13 @@ const BACKUP_KEY = 'jobledger.lastBackup';
 const BACKUP_JOBS_KEY = 'jobledger.lastBackup.jobs';
 const BACKUP_CONTACTS_KEY = 'jobledger.lastBackup.contacts';
 const BACKUP_FILE_KEY = 'jobledger.lastBackup.file';
+/* Issue #49: the exact moment of the last backup (ms), so a change made after it can be told apart from
+   one made before it. A backup recorded before this key existed falls back to the end of its own day. */
+const BACKUP_AT_KEY = 'jobledger.lastBackup.at';
 const BACKUP_REMINDER_DAYS = 14;
+/* Issue #49: the backup banner, once dismissed, stays hidden until this time (ms). */
+const BACKUP_BANNER_HIDE_KEY = 'jobledger.backupBanner.hideUntil';
+const BACKUP_BANNER_HIDE_DAYS = 7;
 function lastBackupOn(): string | null {
   try { return localStorage.getItem(BACKUP_KEY); } catch { return null; }
 }
@@ -200,17 +206,25 @@ function lastBackupFacts(): BackupFacts | null {
  *  the job count, the people count and the file name — never a job, a person, the resume or a
  *  token — so it is safe to paste anywhere. Before the first backup it simply says so; a date
  *  stored before the counts were kept still shows, with no made-up numbers beside it. */
+/** Issue #49: "today", "1 day ago" or "N days ago", or null when there is no date to count from. */
+function backupAgeWords(days: number | null): string | null {
+  if (days === null) return null;
+  if (days <= 0) return 'today';
+  return days === 1 ? '1 day ago' : `${days} days ago`;
+}
 function backupSummaryText(): string {
   const day = lastBackupOn();
-  if (!day || backupDaysAgo(day) === null) return 'No backup yet';
+  const ago = backupAgeWords(backupDaysAgo(day));
+  if (!day || ago === null) return 'No backup yet';
   const facts = lastBackupFacts();
   return facts
-    ? `Last backup: ${isoDay(day)} \u00b7 ${plural(facts.jobs, 'job')} \u00b7 ${plural(facts.contacts, 'person', 'people')} \u00b7 ${facts.file}`
-    : `Last backup: ${isoDay(day)}`;
+    ? `Last backup: ${ago} (${isoDay(day)}) \u00b7 ${plural(facts.jobs, 'job')} \u00b7 ${plural(facts.contacts, 'person', 'people')} \u00b7 ${facts.file}`
+    : `Last backup: ${ago} (${isoDay(day)})`;
 }
 function markBackup(file: string, jobs: number, contacts: number): void {
   try {
     localStorage.setItem(BACKUP_KEY, todayIso());
+    localStorage.setItem(BACKUP_AT_KEY, String(Date.now()));
     localStorage.setItem(BACKUP_JOBS_KEY, String(jobs));
     localStorage.setItem(BACKUP_CONTACTS_KEY, String(contacts));
     localStorage.setItem(BACKUP_FILE_KEY, file);
@@ -219,10 +233,67 @@ function markBackup(file: string, jobs: number, contacts: number): void {
 function forgetBackup(): void {
   try {
     localStorage.removeItem(BACKUP_KEY);
+    localStorage.removeItem(BACKUP_AT_KEY);
     localStorage.removeItem(BACKUP_JOBS_KEY);
     localStorage.removeItem(BACKUP_CONTACTS_KEY);
     localStorage.removeItem(BACKUP_FILE_KEY);
   } catch { /* ignore */ }
+}
+/** Issue #49: when the last backup was made, in ms. A backup from before the moment was kept counts from
+ *  the end of its own day, so a change made that same day is never taken for one after the backup. */
+function lastBackupAt(iso: string | null): number | null {
+  try {
+    const at = Number(localStorage.getItem(BACKUP_AT_KEY));
+    if (Number.isFinite(at) && at > 0) return at;
+  } catch { /* fall back to the day */ }
+  const m = iso ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso) : null;
+  return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + 1).getTime() : null;
+}
+/** Issue #49: whether the data changed after the last backup. A restore or a sync is a change too; it
+ *  never moves the backup date itself, so the reminder stays honest about what is on disk. */
+function changedSinceBackup(iso: string | null): boolean {
+  const at = lastBackupAt(iso);
+  return at !== null && lastChangedAt() > at;
+}
+/** Issue #49: "Last backup: N days ago" on the board and Pulse, once there is a backup and jobs to protect. */
+function backupAgeLine(): string {
+  const ago = MODE === 'demo' || S.jobs.length === 0 ? null : backupAgeWords(backupDaysAgo(lastBackupOn()));
+  return ago ? `<p class="hint backup-age" style="margin:0 0 8px">Last backup: ${esc(ago)}</p>` : '';
+}
+/** Issue #49: the banner shows once the backup is 14 or more days old, the phone has a job, the data
+ *  changed since that backup, and the person has not dismissed it in the last 7 days. */
+function backupBannerDue(): boolean {
+  if (MODE === 'demo' || S.needToken || S.jobs.length === 0) return false;
+  const iso = lastBackupOn();
+  const days = backupDaysAgo(iso);
+  if (days === null || days < BACKUP_REMINDER_DAYS || !changedSinceBackup(iso)) return false;
+  try { return Date.now() >= Number(localStorage.getItem(BACKUP_BANNER_HIDE_KEY) || 0); } catch { return true; }
+}
+/* Issue #49: a slim, non-blocking reminder above the view, placed like the update prompt. It never
+   blocks a control, and "Dismiss" hides it for 7 days. The Data tab button uses the tab's own data-view. */
+function renderBackupBanner(): void {
+  let el = document.getElementById('backup-banner');
+  if (!backupBannerDue()) { el?.remove(); return; }
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'backup-banner';
+    el.addEventListener('click', (ev) => {
+      const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-backup-hide]');
+      if (!t) return;
+      try { localStorage.setItem(BACKUP_BANNER_HIDE_KEY, String(Date.now() + BACKUP_BANNER_HIDE_DAYS * 86400000)); } catch { /* ignore */ }
+      renderBackupBanner();
+      focusView();
+    });
+    const wrap = document.querySelector('.wrap');
+    const main = document.getElementById('view');
+    if (wrap && main) wrap.insertBefore(el, main); else document.body.prepend(el);
+  }
+  const html = `<span>Your last backup was ${esc(backupAgeWords(backupDaysAgo(lastBackupOn())) ?? '')}, and your jobs have changed since. Download a backup to keep them safe.</span>`
+    + `<span class="backup-actions"><button class="btn" type="button" data-view="data">Data tab</button>`
+    + `<button class="update-dismiss" type="button" data-backup-hide aria-label="Hide this reminder for 7 days">×</button></span>`;
+  el.className = 'banner backup-banner';
+  el.setAttribute('role', 'status');
+  if (el.innerHTML !== html) el.innerHTML = html;  // unchanged text is not re-set, so a live region does not re-announce it
 }
 
 async function guard<T>(fn: () => Promise<T>): Promise<T | undefined> {
@@ -393,7 +464,7 @@ function board(): string {
   const proHint = BUILD === 'play' && !isPro() ? `<span class="hint mono pro-hint" role="status">Free tier: ${S.jobs.length}/${FREE_JOB_CAP} applications</span>` : '';
   // Issue #76: hide the how-to paragraph once the user has opened or moved a card at least once.
   const howTo = hintSeen() ? '' : `<p class="hint board-hint">${TOUCH ? 'Tap a stage above to switch to it, tap a card to open it, or use its Move button to change stage.' : 'Drag a card to another column to move it, or tap it to open.'}</p>`;
-  return `<div class="row toolbar">${search}<button class="btn pri" data-add>Add job</button>${proHint}</div>${howTo}${S.form === 'add' ? jobForm(null) : ''}
+  return `<div class="row toolbar">${search}<button class="btn pri" data-add>Add job</button>${proHint}</div>${backupAgeLine()}${howTo}${S.form === 'add' ? jobForm(null) : ''}
     ${S.jobs.length === 0 && S.loaded ? firstRun() : ''}
     <div data-results>${boardResults()}</div>`;
 }
@@ -630,7 +701,7 @@ function pulseView(): string {
     ? `Applications per week, ${isoDay(p.weekly_applied[0].week_of)} to ${isoDay(p.weekly_applied[p.weekly_applied.length - 1].week_of)}: ${weekNames.join('; ')}`
     : 'Applications per week';
   const src = p.by_source.map((r) => `<tr><td>${esc(r.source)}</td><td class="num">${r.applied}</td><td class="num">${r.heard_back}</td><td class="num">${Math.round((r.heard_back / r.applied) * 100)}%</td></tr>`).join('');
-  return `<div class="tiles">
+  return `${backupAgeLine()}<div class="tiles">
     <div class="tile"><div class="mono mute">Active</div><div class="v">${p.active}</div><small>${plural(p.in_flight, 'application')} in flight</small></div>
     <div class="tile"><div class="mono mute">Heard back</div><div class="v">${p.response_rate_pct === null ? '–' : p.response_rate_pct + '%'}</div><small>${p.heard_back} of ${plural(p.applied_total, 'application')}</small></div>
     <div class="tile"><div class="mono mute">Days to a reply</div><div class="v">${p.median_days_to_reply ?? '–'}</div><small>median, applied to first answer</small></div>
@@ -786,6 +857,7 @@ function render(): void {
     renderStrip();
     viewEl.innerHTML = S.view === 'board' ? board() : S.view === 'job' ? jobView() : S.view === 'pulse' ? pulseView() : dataView();
   }
+  renderBackupBanner();
   refocus?.();
 }
 

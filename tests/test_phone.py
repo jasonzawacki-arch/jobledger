@@ -383,6 +383,48 @@ class Phone(unittest.TestCase):
         pg.wait_for_selector(".backup-remind")
         self.assertEqual((self.errors, self.api_calls), ([], []))
 
+    def test_backup_age_shows_on_board_and_pulse_and_banner_waits_for_14_days(self):
+        # Issue #49: the last backup reads "N days ago" on the board, Pulse and Data tab. A non-blocking
+        # banner appears once the backup is 14 or more days old, the phone has a job, and the data changed
+        # since that backup. Dismissing it hides it for 7 days. A fresh backup, or none since the last
+        # change, never shows it.
+        pg = self.open()
+        pg.click("[data-view=board]")
+        self.add(pg, "Initech", "Analyst")
+        pg.click("[data-view=data]")
+        pg.wait_for_selector("[data-backup]")
+        with pg.expect_download():
+            pg.click("[data-backup]")
+        pg.wait_for_selector(".backup-when")
+        self.assertIn("today", pg.inner_text(".backup-when"))
+        self.assertIsNotNone(pg.evaluate("localStorage.getItem('jobledger.lastBackup.at')"))
+        self.assertEqual(pg.locator("#backup-banner").count(), 0)  # just backed up
+        pg.click("[data-view=board]")
+        self.assertIn("Last backup: today", pg.inner_text(".backup-age"))
+        # Put the backup 15 days back. The add above saved the data today, after that backup: a change.
+        pg.evaluate("""() => {
+            const t = new Date(Date.now() - 15 * 86400000);
+            const day = `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
+            localStorage.setItem('jobledger.lastBackup', day);
+            localStorage.setItem('jobledger.lastBackup.at', String(t.getTime()));
+        }""")
+        pg.reload(); pg.wait_for_selector("#backup-banner")
+        self.assertIn("15 days ago", pg.inner_text(".backup-age"))
+        self.assertIn("Download a backup", pg.inner_text("#backup-banner"))
+        pg.click("#backup-banner [data-backup-hide]")
+        pg.wait_for_selector("#backup-banner", state="detached")
+        hide_until = int(pg.evaluate("localStorage.getItem('jobledger.backupBanner.hideUntil')"))
+        self.assertGreater(hide_until, int(pg.evaluate("Date.now()")) + 6 * 86400000)  # 7 days, not longer
+        pg.reload(); pg.wait_for_selector("[data-view=board]")
+        self.assertEqual(pg.locator("#backup-banner").count(), 0)  # still hidden after a relaunch
+        pg.evaluate("localStorage.setItem('jobledger.backupBanner.hideUntil', '0')")
+        pg.reload(); pg.wait_for_selector("#backup-banner")
+        # Nothing changed since the backup: a backup recorded after the last save shows no banner.
+        pg.evaluate("localStorage.setItem('jobledger.lastBackup.at', String(Date.now() + 60000))")
+        pg.reload(); pg.wait_for_selector("[data-view=board]")
+        self.assertEqual(pg.locator("#backup-banner").count(), 0)
+        self.assertEqual((self.errors, self.api_calls), ([], []))
+
     def stub_storage(self, persist):
         """Stubs navigator.storage before the page loads: persist is a JS function body, or None for no storage API.
         window.__persistCalls counts the calls to persist()."""

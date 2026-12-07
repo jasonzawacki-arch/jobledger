@@ -236,6 +236,10 @@ textarea { resize: vertical; min-height: 84px; }
 .update-banner { background: var(--accent-soft); color: var(--ink); margin: 0 0 10px; justify-content: flex-start; }
 .update-banner .update-actions { display: flex; gap: 8px; align-items: center; margin-left: auto; flex-wrap: wrap; }
 .update-banner .update-dismiss { background: none; border: 0; color: inherit; font: inherit; font-size: 17px; line-height: 1; padding: 4px 6px; cursor: pointer; border-radius: 8px; }
+/* Issue #49: the backup reminder uses the same layout and accent palette as the update prompt. */
+.backup-banner { background: var(--accent-soft); color: var(--ink); margin: 0 0 10px; justify-content: flex-start; }
+.backup-banner .backup-actions { display: flex; gap: 8px; align-items: center; margin-left: auto; flex-wrap: wrap; }
+.backup-banner .update-dismiss { background: none; border: 0; color: inherit; font: inherit; font-size: 17px; line-height: 1; padding: 4px 6px; cursor: pointer; border-radius: 8px; }
 /* Issue #109: the saved data could not be read — one line, with the copy kept aside offered back. */
 .corrupt-banner { background: var(--warn-soft); color: var(--warn); margin: 0 0 10px; justify-content: flex-start; }
 .corrupt-banner .corrupt-actions { display: flex; gap: 8px; align-items: center; margin-left: auto; flex-wrap: wrap; }
