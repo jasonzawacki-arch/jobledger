@@ -833,7 +833,7 @@ class UI(unittest.TestCase):
 
     def follow_up_flags(self):
         """{company: follow_up_due} exactly as the board's own list endpoint returns it."""
-        _, raw = self.s.call("GET", "/api/jobs")
+        _, raw = self.s.call("GET", "/api/jobs?closed=1")
         return {j["company"]: j["follow_up_due"] for j in json.loads(raw)}
 
     def seeded_due_board(self, pg):
