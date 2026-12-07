@@ -368,13 +368,8 @@ class Phone(unittest.TestCase):
         pg.reload(); pg.wait_for_selector("[data-first-run]")  # and it stays erased after a relaunch
         self.assertEqual((self.errors, self.api_calls), ([], []))
 
-    def test_unreadable_phone_record_is_kept_and_the_app_boots(self):
-        # Item #109: a partial record (an interrupted write) used to reach local.ts and blank the app,
-        # and the next save overwrote it. It is now refused at load, kept whole, and offered back.
-        pg = self.open()
-        self.add(pg, "Initech", "Analyst")
-        pg.wait_for_timeout(300)
-        bad = {"app": "jobledger", "version": 1}  # no jobs or events: what a half-finished write leaves
+    def corrupt_the_record(self, pg, bad):
+        # replaces the phone record with a partial one, as an interrupted write leaves it
         pg.evaluate("""(bad) => new Promise((resolve, reject) => {
             const req = indexedDB.open('jobledger', 1);
             req.onupgradeneeded = () => req.result.createObjectStore('state');
@@ -386,6 +381,43 @@ class Phone(unittest.TestCase):
             };
             req.onerror = () => reject(req.error);
         })""", bad)
+
+    def test_a_downloaded_copy_can_be_removed_from_the_phone(self):
+        # Item #1032: after the download the line offers to remove the copy; one confirm clears it and the
+        # line goes. "Keep it" at the confirm leaves the copy where it is.
+        pg = self.open()
+        self.add(pg, "Initech", "Analyst")
+        pg.wait_for_timeout(300)
+        bad = {"app": "jobledger", "version": 1}
+        self.corrupt_the_record(pg, bad)
+        pg.reload()
+        pg.wait_for_selector("#corrupt-banner")
+        self.assertEqual(pg.locator("[data-corrupt-remove]").count(), 0)  # nothing to remove before the download
+        with pg.expect_download():
+            pg.click("[data-corrupt-download]")
+        pg.click("[data-corrupt-remove]")
+        pg.click("[data-corrupt-remove-no]")
+        self.assertEqual(json.loads(pg.evaluate("localStorage.getItem('jobledger.data.corrupt')")), bad)
+        pg.click("[data-corrupt-remove]")
+        pg.click("[data-corrupt-remove-yes]")
+        self.assertEqual(pg.locator("#corrupt-banner").count(), 0)
+        self.assertIsNone(pg.evaluate("localStorage.getItem('jobledger.data.corrupt')"))
+        # using the app saves over the bad record; a reload then has nothing to set aside or show
+        self.add(pg, "Hooli", "PM")
+        pg.wait_for_timeout(300)
+        pg.reload(); pg.wait_for_selector(".card >> text=Hooli")
+        self.assertEqual(pg.locator("#corrupt-banner").count(), 0)
+        self.assertIsNone(pg.evaluate("localStorage.getItem('jobledger.data.corrupt')"))
+        self.assertEqual((self.errors, self.api_calls), ([], []))
+
+    def test_unreadable_phone_record_is_kept_and_the_app_boots(self):
+        # Item #109: a partial record (an interrupted write) used to reach local.ts and blank the app,
+        # and the next save overwrote it. It is now refused at load, kept whole, and offered back.
+        pg = self.open()
+        self.add(pg, "Initech", "Analyst")
+        pg.wait_for_timeout(300)
+        bad = {"app": "jobledger", "version": 1}  # no jobs or events: what a half-finished write leaves
+        self.corrupt_the_record(pg, bad)
         pg.reload()
         pg.wait_for_selector("#corrupt-banner")  # one line, not a blank page
         self.assertIn("could not be read", pg.inner_text("#corrupt-banner"))
