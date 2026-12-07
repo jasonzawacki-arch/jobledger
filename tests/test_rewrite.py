@@ -1,7 +1,9 @@
-import json, unittest
+import json, shutil, subprocess, unittest
+from pathlib import Path
 from jobledger import rewrite as rw
 from tests.test_api import Server, j
 
+ROOT = Path(__file__).resolve().parent.parent
 SRC = "Built a Python REST API with SQLite storage and an audit log (side project)"
 
 
@@ -28,6 +30,57 @@ class Guard(unittest.TestCase):
         parts = rw.diff_parts("Wrote automated tests", "Wrote automated server tests")
         self.assertEqual("".join(p[0] for p in parts).strip(), "Wrote automated server tests")
         self.assertTrue(any(c and "server" in t for t, c in parts))
+
+
+# (source, suggestion) pairs the UI diffs: an insert, a delete-only, a replace and an unchanged suggestion.
+DIFF_CASES = {
+    "insert": ("Built a REST API", "Built a Python REST API"),
+    "delete": ("Built a Python REST API with SQLite", "Built a Python REST API"),
+    "replace": ("Wrote automated tests for the API", "Wrote automated server tests for the API"),
+    "unchanged": ("Built a REST API", "built  a  rest api."),
+}
+
+
+class DiffParts(unittest.TestCase):
+    def test_pieces_concatenate_to_the_suggestion_with_single_spaces(self):
+        for name, (source, rewrite) in DIFF_CASES.items():
+            with self.subTest(name):
+                parts = rw.diff_parts(source, rewrite)
+                self.assertEqual("".join(t for t, _ in parts), " ".join(rewrite.split()))
+
+    def test_replace_flags_only_the_new_words(self):
+        source, rewrite = DIFF_CASES["replace"]
+        self.assertEqual(rw.diff_parts(source, rewrite), [
+            ["Wrote automated ", False], ["server ", True], ["tests for the API", False]])
+
+    def test_insert_and_delete_and_unchanged(self):
+        self.assertEqual(rw.diff_parts(*DIFF_CASES["insert"]), [
+            ["Built a ", False], ["Python ", True], ["REST API", False]])
+        self.assertEqual(rw.diff_parts(*DIFF_CASES["delete"]), [["Built a Python REST API", False]])
+        self.assertEqual(rw.diff_parts(*DIFF_CASES["unchanged"]), [["built a rest api.", False]])
+
+
+class DiffPartsParity(unittest.TestCase):
+    """The phone twin (src/engine/rewrite.ts `diffParts`) gives the same pieces for the same inputs.
+    Skipped when Node or the TypeScript package is not installed, as in test_engine_parity."""
+    def setUp(self):
+        self.node = shutil.which("node")
+        if not self.node or not (ROOT / "node_modules" / "typescript").is_dir():
+            self.skipTest("node or the typescript package is not installed")
+
+    def test_phone_pieces_match_python(self):
+        loader = r'''const ts=require('typescript'),fs=require('node:fs'),vm=require('node:vm');
+const js=ts.transpileModule(fs.readFileSync(process.argv[1],'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2020,module:ts.ModuleKind.CommonJS}}).outputText;
+const m={exports:{}};vm.runInThisContext('(function(exports,require,module){'+js+String.fromCharCode(10)+'})')(m.exports,require,m);
+const cases=JSON.parse(fs.readFileSync(0,'utf8'));
+process.stdout.write(JSON.stringify(cases.map(([s,r])=>m.exports.diffParts(s,r))));'''
+        cases = list(DIFF_CASES.values())
+        out = subprocess.run([self.node, "-e", loader, str(ROOT / "src/engine/rewrite.ts")], input=json.dumps(cases),
+                             capture_output=True, text=True, timeout=120, cwd=ROOT)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        phone = json.loads(out.stdout)
+        python = [rw.diff_parts(s, r) for s, r in cases]
+        self.assertEqual(phone, python)
 
 
 class Client(unittest.TestCase):

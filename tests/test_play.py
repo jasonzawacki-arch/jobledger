@@ -8,10 +8,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 PLAY = ROOT / "dist" / "play"
 PHONE = ROOT / "dist" / "app"
-try:
-    from playwright.sync_api import sync_playwright
-except ImportError:  # pragma: no cover
-    sync_playwright = None
+from tests._browser import browser_required, sync_playwright
+
+LISTING = ROOT / "docs" / "play-listing-copy.md"
+PRO_SRC = ROOT / "src" / "pro.ts"
 
 
 # Every HTTPS host literal in the built Play bundle has a reason. The TODO
@@ -36,6 +36,19 @@ GITHUB_RELEASES_RE = re.compile(r"api\.github\.com/repos/jasonzawacki-arch/joble
 
 class PlayBundleEgress(unittest.TestCase):
     """Keep the built Play bundle's URL literals and direct fetch call sites visible."""
+
+    def test_whats_new_v1_exists_and_is_within_play_limit(self):
+        listing = (ROOT / "docs" / "play-listing-copy.md").read_text(encoding="utf-8")
+        match = re.search(r"^## What's new \(v1\)\s*\n(.*?)(?=^## |\Z)", listing, re.MULTILINE | re.DOTALL)
+        self.assertIsNotNone(match, "listing must include a What's new (v1) section")
+        self.assertLessEqual(len(match.group(1).strip()), 500, "What's new (v1) must be at most 500 characters")
+
+    def test_promo_line_exists_and_is_short(self):
+        listing = (ROOT / "docs" / "play-listing-copy.md").read_text(encoding="utf-8")
+        match = re.search(r"^## Promo line\s*\n(.*?)(?=^## |\Z)", listing, re.MULTILINE | re.DOTALL)
+        self.assertIsNotNone(match, "listing must include a promo line")
+        self.assertTrue(match.group(1).strip(), "promo line must not be empty")
+        self.assertLessEqual(len(match.group(1).strip()), 170, "promo line must be short")
 
     def test_built_bundle_hosts_and_fetch_sites_match_policy(self):
         subprocess.run(["npm", "run", "build"], cwd=ROOT, check=True, capture_output=True, text=True)
@@ -66,6 +79,60 @@ class PlayBundleEgress(unittest.TestCase):
             unexplained_sites,
             "unreviewed fetch( call sites in built Play bundle: " + repr(unexplained_sites),
         )
+
+
+def store_copy(listing):
+    """The listing text a shopper reads: everything before the internal 'Notes for pickup' section,
+    which names the banned phrase on purpose."""
+    return listing.split("\n## Notes for pickup", 1)[0]
+
+
+class PlayListingCopy(unittest.TestCase):
+    """docs/play-listing-copy.md must not promise a free cap or Pro price that differs from the code
+    (DESIGN.md section 2), and must avoid the off-limits wording in DESIGN.md section 5."""
+
+    def setUp(self):
+        self.listing = LISTING.read_text(encoding="utf-8")
+        self.code = PRO_SRC.read_text(encoding="utf-8")
+
+    def code_const(self, name):
+        m = re.search(rf"^export const {name} = ([\d.]+);", self.code, re.MULTILINE)
+        self.assertIsNotNone(m, f"src/pro.ts must export a numeric constant {name}")
+        return float(m.group(1))
+
+    def free_and_pro_paragraph(self):
+        m = re.search(r"^\*\*Free and Pro\.\*\*(.*?)(?=\n\s*\n|\Z)", self.listing, re.MULTILINE | re.DOTALL)
+        self.assertIsNotNone(m, "listing must include the '**Free and Pro.**' paragraph")
+        return " ".join(m.group(0).split())
+
+    def test_free_cap_and_price_match_code(self):
+        paragraph = self.free_and_pro_paragraph()
+        cap_code = self.code_const("FREE_JOB_CAP")
+        price_code = self.code_const("PRO_PRICE_USD")
+
+        caps = [int(c) for c in re.findall(r"up to (\d+) tracked", paragraph)]
+        self.assertEqual(len(caps), 1, f"expected one free cap in the Free and Pro paragraph, found {caps}")
+        self.assertEqual(
+            caps[0], cap_code,
+            f"docs/play-listing-copy.md says {caps[0]} free applications, but src/pro.ts FREE_JOB_CAP is {int(cap_code)}",
+        )
+
+        prices = [float(p) for p in re.findall(r"\$(\d+(?:\.\d+)?)", paragraph)]
+        self.assertEqual(len(prices), 1, f"expected one price in the Free and Pro paragraph, found {prices}")
+        self.assertEqual(
+            prices[0], price_code,
+            f"docs/play-listing-copy.md says ${prices[0]:.2f}, but src/pro.ts PRO_PRICE_USD is ${price_code:.2f}",
+        )
+
+    def test_store_copy_avoids_subscription_and_ai_powered(self):
+        copy = store_copy(self.listing)
+        self.assertNotIn("ai-powered", copy.lower(), "docs/play-listing-copy.md must not say 'AI-powered' (DESIGN.md section 5)")
+        # 'no subscription' states the opposite of a subscription, so only an affirmative mention fails.
+        for m in re.finditer(r"subscription", copy, re.IGNORECASE):
+            before = copy[max(0, m.start() - 12):m.start()]
+            if re.search(r"\b(?:no|not|without)\s+(?:(?:a|an|any)\s+)?$", before, re.IGNORECASE):
+                continue
+            self.fail(f"docs/play-listing-copy.md mentions a subscription without negating it: ...{before}{m.group(0)}...")
 
 
 class Static:
@@ -154,7 +221,7 @@ def backup_of(n, prefix="Bak"):
             "contacts": [], "prep": [], "interviews": [], "resume": ""}
 
 
-@unittest.skipUnless(sync_playwright and (PLAY / "index.html").exists(), "needs playwright and `npm run build`")
+@browser_required(PLAY / "index.html")
 class Play(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
