@@ -378,8 +378,10 @@ function boardResults(): string {
     ? `<div class="sect"><button class="btn" data-toggle-closed aria-expanded="${open}">${open ? 'Hide' : 'Show'} closed (${c.length})</button>${open ? `<div class="closed-list">${c.map((j) => card(j, false)).join('')}</div>` : ''}</div>` : '';
   // Issue #410: the count line is also the filter's own Clear action, so the due chip is never a
   // trap even in the rare case every due job stops being due while the filter is pressed.
+  // With the due chip pressed the line counts what is on screen, not every search hit.
+  const found = !searching ? 0 : S.dueOnly ? S.jobs.filter(visible).length : S.hits!.size;
   const count = searching
-    ? `<p class="hint search-count" role="status">${S.hits!.size ? `${plural(S.hits!.size, 'job')} match \u201c${esc(S.query.trim())}\u201d${c.length ? ', including closed ones' : ''}.` : `Nothing matches \u201c${esc(S.query.trim())}\u201d.`}${S.dueOnly ? ' Due only.' : ''} <button class="linkbtn" data-search-clear>Clear search</button></p>`
+    ? `<p class="hint search-count" role="status">${found ? `${plural(found, 'job')} match \u201c${esc(S.query.trim())}\u201d${c.length ? ', including closed ones' : ''}.` : `Nothing matches \u201c${esc(S.query.trim())}\u201d.`}${S.dueOnly ? ' Due only.' : ''} <button class="linkbtn" data-search-clear>Clear search</button></p>`
     : S.dueOnly ? `<p class="hint search-count due-count" role="status">${plural(dueJobs().length, 'job')} due. <button class="linkbtn" data-search-clear>Clear filter</button></p>`
     : '';
   // Issue #140: a search stacks every stage at phone widths — a match can be in any column.
