@@ -148,6 +148,9 @@ class ImportSkip(unittest.TestCase):
         # Issue #1114: an older or hand-edited record can carry stage 7 or closed_reason 'declined'.
         # It must load whole, every job must show on the board, the odd ones say 'Unknown stage' and
         # 'Closed', and they can still be opened, moved to a valid stage and deleted, with no console error.
+        # the update check asks GitHub for releases on load; answer it locally so a rate-limited 403 from
+        # the network is not mistaken for a console error from the app
+        self.ctx.route("https://api.github.com/**", lambda route: route.fulfill(status=200, content_type="application/json", body="[]"))
         pg = self.open()
         pg.on("console", lambda m: self.errors.append(m.text) if m.type == "error" else None)
         self.import_file(pg, "company,title,stage\nAcme,Data Analyst,Applied\nGlobex,PM,Applied\n")
