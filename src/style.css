@@ -218,7 +218,13 @@ mark { background: var(--accent-soft); color: var(--ink); border-radius: 4px; pa
   /* #422: the Pulse tab's due count is the number a person most needs to read, so it takes the same 12px floor */
   .tabcount { font-size: 12px; }
 }
-@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+/* Issue #843: reduced motion leaves nothing moving. This is the one place transitions and
+   animations are switched off, for every element; `!important` is what lets it win over a class
+   rule's own `transition` (`.card` outranks `*` whatever the source order), so a bare `none` here
+   would not hold. A motion declaration can instead sit inside a
+   `@media (prefers-reduced-motion: no-preference)` block; tests/test_reduced_motion.py fails the
+   build if one ships with neither guard. */
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 
 /* ---- JobLedger additions */
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 1px 1px); white-space: nowrap; }
