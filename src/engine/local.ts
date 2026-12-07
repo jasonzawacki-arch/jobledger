@@ -1056,10 +1056,18 @@ export class Engine {
         this.d.interviews = this.d.interviews.filter((x) => x !== iv);
         this.event(id, 'interview', `${iv.label || 'Interview'} on ${when(iv.starts_at)} removed.`);
       } else {
-        const f = this.interviewFields(body, true); Object.assign(iv, f);
-        if (f.starts_at) this.event(id, 'interview', `Interview moved to ${when(f.starts_at)}.`);
+        const f = this.interviewFields(body, true);
+        // Only a real change is logged: a date change keeps its own wording, any other change (label, place, minutes) gets one generic line.
+        const before = { starts_at: iv.starts_at, minutes: iv.minutes, label: iv.label, place: iv.place };
+        const differs = (Object.keys(f) as (keyof typeof before)[]).some((k) => f[k] !== undefined && f[k] !== before[k]);
+        Object.assign(iv, f);
+        if (differs) {
+          if (f.starts_at !== undefined && f.starts_at !== before.starts_at) this.event(id, 'interview', `Interview moved to ${when(f.starts_at)}.`);
+          else this.event(id, 'interview', 'Interview details updated.');
+          this.touch(this.row(id));
+        }
       }
-      this.touch(this.row(id));
+      if (method === 'DELETE') this.touch(this.row(id));
       return this.changed(this.getJob(id));
     }
     throw new Missing();
