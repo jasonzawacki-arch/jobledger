@@ -69,6 +69,19 @@ class TileInitial(unittest.TestCase):
         for html in tiles([(company, 1) for company in ("", "   ", "\t\n", "🚀", "( ) - •")]):
             self.assertRegex(html, r'aria-hidden="true">\?</span>$', html)
 
+    def test_a_negative_or_fractional_id_still_gets_a_hue_from_the_list(self):
+        # Issue #1019: HUES[id % 5] is undefined for -1, -5, 2.5 or -0.5, which read 'hsl(undefined ...)'
+        # and dropped the tile colour. Only the hue's membership in the list is pinned here, not which one.
+        hues = {222, 168, 28, 285, 340}
+        ids = [-1, -5, 2.5, -0.5]
+        for id_, html in zip(ids, tiles([("Acme", i) for i in ids])):
+            with self.subTest(id=id_):
+                self.assertNotIn("undefined", html)
+                m = TILE.match(html)
+                self.assertIsNotNone(m, html)
+                self.assertIn(int(m.group(2)), hues)
+                self.assertEqual(m.group(3), "A")
+
     def test_the_tile_keeps_its_colours_per_job_id(self):
         # Colour is HUES[id % 5] (unchanged by this item); walking past five ids proves the pair still
         # comes from the same single hue, and the initial is the only thing the change picks.
