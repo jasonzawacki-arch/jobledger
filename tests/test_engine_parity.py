@@ -967,5 +967,79 @@ const e = new __engine.Engine(__engine.emptyData(), { now: () => 1800000000 });
                          {"filename": f"jobledger-follow-up-{out['id']}-{day}.ics", "type": "text/calendar"})
 
 
+class CalendarUidParity(unittest.TestCase):
+    """Calendar UIDs are the stable keys a calendar app uses to update an event on re-import instead of
+    adding a copy. Both engines must write the same UID lines for an unchanged board, export after
+    export, and no UID may carry personal text (company, title) or a random or time-based part."""
+
+    JOB_PATTERN = re.compile(r"^UID:jobledger-(job|interview)-\d+@jobledger\.local$")
+    PERSONAL = ("secret", "hidden", "pilot", "panel")  # the company, title and interview label below
+    # Job 1 has a follow-up; job 2 has only an interview (so it is in the calendar through its interview).
+    JOBS = [("Secret Co", "Pilot Tester", "2027-01-20"), ("Hidden Ltd", "Analyst", None)]
+    INTERVIEW = {"starts_at": "2027-02-01T14:30", "minutes": 60, "label": "Panel", "place": ""}
+
+    @staticmethod
+    def _uids(text):
+        return [line for line in text.split("\r\n") if line.startswith("UID:")]
+
+    def _python_exports(self, clock):
+        db = Database()
+        self.addCleanup(db.close)
+        now = [clock]
+        t = Tracker(db, lambda: now[0], tz=dt.timezone.utc)
+        for company, title, follow in self.JOBS:
+            t.add_job({"company": company, "title": title, "stage": 1, "follow_up_on": follow})
+        t.add_interview(2, self.INTERVIEW)
+        first = t.calendar(None)
+        now[0] = clock + 3 * 3600  # a later export of the same, unchanged board
+        return first, t.calendar(None)
+
+    def _engine_exports(self, clock):
+        jobs = [
+            {"id": i + 1, "company": c, "title": title, "location": "", "pay": "", "url": "", "posted_on": "",
+             "description": "", "source": "", "stage": 1, "max_stage": 1, "closed_reason": None,
+             "follow_up_on": follow, "stage_changed_at": clock, "created_at": clock, "updated_at": clock}
+            for i, (c, title, follow) in enumerate(self.JOBS)
+        ]
+        interviews = [{"id": 1, "job_id": 2, **self.INTERVIEW}]
+        script = (
+            "(() => { const { Engine } = __engine;"
+            "const data = { app: 'jobledger', version: 1, jobs: " + json.dumps(jobs)
+            + ", events: [], contacts: [], prep: [], interviews: " + json.dumps(interviews) + ", resume: '' };"
+            "let clock = " + repr(clock) + ";"
+            "const e = new Engine(data, { now: () => clock });"
+            "const first = e.calendar(null);"
+            "clock += 3 * 3600;"
+            "const second = e.calendar(null);"
+            "console.log(JSON.stringify({ first, second })); })();"
+        )
+        out = run_engine(script, env={**os.environ, "TZ": "UTC"})
+        return out["first"], out["second"]
+
+    def test_unchanged_board_exports_the_same_uids_on_both_engines_every_time(self):
+        py_first, py_second = self._python_exports(CLOCK)
+        eng_first, eng_second = self._engine_exports(CLOCK)
+        py_uids = self._uids(py_first)
+        self.assertEqual(py_uids, self._uids(py_second), "Python re-export changed a UID")
+        self.assertEqual(self._uids(eng_first), self._uids(eng_second), "phone re-export changed a UID")
+        self.assertEqual(self._uids(eng_first), py_uids, "phone and Python UIDs differ")
+        self.assertEqual(py_uids, ["UID:jobledger-job-1@jobledger.local", "UID:jobledger-interview-1@jobledger.local"])
+
+    def test_job_and_interview_uids_differ(self):
+        uids = self._uids(self._python_exports(CLOCK)[0])
+        self.assertEqual(len(uids), 2)
+        self.assertNotEqual(uids[0], uids[1])
+        self.assertTrue(uids[0].startswith("UID:jobledger-job-") and uids[1].startswith("UID:jobledger-interview-"))
+
+    def test_no_uid_carries_personal_text_or_a_random_or_time_part(self):
+        python = self._uids(self._python_exports(CLOCK)[0]) + self._uids(self._python_exports(CLOCK)[1])
+        phone = self._uids(self._engine_exports(CLOCK)[0])
+        for uid in python + phone:
+            with self.subTest(uid=uid):
+                self.assertRegex(uid, self.JOB_PATTERN)
+                for word in self.PERSONAL:
+                    self.assertNotIn(word, uid.lower())
+
+
 if __name__ == "__main__":
     unittest.main()
