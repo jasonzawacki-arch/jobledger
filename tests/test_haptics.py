@@ -11,10 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 DIST = Path(__file__).resolve().parent.parent / "dist" / "index.html"
-try:
-    from playwright.sync_api import sync_playwright
-except ImportError:  # pragma: no cover
-    sync_playwright = None
+from tests._browser import browser_required, sync_playwright
 
 from tests.test_api import Server
 
@@ -33,7 +30,7 @@ STUB = """
 """
 
 
-@unittest.skipUnless(sync_playwright and DIST.exists(), "needs playwright and `npm run build`")
+@browser_required(DIST)
 class Haptics(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
