@@ -369,3 +369,14 @@ a.btn:not(.job-link) { color: var(--ink); } a.btn { display: inline-flex; align-
   button:focus-visible, a:focus-visible,
   input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
 }
+
+@media print {
+  /* Job view prints as a page: the tab bar, action buttons, forms, toast and update banner are
+     screen-only. Ink on paper uses the same tokens as the screen (no print-only colours), with
+     the surface fills and shadows dropped so a dark panel does not print as a grey block. */
+  .tabs, .btn, .btns, button, form, .toast, .update-banner { display: none !important; }
+  body, .panel, .hero, .tile { background: var(--panel) !important; color: var(--ink) !important; box-shadow: none !important; }
+  .panel, .hero, .tile { border: 1px solid var(--line) !important; }
+  /* A timeline row never splits across a page. */
+  .tl li { break-inside: avoid; page-break-inside: avoid; }
+}

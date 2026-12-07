@@ -54,6 +54,35 @@ def utc_stamp(pg, y, mo, d, h, mi):
     return dt.datetime(y, mo, d, h, mi, tzinfo=zoneinfo.ZoneInfo(tz)).astimezone(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
 
+class PrintStylesheet(unittest.TestCase):
+    """Issue #1038: printing or Save as PDF from the job view must not carry the tab bar, the
+    action buttons, forms, the toast or the update banner. Read from style.css, so no browser."""
+
+    CSS = (ROOT / "src" / "style.css").read_text(encoding="utf-8")
+    HIDDEN = [".tabs", ".btn", "button", "form", ".toast", ".update-banner"]
+    COLOUR_LITERAL = re.compile(r"#[0-9a-fA-F]{3,8}\b|rgba?\(")
+
+    def print_block(self):
+        m = re.search(r"(?ms)^@media print \{\n(.*?)^\}", self.CSS)
+        if not m:
+            self.fail("src/style.css has no @media print block")
+        return re.sub(r"/\*.*?\*/", "", m.group(1), flags=re.S)
+
+    def test_print_block_hides_tabs_buttons_forms_toast_and_banner(self):
+        hidden = set()
+        for selectors, body in re.findall(r"([^{}]+)\{([^{}]*)\}", self.print_block()):
+            if re.search(r"display\s*:\s*none", body):
+                hidden.update(s.strip() for s in selectors.split(","))
+        for selector in self.HIDDEN:
+            self.assertIn(selector, hidden, "the print block does not hide %s" % selector)
+
+    def test_print_block_uses_tokens_not_colour_literals(self):
+        self.assertIsNone(self.COLOUR_LITERAL.search(self.print_block()))
+
+    def test_print_block_keeps_a_timeline_row_on_one_page(self):
+        self.assertRegex(self.print_block(), r"\.tl li \{[^}]*break-inside:\s*avoid")
+
+
 @unittest.skipUnless(NODE, "needs node")
 class ContactedAgoHelper(unittest.TestCase):
     """Issue #596: the words a contact row shows are a pure function of the stored day and the
