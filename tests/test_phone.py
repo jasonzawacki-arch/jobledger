@@ -1,16 +1,15 @@
 """Browser tests for the phone app (dist/app, served as plain static files with no JobLedger server) and the
 demo preview. Skipped when Playwright or the built files are missing."""
-import functools, http.server, json, os, sys, tempfile, threading, time, unittest
+import functools, http.server, json, os, shutil, sys, tempfile, threading, time, unittest
+import struct
+from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 APP = ROOT / "dist" / "app"
 SW = ROOT / "src" / "pwa" / "sw-phone.js"
-try:
-    from playwright.sync_api import sync_playwright
-except ImportError:  # pragma: no cover
-    sync_playwright = None
+from tests._browser import browser_required, sync_playwright
 
 from jobledger.db import Database
 from jobledger.service import Tracker
@@ -50,11 +49,96 @@ class ServiceWorkerSource(unittest.TestCase):
     def test_install_list_is_unchanged(self):
         src = SW.read_text()
         self.assertIn("const FILES = ['./', './index.html', './manifest.webmanifest', './icon-192.png', "
-                      "'./icon-512.png', './icon-maskable-512.png'];"
-                      , src)
+                      "'./icon-512.png', './icon-maskable-512.png'];",
+                      src)
 
 
-@unittest.skipUnless(sync_playwright and (APP / "index.html").exists(), "needs playwright and `npm run build`")
+class BuiltManifest(unittest.TestCase):
+    """Install metadata and image files must agree in the built phone package."""
+
+    @unittest.skipUnless((APP / "manifest.webmanifest").exists(), "needs `npm run build`")
+    def test_built_manifest_screenshots_and_existing_entries(self):
+        manifest = json.loads((APP / "manifest.webmanifest").read_text())
+        self.assertEqual(manifest["categories"], ["productivity", "business"])
+        self.assertGreaterEqual(len(manifest["screenshots"]), 2)
+        for shot in manifest["screenshots"]:
+            self.assertIn(shot["form_factor"], ("narrow", "wide"))
+            image = APP / shot["src"]
+            self.assertTrue(image.is_file(), f"missing built screenshot: {shot['src']}")
+            data = image.read_bytes()
+            self.assertEqual(data[:8], b"\x89PNG\r\n\x1a\n")
+            width, height = struct.unpack(">II", data[16:24])
+            self.assertEqual(shot["sizes"], f"{width}x{height}")
+        self.assertEqual(manifest["icons"], [
+            {"src": "icon-192.png", "sizes": "192x192", "type": "image/png"},
+            {"src": "icon-512.png", "sizes": "512x512", "type": "image/png"},
+            {"src": "icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"},
+        ])
+        self.assertEqual(manifest["shortcuts"], [
+            {"name": "Add job", "url": "./?add=1", "icons": [{"src": "icon-192.png", "sizes": "192x192", "type": "image/png"}]},
+            {"name": "Pulse", "url": "./?tab=pulse", "icons": [{"src": "icon-192.png", "sizes": "192x192", "type": "image/png"}]},
+        ])
+
+
+INSTALL_CHECK = r"""
+// Runs the built dist/app/sw.js against a fake cache and network: icon-512 is a 404, everything else is served.
+const vm = require('node:vm');
+const fs = require('node:fs');
+const base = 'http://phone.test/app/';
+const served = new Map([[base + 'index.html', '<html>app</html>'], [base, '<html>app</html>'],
+  [base + 'manifest.webmanifest', '{}'], [base + 'icon-192.png', 'a'], [base + 'icon-maskable-512.png', 'b']]);
+const stores = new Map();
+let offline = false;
+const net = async (url) => { if (offline) throw new TypeError('offline'); return served.has(url) ? new Response(served.get(url)) : new Response('', { status: 404 }); };
+const caches = {
+  open: async (name) => { if (!stores.has(name)) stores.set(name, new Map()); const m = stores.get(name);
+    const add = async (u) => { const url = new URL(u, base).href; const r = await net(url); if (!r.ok) throw new TypeError('bad ' + r.status); m.set(url, r); };
+    return { add, addAll: (list) => Promise.all(list.map(add)), // like Cache.addAll: rejects if any entry fails
+      put: async (u, r) => { m.set(new URL(u, base).href, r); } }; },
+  match: async (req) => { const key = typeof req === 'string' ? new URL(req, base).href : req.url; for (const m of stores.values()) if (m.has(key)) return m.get(key).clone(); },
+  keys: async () => [...stores.keys()],
+  delete: async (name) => stores.delete(name),
+};
+const handlers = {};
+const self = { addEventListener: (t, f) => { handlers[t] = f; }, skipWaiting: async () => { self.skipped = true; },
+  clients: { claim: async () => {} }, registration: { scope: base } };
+const ctx = { self, caches, fetch: (r) => net(typeof r === 'string' ? r : r.url), Response, URL, location: new URL(base + 'sw.js'), console };
+vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), ctx);
+const run = (type, ev) => { const waits = []; handlers[type]({ ...ev, waitUntil: (p) => waits.push(p), respondWith: (p) => { ev.responded = p; } }); return Promise.all(waits); };
+const out = {};
+stores.set('jobledger-app-old', new Map([[base + 'index.html', new Response('old')]]));
+(async () => {
+  await run('install', {});
+  out.skipped = !!self.skipped;
+  out.cacheNames = [...stores.keys()].filter((k) => k !== 'jobledger-app-old');
+  await run('activate', {});
+  out.oldCacheKept = stores.has('jobledger-app-old');
+  const ev = { request: { url: base, method: 'GET', mode: 'navigate' }, respondWith: (p) => { ev.responded = p; } };
+  offline = true;
+  handlers.fetch(ev);
+  out.offlineNavigation = await ev.responded.then((r) => r.text());
+  console.log(JSON.stringify(out));
+})().catch((err) => { console.error(err); process.exit(1); });
+"""
+
+
+class ServiceWorkerInstall(unittest.TestCase):
+    """Runs the built phone worker in node: install with one icon missing, then offline navigation (Issue #216)."""
+
+    @unittest.skipUnless((APP / "sw.js").exists() and shutil.which("node"), "needs `node` and `npm run build`")
+    def test_install_tolerates_a_missing_icon(self):
+        import subprocess
+        proc = subprocess.run(["node", "-e", INSTALL_CHECK, str(APP / "sw.js")], capture_output=True, text=True, timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        out = json.loads(proc.stdout)
+        self.assertTrue(out["skipped"])  # install finished, so the new worker takes over
+        self.assertEqual(len(out["cacheNames"]), 1)
+        self.assertRegex(out["cacheNames"][0], r"^jobledger-app-.+")  # the cache name carries the build version
+        self.assertEqual(out["offlineNavigation"], "<html>app</html>")
+        self.assertFalse(out["oldCacheKept"])  # activate deletes the previous version's cache
+
+
+@browser_required(APP / "index.html")
 class Phone(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -122,6 +206,166 @@ class Phone(unittest.TestCase):
         self.assertIn("Panel", pg.inner_text("section:has(h3:text('Interviews'))"))
         pg.click("[data-view=data]")
         self.assertIn("saved on this device", pg.inner_text("section:has(h3:text('Your data'))"))
+        self.assertEqual((self.errors, self.api_calls), ([], []))
+
+    def test_add_interview_prefills_the_next_weekday(self):
+        # Issue #311 (DESIGN W1, fewer taps): the add-interview form opens with the next weekday at
+        # 10:00 local and 45 minutes are already selected, so the follow-up after a Screen is one tap on a real date. The
+        # clock is stubbed so the day is fixed: Friday and Saturday land on Monday (the weekend is
+        # skipped), midweek lands on the next day. The day and time stay editable, and submitting the
+        # prefill unchanged saves a real interview whose calendar link still works.
+        cases = [
+            (datetime(2026, 1, 2, tzinfo=timezone.utc), "2026-01-05T10:00"),  # Friday -> Monday
+            (datetime(2026, 1, 3, tzinfo=timezone.utc), "2026-01-05T10:00"),  # Saturday -> Monday
+            (datetime(2026, 1, 7, tzinfo=timezone.utc), "2026-01-08T10:00"),  # Wednesday -> Thursday
+        ]
+        for when, want in cases:
+            with self.subTest(day=when.date().isoformat()):
+                ctx = self.browser.new_context(viewport={"width": 390, "height": 844}, timezone_id="UTC",
+                                               accept_downloads=True, service_workers="allow")
+                ctx.route("**/api/**", lambda route: route.abort())  # engine only, no real server
+                # Freeze the page clock: new Date() (and Date.now()) read the fixed day in UTC, which
+                # is the context's own time zone, so the prefill's local date is the fixed date.
+                ctx.add_init_script(script=(
+                    "(() => { const RealDate = Date; const fixed = %d;"
+                    " class FakeDate extends RealDate {"
+                    " constructor(...a) { if (a.length === 0) { super(fixed); } else { super(...a); } }"
+                    " static now() { return fixed; } }"
+                    " window.Date = FakeDate; })();" % int(when.timestamp() * 1000)
+                ))
+                pg = ctx.new_page()
+                pg.on("pageerror", lambda e: self.errors.append(str(e)))
+                try:
+                    pg.goto(self.site.base); pg.wait_for_selector(".board")
+                    self.add(pg, "Initech", "Analyst")
+                    pg.click(".card >> text=Initech")
+                    pg.wait_for_selector("[data-interview-form]")
+                    field = "[data-interview-form] input[name=starts_at]"
+                    self.assertEqual(pg.get_attribute(field, "type"), "datetime-local")
+                    self.assertEqual(pg.input_value(field), want)
+                    length = "[data-interview-form] select[name=minutes]"
+                    self.assertEqual(pg.input_value(length), "45")
+                    # the person can change both the day and the time before saving
+                    pg.fill(field, "2026-06-01T09:15")
+                    self.assertEqual(pg.input_value(field), "2026-06-01T09:15")
+                    pg.fill(field, want)
+                    # submitting unchanged saves a valid interview with that time
+                    pg.click("[data-interview-form] button[type=submit]")
+                    pg.wait_for_selector("section:has(h3:text('Interviews')) .fu")
+                    saved = pg.evaluate("async () => (await (await fetch('/api/jobs/1')).json()).interviews[0].starts_at")
+                    self.assertEqual(saved, want)
+                    saved_minutes = pg.evaluate("async () => (await (await fetch('/api/jobs/1')).json()).interviews[0].minutes")
+                    self.assertEqual(saved_minutes, 45)
+                    # the calendar link still works for the prefilled, unchanged interview
+                    self.assertGreater(
+                        pg.locator("section:has(h3:text('Interviews')) a:has-text('Add to Google Calendar')").count(), 0)
+                finally:
+                    ctx.close()
+        self.assertEqual(self.errors, [])
+
+    def test_data_tab_shows_the_date_of_the_last_backup(self):
+        # Issue #212: all the data is on the phone, so the Data tab says when the user last made a
+        # backup and nudges calmly when there is none or it is stale. A successful download records
+        # the day. With no jobs there is nothing to protect, so nothing shows.
+        pg = self.open()
+        pg.click("[data-view=data]")
+        pg.wait_for_selector("[data-backup]")
+        self.assertEqual(pg.locator(".backup-remind").count(), 0)  # no jobs yet
+        self.assertEqual(pg.locator(".backup-when").count(), 0)
+        pg.click("[data-view=board]")  # [data-add] lives on the board, not the Data tab
+        self.add(pg, "Initech", "Analyst")
+        pg.click("[data-view=data]")
+        pg.wait_for_selector(".backup-remind")
+        self.assertIn("Download a backup", pg.inner_text(".backup-remind"))
+        self.assertEqual(pg.locator(".backup-when").count(), 0)  # never backed up
+        with pg.expect_download() as dl:
+            pg.click("[data-backup]")  # a real backup of the phone's own data
+        self.assertTrue(json.loads(Path(dl.value.path()).read_text())["jobs"])
+        pg.wait_for_selector(".backup-when")
+        self.assertIn("Last backup:", pg.inner_text(".backup-when"))
+        self.assertEqual(pg.locator(".backup-remind").count(), 0)  # just backed up
+        stored = pg.evaluate("localStorage.getItem('jobledger.lastBackup')")
+        self.assertRegex(stored, r"^\d{4}-\d{2}-\d{2}$")
+        # the stored day survives a relaunch and is what the tab reads
+        pg.reload(); pg.wait_for_selector("[data-view=data]")
+        pg.click("[data-view=data]")
+        pg.wait_for_selector(".backup-when")
+        stale = pg.evaluate("(() => { const t = new Date(); t.setDate(t.getDate() - 20);"
+                            " return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; })()")
+        pg.evaluate("(v) => localStorage.setItem('jobledger.lastBackup', v)", stale)
+        pg.click("[data-view=board]"); pg.click("[data-view=data]")
+        pg.wait_for_selector(".backup-remind")
+        self.assertEqual((self.errors, self.api_calls), ([], []))
+
+    def stub_storage(self, persist):
+        """Stubs navigator.storage before the page loads: persist is a JS function body, or None for no storage API.
+        window.__persistCalls counts the calls to persist()."""
+        if persist is None:
+            stub = "Object.defineProperty(navigator, 'storage', { configurable: true, value: undefined });"
+        else:
+            stub = ("Object.defineProperty(navigator, 'storage', { configurable: true, value: { persist() {"
+                    " window.__persistCalls++; return (" + persist + "); } } });")
+        self.ctx.add_init_script("window.__persistCalls = 0; " + stub)
+
+    def check_keep_hint(self, persist, calls, hint):
+        # Issue #231: the browser is asked once, after the first successful save, and the Data tab says
+        # whether it kept the data. The export button stays one tap away either way.
+        self.stub_storage(persist)
+        pg = self.open()
+        self.add(pg, "Initech", "Analyst")
+        if calls:
+            pg.wait_for_function("window.__persistCalls > 0")
+        self.add(pg, "Globex", "Engineer")  # a second save must not ask again
+        pg.wait_for_timeout(300)
+        self.assertEqual(pg.evaluate("window.__persistCalls"), calls)
+        pg.click("[data-view=data]")
+        pg.wait_for_selector(".keep-hint")
+        self.assertEqual(pg.inner_text(".keep-hint"), hint)
+        self.assertEqual(pg.locator("[data-backup]").count(), 1)
+        self.assertEqual((self.errors, self.api_calls), ([], []))
+
+    def test_storage_granted_keeps_data_and_says_so(self):
+        self.check_keep_hint("Promise.resolve(true)", 1, "Your data is protected from automatic clean-up.")
+
+    def test_storage_denied_says_the_browser_may_clear_data(self):
+        self.check_keep_hint("Promise.resolve(false)", 1,
+                             "Your browser may clear this data if the phone runs low on space. Export a backup now and then.")
+
+    def test_missing_storage_api_says_the_browser_may_clear_data(self):
+        self.check_keep_hint(None, 0,
+                             "Your browser may clear this data if the phone runs low on space. Export a backup now and then.")
+
+    def test_erase_everything_on_this_phone(self):
+        # Erase everything on this phone: a two-step confirm that names the job count and offers a backup
+        # first. Cancel (the default focus) changes nothing; Erase empties the board, the saved record and
+        # the last-backup date, and the board falls back to its first-run empty state.
+        pg = self.open()
+        self.add(pg, "Initech", "Analyst"); self.add(pg, "Globex", "Lead")
+        pg.click("[data-view=data]")
+        pg.click("[data-erase]")
+        pg.wait_for_selector("[data-erase-no]")
+        self.assertIn("2 jobs", pg.inner_text(".confirm"))
+        self.assertEqual(pg.evaluate("document.activeElement.getAttribute('data-erase-no')"), "")
+        pg.click("[data-erase-no]")
+        pg.wait_for_selector("[data-erase]")
+        self.assertEqual(pg.locator(".confirm").count(), 0)
+        self.assertEqual(len(self.saved_record(pg)["jobs"]), 2)  # cancel changed nothing
+        pg.click("[data-erase]")
+        with pg.expect_download():
+            pg.click("[data-backup]")  # download a backup first: the confirm stays open
+        pg.wait_for_selector("[data-erase-yes]")
+        self.assertIsNotNone(pg.evaluate("localStorage.getItem('jobledger.lastBackup')"))
+        pg.click("[data-erase-yes]")
+        pg.wait_for_selector("#toast >> text=Everything on this phone is erased.")
+        pg.wait_for_selector("[data-first-run]")
+        pg.wait_for_timeout(300)  # let the save finish
+        record = self.saved_record(pg)
+        for key in ("jobs", "events", "contacts", "prep", "interviews"):
+            self.assertEqual(record[key], [], key)
+        self.assertEqual(record["resume"], "")
+        self.assertIsNone(pg.evaluate("localStorage.getItem('jobledger.lastBackup')"))
+        self.assertIsNone(pg.evaluate("localStorage.getItem('jobledger.data')"))
+        pg.reload(); pg.wait_for_selector("[data-first-run]")  # and it stays erased after a relaunch
         self.assertEqual((self.errors, self.api_calls), ([], []))
 
     def test_unreadable_phone_record_is_kept_and_the_app_boots(self):
@@ -267,6 +511,36 @@ class Phone(unittest.TestCase):
         self.assertEqual((res["good"]["status"], res["good"]["body"]["company"], res["good"]["body"]["stage"]), (200, "Changed", 2))
         self.assertEqual((self.errors, self.api_calls), ([], []))
 
+    def test_csv_import_undoes_only_the_formula_guard(self):
+        # Issue #168: export prefixes a quote only when a cell starts with = + - or @ (the formula
+        # guard), but import took a leading quote off every cell. A company named 'Tis Hiring lost
+        # its apostrophe and a title starting with = or - its first character. Importing a file and
+        # then importing its export must give back exactly the text that was typed.
+        pg = self.open()
+        res = pg.evaluate("""async () => {
+            const send = async (body) => {
+                const r = await fetch('/api/import', {method: 'POST', body: JSON.stringify(body)});
+                return {status: r.status, body: await r.json()};
+            };
+            const first = await send({csv: "company,title\\n'Tis Hiring,=Lead Analyst\\nPlain,-Dash Role\\n"});
+            const jobs = await (await fetch('/api/jobs?closed=1')).json();
+            // the export's own file goes back in, the way a reader re-imports their own CSV
+            const csv = await (await fetch('/api/export.csv')).text();
+            const second = await send({csv});
+            const after = await (await fetch('/api/jobs?closed=1')).json();
+            return {first, jobs, csv, second, after};
+        }""")
+        self.assertEqual((res["first"]["status"], res["first"]["body"]), (201, {"imported": 2, "skipped": 0}))
+        self.assertEqual(sorted((j["company"], j["title"]) for j in res["jobs"]),
+                         [("'Tis Hiring", "=Lead Analyst"), ("Plain", "-Dash Role")])
+        self.assertIn("'Tis Hiring,'=Lead Analyst", res["csv"])  # not a formula: written as typed
+        self.assertIn("Plain,'-Dash Role", res["csv"])  # guarded on the way out
+        # Issue #170: rows already in the list are skipped, so the export's own rows are not added twice
+        self.assertEqual((res["second"]["status"], res["second"]["body"]), (201, {"imported": 0, "skipped": 2}))
+        self.assertEqual(sorted((j["company"], j["title"]) for j in res["after"]),
+                         [("'Tis Hiring", "=Lead Analyst"), ("Plain", "-Dash Role")])
+        self.assertEqual((self.errors, self.api_calls), ([], []))
+
     def test_matcher_and_search_run_on_the_phone(self):
         pg = self.open()
         pg.click("[data-view=data]")
@@ -410,6 +684,55 @@ class Phone(unittest.TestCase):
         finally:
             srv.stop()
 
+    def test_job_deleted_on_the_server_says_so_on_the_phone(self):
+        # Issue #1192: the phone talks to a real server here, so a delete made through the API behind
+        # the page's back is the same stale-view case the server build has.
+        from tests.test_api import Server
+        site = self.site.base.rstrip("/")
+        srv = Server(token="pw", origins=[site])
+        try:
+            pg = self.open()
+            pg.evaluate("([url]) => { localStorage.setItem('jobledger.server', url); localStorage.setItem('jobledger.token', 'pw'); }", [srv.base])
+            self.ctx.unroute("**/api/**")  # this test talks to a real server on purpose
+            pg.reload()
+            pg.wait_for_selector(".board")
+            self.add(pg, "Gone Co", "Analyst")
+            pg.click(".card >> text=Gone Co")
+            pg.wait_for_selector(".hero h2")
+            job_id = next(x["id"] for x in json.loads(srv.call("GET", "/api/jobs", token="pw")[1]) if x["company"] == "Gone Co")
+            self.assertEqual(srv.call("DELETE", "/api/jobs/%d" % job_id, token="pw")[0], 204)
+            pg.evaluate("window.dispatchEvent(new Event('jobledger:data'))")
+            pg.wait_for_selector(".board")
+            pg.wait_for_selector("#toast >> text=That job is gone.")
+            self.assertEqual(pg.locator(".hero h2").count(), 0)
+            self.assertEqual(self.errors, [])
+        finally:
+            srv.stop()
+
+    def test_note_on_a_job_deleted_on_the_server_says_it_is_gone(self):
+        # Issue #1192: the stale phone view answers a save with the plain sentence, not a raw 404.
+        from tests.test_api import Server
+        site = self.site.base.rstrip("/")
+        srv = Server(token="pw", origins=[site])
+        try:
+            pg = self.open()
+            pg.evaluate("([url]) => { localStorage.setItem('jobledger.server', url); localStorage.setItem('jobledger.token', 'pw'); }", [srv.base])
+            self.ctx.unroute("**/api/**")  # this test talks to a real server on purpose
+            pg.reload()
+            pg.wait_for_selector(".board")
+            self.add(pg, "Gone Co", "Analyst")
+            pg.click(".card >> text=Gone Co")
+            pg.wait_for_selector(".hero h2")
+            job_id = next(x["id"] for x in json.loads(srv.call("GET", "/api/jobs", token="pw")[1]) if x["company"] == "Gone Co")
+            self.assertEqual(srv.call("DELETE", "/api/jobs/%d" % job_id, token="pw")[0], 204)
+            pg.fill("[data-note-form] textarea[name=text]", "Called them")
+            pg.click("[data-note-form] button")
+            pg.wait_for_selector("#toast >> text=That job is gone.")
+            self.assertNotIn("Not found", pg.inner_text("#toast"))
+            self.assertEqual(self.errors, [])
+        finally:
+            srv.stop()
+
     def test_hosted_demo_leaves_the_app_alone(self):
         if not (APP / "demo" / "index.html").exists():
             self.skipTest("run python preview/build_preview.py")
@@ -426,11 +749,98 @@ class Phone(unittest.TestCase):
         self.assertNotIn("Northwind", pg.inner_text(".board"))
         self.assertEqual(self.api_calls, [])
 
+    def test_demo_shows_no_backup_line_and_stores_nothing(self):
+        # Issue #212: the demo's sample data is not the user's and its backup button cannot download,
+        # so it never records a backup date and never nudges — even with a date left in storage.
+        if not (APP / "demo" / "index.html").exists():
+            self.skipTest("run python preview/build_preview.py")
+        pg = self.open()
+        pg.evaluate("localStorage.setItem('jobledger.lastBackup', '2020-01-01')")
+        pg.goto(self.site.base + "demo/"); pg.wait_for_selector(".pv")
+        pg.click("[data-view=data]"); pg.wait_for_selector("[data-backup]")
+        self.assertEqual(pg.locator(".backup-when").count(), 0)
+        self.assertEqual(pg.locator(".backup-remind").count(), 0)
+        pg.click("[data-backup]")
+        pg.wait_for_selector("#toast >> text=needs the full app")
+        self.assertEqual(pg.evaluate("localStorage.getItem('jobledger.lastBackup')"), "2020-01-01")  # untouched
+        self.assertEqual(self.api_calls, [])
+
     def test_install_files(self):
         pg = self.open()
         manifest = pg.evaluate("fetch('manifest.webmanifest').then(r => r.json())")
         self.assertEqual((manifest["start_url"], manifest["scope"], manifest["display"]), ("./", "./", "standalone"))
         self.assertTrue(all(not i["src"].startswith("/") for i in manifest["icons"]))  # works under any folder
+        # Issue #239 and #342: manifest shortcuts use the existing 192px icon.
+        self.assertEqual(manifest["id"], "./")
+        self.assertEqual(manifest["lang"], "en")
+        self.assertEqual(len(manifest["shortcuts"]), 2)
+        add_shortcut, pulse_shortcut = manifest["shortcuts"]
+        self.assertEqual((add_shortcut["name"], add_shortcut["url"]), ("Add job", "./?add=1"))
+        self.assertEqual((pulse_shortcut["name"], pulse_shortcut["url"]), ("Pulse", "./?tab=pulse"))
+        self.assertEqual(add_shortcut["icons"][0]["src"], "icon-192.png")
+        self.assertEqual(pulse_shortcut["icons"][0]["src"], "icon-192.png")
+
+    def test_due_today_shortcut_opens_pulse_and_cleans_url(self):
+        pg = self.ctx.new_page()
+        pg.on("pageerror", lambda e: self.errors.append(str(e)))
+        pg.goto(self.site.base + "?tab=pulse")
+        pg.wait_for_selector("[data-view=pulse][aria-selected=true]")
+        self.assertEqual(pg.evaluate("location.search"), "")
+        self.assertEqual(self.errors, [])
+
+    def test_unknown_tab_shortcut_opens_board(self):
+        pg = self.ctx.new_page()
+        pg.on("pageerror", lambda e: self.errors.append(str(e)))
+        pg.goto(self.site.base + "?tab=nonsense")
+        pg.wait_for_selector("[data-view=board][aria-selected=true]")
+        self.assertEqual(pg.evaluate("location.search"), "?tab=nonsense")
+        self.assertEqual(self.errors, [])
+
+    def test_add_job_shortcut_opens_the_form_once(self):
+        # Issue #239: the manifest's Add job shortcut lands on ./?add=1. The form opens on load and
+        # the parameter is taken out of the address bar with history.replaceState, so a reload of
+        # the cleaned URL does not reopen it. The phone service worker still serves the app for
+        # that URL, offline included.
+        pg = self.ctx.new_page()
+        pg.on("pageerror", lambda e: self.errors.append(str(e)))
+        pg.goto(self.site.base + "?add=1")
+        pg.wait_for_selector("form[data-form=add]")
+        pg.wait_for_selector(".board")  # the app boots behind the open form
+        self.assertEqual(pg.evaluate("location.search"), "")  # the parameter is gone
+        self.assertEqual(pg.input_value("input[name=company]"), "")
+        # a reload of the cleaned address does not open the form again
+        pg.reload()
+        pg.wait_for_selector(".board")
+        self.assertEqual(pg.locator("form[data-form=add]").count(), 0)
+        # the service worker serves the app for the shortcut URL, even offline
+        pg.evaluate("navigator.serviceWorker.ready")
+        pg.wait_for_function("navigator.serviceWorker.controller !== null || (location.reload(), false)", timeout=10000)
+        pg.wait_for_timeout(300)
+        self.ctx.set_offline(True)
+        pg.goto(self.site.base + "?add=1")
+        pg.wait_for_selector(".board")
+        pg.wait_for_selector("form[data-form=add]")
+        self.ctx.set_offline(False)
+        self.assertEqual(self.api_calls, [])
+        self.assertEqual(self.errors, [])
+
+    def test_job_form_keyboard_hints(self):
+        # Issue #444: the add form's text fields tell the phone keyboard what to do. Company, title and
+        # location start capitalised, never offer autofill history, and Enter reads as Next. Pay
+        # keeps a text keyboard. The last single-line field (Where you found it) reads Enter as Done.
+        pg = self.open()
+        pg.click("[data-add]"); pg.wait_for_selector("form[data-form=add]")
+        hints = pg.evaluate("""() => Object.fromEntries(['company', 'title', 'location', 'pay', 'source'].map((n) => {
+            const el = document.querySelector(`form[data-form=add] input[name=${n}]`);
+            return [n, { cap: el.getAttribute('autocapitalize'), ac: el.getAttribute('autocomplete'),
+                         enter: el.getAttribute('enterkeyhint'), mode: el.getAttribute('inputmode') }];
+        }))""")
+        for n in ("company", "title", "location"):
+            self.assertEqual(hints[n], {"cap": "words", "ac": "off", "enter": "next", "mode": None}, n)
+        self.assertEqual(hints["pay"], {"cap": None, "ac": None, "enter": "next", "mode": "text"})
+        self.assertEqual(hints["source"]["enter"], "done")
+        self.assertEqual(self.errors, [])
+        pg.close()
 
     def test_paste_posting_button_fills_description(self):
         # clipboard needs explicit grants even in a trusted test context
@@ -572,7 +982,7 @@ class Phone(unittest.TestCase):
         self.assertEqual(self.errors, [])
 
 
-@unittest.skipUnless(sync_playwright and (ROOT / "dist" / "preview.html").exists(), "needs playwright and the preview build")
+@browser_required(ROOT / "dist" / "preview.html")
 class Demo(unittest.TestCase):
     def test_demo_runs_from_a_single_file(self):
         html = (ROOT / "dist" / "preview.html").read_text()
