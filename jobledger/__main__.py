@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import datetime as dt
+import errno
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import zoneinfo
@@ -111,8 +113,33 @@ def tailscale_up(port: int, run=subprocess.run, which=shutil.which) -> tuple[str
     return name, cmd + ["off"]
 
 
+def port_from_env() -> int:
+    raw = os.environ.get("JL_PORT", "8000")
+    try:
+        port = int(raw)
+    except ValueError:
+        port = 0
+    if not 1 <= port <= 65535:
+        sys.exit("JL_PORT must be a number from 1 to 65535")
+    return port
+
+
+def port_in_use(host: str, port: int) -> bool:
+    """True when another program already holds host:port. SO_REUSEADDR matches uvicorn, so a port
+    that only has old closed connections still counts as free."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind((host, port))
+        except OSError as e:
+            return e.errno == errno.EADDRINUSE
+    return False
+
+
 def main() -> None:
-    host, port = os.environ.get("JL_HOST", "127.0.0.1"), int(os.environ.get("JL_PORT", "8000"))
+    host, port = os.environ.get("JL_HOST", "127.0.0.1"), port_from_env()
+    if port_in_use(host, port):
+        sys.exit(f"Port {port} is already in use. Close the other JobLedger or set JL_PORT to another number.")
     token = os.environ.get("JL_TOKEN") or None
     hosts = os.environ.get("JL_HOSTS", "").split(",")
     stop = None
