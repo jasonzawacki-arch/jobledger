@@ -1,4 +1,5 @@
 import { api, ApiError, getAiKey, getToken, setAiKey, setToken } from './api';
+import { calendarName, downloadName } from './engine/local';
 import { dataKept } from './engine/store';
 import { FREE_JOB_CAP, isPro, restoreGateMessage } from './pro';
 import { CLOSED_LABEL, Job, Match, Pulse, Rewrite, SOURCES, STAGES } from './types';
@@ -128,15 +129,6 @@ const plusDaysIso = (days: number): string => {
   t.setDate(t.getDate() + days);
   return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
 };
-/** Issue #411: the name a download saves as. It carries the day the file was made — the viewer's
- *  own local day, not UTC's — and how many jobs it holds, closed ones included: a second backup
- *  never lands as "jobledger-backup (1).json" with nobody able to tell which is newest when
- *  restoring on a new phone, and one job reads "1job". Mirrors download_name() in
- *  jobledger/service.py; change the two together. */
-function downloadName(kind: 'backup' | 'export', day: string, jobs: number): string {
-  const ext = kind === 'backup' ? 'json' : 'csv';
-  return `jobledger-${kind}-${day}-${jobs}job${jobs === 1 ? '' : 's'}.${ext}`;
-}
 /* Issue #488: which backup a chosen file is, before it replaces everything. Three similar files on a
    phone are indistinguishable by name, and the person is deciding whether this is yesterday's backup
    or an old one. The file's own exported_at (epoch seconds, written by both the phone engine's
@@ -239,11 +231,21 @@ async function guard<T>(fn: () => Promise<T>): Promise<T | undefined> {
     return await fn();
   } catch (e) {
     if (e instanceof ApiError && e.status === 401) { S.needToken = true; render(); return undefined; }
+    // Issue #1192: the job this view shows was deleted (here or on another device) before the request ran.
+    if (e instanceof ApiError && e.status === 404 && S.sel !== null) { clearGoneJob(); render(); return undefined; }
     S.error = e instanceof Error ? e.message : String(e);
     toast(S.error);
     render();
     return undefined;
   }
+}
+/* Issue #1192: the job this view shows is gone. Drop the stale selection and its detail, go to the
+   board and say so in one line. The caller renders. */
+function clearGoneJob(): void {
+  S.sel = null; S.detail = null; S.match = null; S.confirmDelete = false; S.form = null; S.moveMenu = null;
+  if (S.view === 'job') S.view = 'board';
+  S.error = '';
+  toast('That job is gone.');
 }
 async function refresh(): Promise<void> {
   const q = S.query.trim();
@@ -253,7 +255,7 @@ async function refresh(): Promise<void> {
   S.loaded = true;
   if (q === S.query.trim()) S.hits = hits ? new Set(hits.ids) : null;
   if (S.sel !== null) {
-    if (!jobs.some((j) => j.id === S.sel)) { S.sel = null; S.detail = null; S.match = null; if (S.view === 'job') S.view = 'board'; }
+    if (!jobs.some((j) => j.id === S.sel)) clearGoneJob();
     else [S.detail, S.match] = await Promise.all([api.job(S.sel), api.match(S.sel)]);
   }
 }
@@ -935,10 +937,10 @@ document.addEventListener('click', async (ev) => {
     }
     return;
   }
-  else if (d.ics !== undefined && S.sel !== null) { if (await guard(async () => { await api.download(`/api/jobs/${S.sel}/calendar.ics?tz=${encodeURIComponent(userTimeZone())}`, `jobledger-follow-up-${S.sel}.ics`); return true; })) toast('Calendar file downloaded.'); return; }
+  else if (d.ics !== undefined && S.sel !== null) { if (await guard(async () => { await api.download(`/api/jobs/${S.sel}/calendar.ics?tz=${encodeURIComponent(userTimeZone())}`, calendarName(S.sel, todayIso())); return true; })) toast('Calendar file downloaded.'); return; }
   else if (d.icsAll !== undefined) {
     if (!S.jobs.some((j) => !j.closed_reason && j.reminder_on)) { toast('No open jobs have a follow-up yet.'); return; }
-    if (await guard(async () => { await api.download(`/api/calendar.ics?tz=${encodeURIComponent(userTimeZone())}`, 'jobledger-follow-ups.ics'); return true; })) toast('Calendar file downloaded.'); return;
+    if (await guard(async () => { await api.download(`/api/calendar.ics?tz=${encodeURIComponent(userTimeZone())}`, calendarName(null, todayIso())); return true; })) toast('Calendar file downloaded.'); return;
   }
   else if (d.backup !== undefined) {
     // Issue #212: a successful download records today as the last backup, so the Data tab can show

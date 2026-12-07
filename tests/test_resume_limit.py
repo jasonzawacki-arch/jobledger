@@ -12,10 +12,7 @@ sys.path.insert(0, str(ROOT))
 from jobledger.db import Database
 from jobledger.service import Tracker, ValidationError
 
-try:
-    from playwright.sync_api import sync_playwright
-except ImportError:  # pragma: no cover
-    sync_playwright = None
+from tests._browser import browser_required, sync_playwright
 
 APP = ROOT / "dist" / "app"
 LIMIT = 40000
@@ -89,7 +86,7 @@ async () => {
 """
 
 
-@unittest.skipUnless(sync_playwright and (APP / "index.html").exists(), "needs playwright and `npm run build`")
+@browser_required(APP / "index.html")
 class PhoneResumeLimit(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

@@ -8,6 +8,7 @@ import re
 import time
 import unicodedata
 import zoneinfo
+from contextlib import contextmanager
 from typing import Callable, Optional
 
 from . import reminders
@@ -173,6 +174,22 @@ class Tracker:
 
     def _touch(self, job_id: int) -> None:
         self.db.conn.execute("UPDATE jobs SET updated_at = ? WHERE id = ?", (self.clock(), job_id))
+
+    @contextmanager
+    def _atomic(self):
+        """A write and its event commit together or not at all (issue #1166). Joins a transaction the caller
+        already opened, as update_job does when it calls move, so nothing BEGINs twice."""
+        c = self.db.conn
+        if c.in_transaction:
+            yield
+            return
+        c.execute("BEGIN")
+        try:
+            yield
+        except BaseException:
+            c.execute("ROLLBACK")
+            raise
+        c.execute("COMMIT")
 
     # ---- jobs
     def add_job(self, data: dict) -> dict:
@@ -370,23 +387,39 @@ class Tracker:
             return jobs
 
     def search(self, query) -> list[int]:
-        """Ids of jobs (open or closed) where every word of the query appears somewhere: the job's own
-        fields, its notes, or its contacts. Folding ignores accents and case on both engines (Issue #469):
-        NFKD, combining marks stripped, then case fold (the twin of searchFold in src/engine/local.ts)."""
+        """Ids of jobs (open or closed) where every word of the query appears inside one field: the job's own
+        fields, one of its notes, one contact or one interview. Different words may sit in different fields,
+        but no word is matched across the boundary between two fields. Folding ignores accents and case on
+        both engines (Issue #469): NFKD, combining marks stripped, then case fold (the twin of searchFold in
+        src/engine/local.ts)."""
         if not isinstance(query, str) or len(query) > 200:
             raise ValidationError("Search for up to 200 characters")
         words = _search_fold(query).split()
         if not words:
             return []
         with self.db.lock:
-            rows = self.db.conn.execute(
-                "SELECT j.id, j.company || ' ' || j.title || ' ' || j.location || ' ' || j.pay || ' ' || j.description"
-                " || ' ' || COALESCE((SELECT group_concat(text, ' ') FROM events e WHERE e.job_id = j.id AND e.kind = 'note'), '')"
-                " || ' ' || COALESCE((SELECT group_concat(name || ' ' || role || ' ' || email, ' ') FROM contacts c WHERE c.job_id = j.id), '')"
-                " || ' ' || j.source || ' ' || COALESCE((SELECT group_concat(label || ' ' || place, ' ') FROM interviews i WHERE i.job_id = j.id), '')"
-                " AS hay FROM jobs j ORDER BY j.id"
+            jobs = self.db.conn.execute(
+                "SELECT id, company, title, location, pay, description, source FROM jobs ORDER BY id"
             ).fetchall()
-        return [r["id"] for r in rows if all(w in _search_fold(r["hay"]) for w in words)]
+            notes = self._group_by_job("SELECT job_id, text AS f FROM events WHERE kind = 'note'")
+            people = self._group_by_job("SELECT job_id, name || ' ' || role || ' ' || email AS f FROM contacts")
+            meetings = self._group_by_job("SELECT job_id, label || ' ' || place AS f FROM interviews")
+        found = []
+        for r in jobs:
+            fields = [r[k] for k in ("company", "title", "location", "pay", "description", "source")]
+            fields += notes.get(r["id"], []) + people.get(r["id"], []) + meetings.get(r["id"], [])
+            folded = [_search_fold(f) for f in fields]
+            if all(any(w in f for f in folded) for w in words):
+                found.append(r["id"])
+        return found
+
+    def _group_by_job(self, sql: str) -> dict[int, list[str]]:
+        """Rows of `SELECT job_id, f ...` as {job_id: [f, ...]}, one value per row, in id order. Each value is
+        one search field, so a word is never matched across two of them."""
+        groups: dict[int, list[str]] = {}
+        for row in self.db.conn.execute(sql + " ORDER BY id"):
+            groups.setdefault(row["job_id"], []).append(row["f"])
+        return groups
 
     def update_job(self, job_id: int, patch: dict) -> dict:
         if not isinstance(patch, dict):
@@ -427,39 +460,40 @@ class Tracker:
             r = self._row(job_id)
             if r["stage"] == stage and r["closed_reason"] is None:
                 return self.get_job(job_id)
-            now = self.clock()
-            # Issue #472: a reopen that lands on a follow-up date already gone by would bring the job
-            # back overdue for a moment the person no longer meant. The date is dropped as the job is
-            # reopened — only when it is before today; a date for today or later is kept as set. The
-            # idle nudge then takes over as for any open job in that stage. The twin of Engine.move in
-            # src/engine/local.ts; change the two together.
-            cleared = None
-            if r["closed_reason"] is not None and r["follow_up_on"] and r["follow_up_on"] < self._today().isoformat():
-                cleared = r["follow_up_on"]
-            drop = "follow_up_on = NULL, " if cleared else ""
-            # Issue #448: reopen() calls move with the job's own stage, so this branch also runs for a
-            # plain reopen. days_in_stage counts from the last real stage change, so it only restarts
-            # when a move lands on a different stage; a reopen at the same stage just clears the
-            # closed reason. max_stage is the furthest the job ever reached, never lowered by either
-            # path. The twin of Engine.move in src/engine/local.ts; change the two together.
-            if r["stage"] != stage:
-                self.db.conn.execute(
-                    f"UPDATE jobs SET {drop}stage = ?, max_stage = MAX(max_stage, ?), closed_reason = NULL, stage_changed_at = ?, updated_at = ? WHERE id = ?",
-                    (stage, stage, now, now, job_id),
-                )
-            else:
-                self.db.conn.execute(
-                    f"UPDATE jobs SET {drop}closed_reason = NULL, updated_at = ? WHERE id = ?", (now, job_id),
-                )
-            if r["closed_reason"] is not None:
-                line = f"Reopened at {STAGES[stage]}."
-                if cleared:
-                    day = dt.date.fromisoformat(cleared)
-                    line = f"Reopened at {STAGES[stage]}. Old follow-up date ({day.day} {day:%b}) cleared."
-                self._event(job_id, "reopened", line)
-            else:
-                self._event(job_id, "stage", f"Moved from {STAGES[r['stage']]} to {STAGES[stage]}.")
-            return self.get_job(job_id)
+            with self._atomic():
+                now = self.clock()
+                # Issue #472: a reopen that lands on a follow-up date already gone by would bring the job
+                # back overdue for a moment the person no longer meant. The date is dropped as the job is
+                # reopened — only when it is before today; a date for today or later is kept as set. The
+                # idle nudge then takes over as for any open job in that stage. The twin of Engine.move in
+                # src/engine/local.ts; change the two together.
+                cleared = None
+                if r["closed_reason"] is not None and r["follow_up_on"] and r["follow_up_on"] < self._today().isoformat():
+                    cleared = r["follow_up_on"]
+                drop = "follow_up_on = NULL, " if cleared else ""
+                # Issue #448: reopen() calls move with the job's own stage, so this branch also runs for a
+                # plain reopen. days_in_stage counts from the last real stage change, so it only restarts
+                # when a move lands on a different stage; a reopen at the same stage just clears the
+                # closed reason. max_stage is the furthest the job ever reached, never lowered by either
+                # path. The twin of Engine.move in src/engine/local.ts; change the two together.
+                if r["stage"] != stage:
+                    self.db.conn.execute(
+                        f"UPDATE jobs SET {drop}stage = ?, max_stage = MAX(max_stage, ?), closed_reason = NULL, stage_changed_at = ?, updated_at = ? WHERE id = ?",
+                        (stage, stage, now, now, job_id),
+                    )
+                else:
+                    self.db.conn.execute(
+                        f"UPDATE jobs SET {drop}closed_reason = NULL, updated_at = ? WHERE id = ?", (now, job_id),
+                    )
+                if r["closed_reason"] is not None:
+                    line = f"Reopened at {STAGES[stage]}."
+                    if cleared:
+                        day = dt.date.fromisoformat(cleared)
+                        line = f"Reopened at {STAGES[stage]}. Old follow-up date ({day.day} {day:%b}) cleared."
+                    self._event(job_id, "reopened", line)
+                else:
+                    self._event(job_id, "stage", f"Moved from {STAGES[r['stage']]} to {STAGES[stage]}.")
+                return self.get_job(job_id)
 
     def close(self, job_id: int, reason: str) -> dict:
         if reason not in CLOSED_REASONS:
@@ -468,9 +502,10 @@ class Tracker:
             r = self._row(job_id)
             if r["closed_reason"] == reason:
                 return self.get_job(job_id)
-            self.db.conn.execute("UPDATE jobs SET closed_reason = ?, updated_at = ? WHERE id = ?", (reason, self.clock(), job_id))
-            self._event(job_id, "closed", CLOSED_EVENT_TEXT[reason])
-            return self.get_job(job_id)
+            with self._atomic():
+                self.db.conn.execute("UPDATE jobs SET closed_reason = ?, updated_at = ? WHERE id = ?", (reason, self.clock(), job_id))
+                self._event(job_id, "closed", CLOSED_EVENT_TEXT[reason])
+                return self.get_job(job_id)
 
     def reopen(self, job_id: int) -> dict:
         with self.db.lock:
@@ -486,9 +521,10 @@ class Tracker:
             raise ValidationError("A note can be up to 2000 characters")
         with self.db.lock:
             self._row(job_id)
-            self._event(job_id, "note", text.strip())
-            self._touch(job_id)
-            return self.get_job(job_id)
+            with self._atomic():
+                self._event(job_id, "note", text.strip())
+                self._touch(job_id)
+                return self.get_job(job_id)
 
     def delete_job(self, job_id: int) -> None:
         with self.db.lock:
@@ -635,10 +671,11 @@ class Tracker:
                     result = self.get_job(job_id)
                     result["duplicate_contact"] = {"id": duplicate["id"], "name": duplicate["name"]}
                     return result
-            self.db.conn.execute("INSERT INTO contacts (job_id, name, role, email, last_contacted_on) VALUES (?, ?, ?, ?, ?)",
-                                 (job_id, f["name"], f.get("role", ""), f.get("email", ""), f.get("last_contacted_on", "")))
-            self._touch(job_id)
-            return self.get_job(job_id)
+            with self._atomic():
+                self.db.conn.execute("INSERT INTO contacts (job_id, name, role, email, last_contacted_on) VALUES (?, ?, ?, ?, ?)",
+                                     (job_id, f["name"], f.get("role", ""), f.get("email", ""), f.get("last_contacted_on", "")))
+                self._touch(job_id)
+                return self.get_job(job_id)
 
     def update_contact(self, job_id: int, contact_id: int, d) -> dict:
         f = self._contact_fields(d, partial=True)
@@ -656,10 +693,11 @@ class Tracker:
                 ).fetchone()
                 if duplicate:
                     raise ValidationError(f"That email is already on {duplicate['name']}")
-            for k, v in f.items():
-                self.db.conn.execute(f"UPDATE contacts SET {k} = ? WHERE id = ?", (v, contact_id))
-            self._touch(job_id)
-            return self.get_job(job_id)
+            with self._atomic():
+                for k, v in f.items():
+                    self.db.conn.execute(f"UPDATE contacts SET {k} = ? WHERE id = ?", (v, contact_id))
+                self._touch(job_id)
+                return self.get_job(job_id)
 
     def delete_contact(self, job_id: int, contact_id: int) -> dict:
         with self.db.lock:
@@ -815,6 +853,9 @@ class Tracker:
         with self.db.lock:
             return download_name("export", self._today(), self._job_count())
 
+    def calendar_filename(self, job_id: int | None) -> str:
+        return calendar_name(job_id, self._today())
+
     def backup(self) -> dict:
         with self.db.lock:
             jobs = [dict(r) for r in self.db.conn.execute("SELECT * FROM jobs ORDER BY id")]
@@ -946,3 +987,11 @@ def download_name(kind: str, day: dt.date, jobs: int) -> str:
         raise ValueError("kind must be backup or export")
     ext = "json" if kind == "backup" else "csv"
     return f"jobledger-{kind}-{day.isoformat()}-{jobs}job{'' if jobs == 1 else 's'}.{ext}"
+
+
+def calendar_name(job_id: int | None, day: dt.date) -> str:
+    """The name a calendar file saves as: the local day it was made, one job's or all open follow-ups.
+    The twin of calendarName() in src/app.ts and the phone engine's filenames; change them together."""
+    if job_id is None:
+        return f"jobledger-follow-ups-{day.isoformat()}.ics"
+    return f"jobledger-follow-up-{job_id}-{day.isoformat()}.ics"

@@ -17,7 +17,8 @@ jobs:
         with: { node-version: 22, cache: npm }
       - uses: actions/setup-python@v6
         with: { python-version: "3.13" }
-      - run: npm ci && npm run typecheck && npm run build
+      - run: npm ci
+      - run: npm run typecheck && npm run build
       - run: pip install -r requirements.txt && python preview/build_preview.py
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
