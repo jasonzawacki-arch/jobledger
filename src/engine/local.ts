@@ -202,8 +202,8 @@ export function dueLine(day: string): string {
 }
 
 // ---------- calendar
-function gcal(text: string, start: Date, end: Date, details: string, location?: string): string {
-  const q = new URLSearchParams({ action: 'TEMPLATE', text, dates: `${compact(start)}/${compact(end)}`, details });
+function gcal(text: string, dates: string, details: string, location?: string): string {
+  const q = new URLSearchParams({ action: 'TEMPLATE', text, dates, details });
   if (location) q.set('location', location);
   return 'https://calendar.google.com/calendar/render?' + q.toString();
 }
@@ -404,9 +404,12 @@ export class Engine {
     lines.push('From JobLedger.');
     return lines.join('\n');
   }
+  /** The start and end are UTC instants (a trailing Z), as in the .ics: the typed time read in this device's zone
+   *  (a time in the spring gap moves forward by the gap, a time in the autumn repeat is its first occurrence), and
+   *  the end is the start plus the minutes of real time. The twin of _interview_times in jobledger/reminders.py. */
   private interviewLink(i: InterviewRow, j: { title: string; company: string; url: string }): string {
-    const s = parseLocal(i.starts_at);
-    return gcal(`${i.label || 'Interview'}: ${j.title} at ${j.company}`, s, new Date(s.getTime() + i.minutes * 60000), this.interviewDetails(i, j.url), i.place || undefined);
+    const s = parseLocal(i.starts_at), e = new Date(s.getTime() + i.minutes * 60000);
+    return gcal(`${i.label || 'Interview'}: ${j.title} at ${j.company}`, `${utcStamp(s)}/${utcStamp(e)}`, this.interviewDetails(i, j.url), i.place || undefined);
   }
   getJob(id: number) {
     const r = this.row(id), v = this.view(r);
@@ -424,7 +427,7 @@ export class Engine {
     };
     if (v.reminder_on) {
       const s = reminderStart(v.reminder_on, this.now());
-      out.calendar_link = gcal(`Follow up: ${v.title} at ${v.company}`, s, new Date(s.getTime() + 15 * 60000), this.followDetails(v, contacts));
+      out.calendar_link = gcal(`Follow up: ${v.title} at ${v.company}`, `${compact(s)}/${compact(new Date(s.getTime() + 15 * 60000))}`, this.followDetails(v, contacts));
     }
     return out;
   }

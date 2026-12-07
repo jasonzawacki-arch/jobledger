@@ -31,7 +31,7 @@
   keeping its own email or clearing it still goes through (Issue #483).
 
 The TypeScript half is skipped when Node is not installed."""
-import datetime as dt, json, os, re, shutil, subprocess, sys, unittest
+import datetime as dt, json, os, re, shutil, subprocess, sys, unittest, zoneinfo
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -912,6 +912,99 @@ const e = new __engine.Engine(__engine.emptyData(), { now: () => 1800000000 });
         self.assertEqual(out["names"]["/api/calendar.ics"], {"filename": f"jobledger-follow-ups-{day}.ics", "type": "text/calendar"})
         self.assertEqual(out["names"][f"/api/jobs/{out['id']}/calendar.ics"],
                          {"filename": f"jobledger-follow-up-{out['id']}-{day}.ics", "type": "text/calendar"})
+
+
+@unittest.skipUnless(NODE, "needs node")
+class InterviewDstParity(unittest.TestCase):
+    """Item #1110: an interview's wall-clock time is turned into one UTC instant the same way on both engines,
+    in JL_TZ=America/New_York, for the four DST cases. A time in the spring gap is moved forward by the gap
+    (02:30 EST is 03:30 EDT), a time in the autumn repeat is the first occurrence (EDT), and an ordinary
+    winter and summer time is just its offset. The .ics DTSTART, the Google link's dates (converted with the
+    phone's toUtcStamp, which leaves a UTC stamp as it is) and the phone's own ics all name that same instant. The
+    Job view keeps the typed time."""
+
+    NY = "America/New_York"
+    CLOCK = 1_767_225_600.0  # 2026-01-01 00:00 UTC, before every case below
+    # (case, typed wall-clock start, UTC start, UTC end for a 60-minute interview)
+    CASES = [
+        ("gap", "2026-03-08T02:30", "20260308T073000Z", "20260308T083000Z"),
+        ("repeat", "2026-11-01T01:30", "20261101T053000Z", "20261101T063000Z"),
+        ("winter", "2027-01-15T09:00", "20270115T140000Z", "20270115T150000Z"),
+        ("summer", "2026-07-15T09:00", "20260715T130000Z", "20260715T140000Z"),
+    ]
+
+    @staticmethod
+    def _dtstarts(text):
+        """UID number -> DTSTART value, for every interview event in an .ics body."""
+        return {m.group(1): m.group(2) for m in re.finditer(
+            r"UID:jobledger-interview-(\d+)@jobledger\.local\r?\nDTSTAMP:\S+\r?\nDTSTART:(\S+)", text)}
+
+    @staticmethod
+    def _dtends(text):
+        return {m.group(1): m.group(2) for m in re.finditer(
+            r"UID:jobledger-interview-(\d+)@jobledger\.local\r?\nDTSTAMP:\S+\r?\nDTSTART:\S+\r?\nDTEND:(\S+)", text)}
+
+    def _python(self):
+        db = Database()
+        self.addCleanup(db.close)
+        t = Tracker(db, lambda: self.CLOCK, tz=zoneinfo.ZoneInfo(self.NY))
+        j = t.add_job({"company": "Acme", "title": "Analyst", "stage": 1})
+        for _, typed, _, _ in self.CASES:
+            t.add_interview(j["id"], {"starts_at": typed, "minutes": 60})
+        job = t.get_job(j["id"])
+        return t.calendar(None), job
+
+    def _engine(self):
+        jobs = [{"id": 1, "company": "Acme", "title": "Analyst", "location": "", "pay": "", "url": "", "posted_on": "",
+                 "description": "", "source": "", "stage": 1, "max_stage": 1, "closed_reason": None,
+                 "follow_up_on": None, "stage_changed_at": self.CLOCK, "created_at": self.CLOCK, "updated_at": self.CLOCK}]
+        interviews = [{"id": n + 1, "job_id": 1, "starts_at": typed, "minutes": 60, "label": "", "place": ""}
+                      for n, (_, typed, _, _) in enumerate(self.CASES)]
+        script = (
+            "(() => { const { Engine } = __engine;"
+            "const data = { app: 'jobledger', version: 1, jobs: " + json.dumps(jobs)
+            + ", events: [], contacts: [], prep: [], interviews: " + json.dumps(interviews) + ", resume: '' };"
+            "const e = new Engine(data, { now: () => " + repr(self.CLOCK) + " });"
+            "const job = e.getJob(1);"
+            "console.log(JSON.stringify({ ics: e.calendar(null), job }));})();"
+        )
+        return run_engine(script, env={**os.environ, "TZ": self.NY})
+
+    def test_the_four_dst_cases_name_one_instant_on_both_engines(self):
+        python_ics, python_job = self._python()
+        engine = self._engine()
+        python_starts, engine_starts = self._dtstarts(python_ics), self._dtstarts(engine["ics"])
+        python_ends, engine_ends = self._dtends(python_ics), self._dtends(engine["ics"])
+        for n, (case, typed, start, end) in enumerate(self.CASES, start=1):
+            self.assertEqual(python_starts[str(n)], start, ("server start", case))
+            self.assertEqual(engine_starts[str(n)], start, ("phone start", case))
+            self.assertEqual(python_ends[str(n)], end, ("server end", case))
+            self.assertEqual(engine_ends[str(n)], end, ("phone end", case))
+        # The Google link carries the same two instants, on both engines, whatever zone the viewer is in.
+        for case, typed, start, end in self.CASES:
+            for side, job in (("server link", python_job), ("phone link", engine["job"])):
+                link = next(i["calendar_link"] for i in job["interviews"] if i["starts_at"] == typed)
+                dates = parse_qs(urlparse(link).query)["dates"][0]
+                self.assertEqual(dates, f"{start}/{end}", (side, case))
+                # The calendar page's own conversion (calLink -> toUtcStamp) must not move either instant.
+                self.assertEqual(self._to_utc(start), start, (side, case))
+                self.assertEqual(self._to_utc(end), end, (side, case))
+
+    def test_the_job_view_still_shows_the_typed_time(self):
+        _, python_job = self._python()
+        engine = self._engine()
+        typed = sorted(t for _, t, _, _ in self.CASES)
+        self.assertEqual([i["starts_at"] for i in python_job["interviews"]], typed)
+        self.assertEqual([i["starts_at"] for i in engine["job"]["interviews"]], typed)
+
+    def _to_utc(self, local):
+        """The phone's own toUtcStamp (src/util.ts), run in the same zone as the engine."""
+        out = subprocess.run([NODE, str(ROOT / "tools/ts_eval.mjs"), str(ROOT / "src/util.ts"), "toUtcStamp"],
+                             input=json.dumps([[local]]), capture_output=True, text=True, timeout=120, cwd=ROOT,
+                             env={**os.environ, "TZ": self.NY})
+        if out.returncode:
+            raise AssertionError(out.stderr)
+        return json.loads(out.stdout)[0]
 
 
 if __name__ == "__main__":

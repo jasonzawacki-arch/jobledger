@@ -327,7 +327,7 @@ class Interviews(unittest.TestCase):
         g = t.add_interview(j["id"], {"starts_at": "2027-01-18T14:30", "minutes": 45, "label": "Phone screen", "place": "https://meet.example/x"})
         iv = g["interviews"][0]
         self.assertEqual((iv["starts_at"], iv["minutes"], iv["label"], iv["past"]), ("2027-01-18T14:30", 45, "Phone screen", False))
-        self.assertIn("dates=20270118T143000%2F20270118T151500", iv["calendar_link"])
+        self.assertIn("dates=20270118T143000Z%2F20270118T151500Z", iv["calendar_link"])  # UTC, the same instants as the .ics
         self.assertIn("Phone screen scheduled for Mon Jan 18, 2:30 PM.", [e["text"] for e in g["events"]])
         self.assertEqual(g["next_interview"], "2027-01-18T14:30")
         self.assertEqual(t.list_jobs()[0]["next_interview"], "2027-01-18T14:30")

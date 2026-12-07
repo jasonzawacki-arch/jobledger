@@ -89,9 +89,17 @@ def _fold(line: str) -> str:
     return "\r\n ".join(out)
 
 
-def _interview_times(iv: dict) -> tuple[dt.datetime, dt.datetime]:
+def _interview_times(iv: dict, tz: Optional[dt.tzinfo] = None) -> tuple[str, str]:
+    """An interview's start and end as calendar stamps. With a zone, both are UTC instants (a trailing Z): the
+    typed wall-clock time is read in that zone with fold=0, so a time in the spring gap moves forward by the
+    gap and a time in the autumn repeat is its first occurrence, and the end is the start plus the minutes of
+    real time, so the event keeps its length across a change. Without a zone they stay wall-clock ("floating").
+    The twin of interviewLink in src/engine/local.ts; change the two together."""
     start = dt.datetime.fromisoformat(iv["starts_at"])
-    return start, start + dt.timedelta(minutes=iv["minutes"])
+    if tz is None:
+        return f"{start:%Y%m%dT%H%M%S}", f"{start + dt.timedelta(minutes=iv['minutes']):%Y%m%dT%H%M%S}"
+    at = start.replace(tzinfo=tz).astimezone(dt.timezone.utc)
+    return f"{at:%Y%m%dT%H%M%SZ}", f"{at + dt.timedelta(minutes=iv['minutes']):%Y%m%dT%H%M%SZ}"
 
 
 def interview_summary(iv: dict, job: dict) -> str:
@@ -109,9 +117,9 @@ def interview_details(iv: dict, job: dict) -> str:
     return "\n".join(lines)
 
 
-def interview_link(iv: dict, job: dict) -> str:
-    start, end = _interview_times(iv)
-    q = {"action": "TEMPLATE", "text": interview_summary(iv, job), "dates": f"{start:%Y%m%dT%H%M%S}/{end:%Y%m%dT%H%M%S}",
+def interview_link(iv: dict, job: dict, tz: Optional[dt.tzinfo] = None) -> str:
+    start, end = _interview_times(iv, tz)
+    q = {"action": "TEMPLATE", "text": interview_summary(iv, job), "dates": f"{start}/{end}",
          "details": interview_details(iv, job)}
     if iv.get("place"):
         q["location"] = iv["place"]
@@ -142,10 +150,10 @@ def ics(jobs: Iterable[dict], stamp: float, interviews: Iterable[dict] = (), tz:
                   "BEGIN:VALARM", "ACTION:DISPLAY", f"DESCRIPTION:{_esc(summary(j))}", "TRIGGER:-PT0M", "END:VALARM",
                   "END:VEVENT"]
     for iv in interviews:
-        start, end = _interview_times(iv)
+        start, end = _interview_times(iv, tz)
         job = {"company": iv["company"], "title": iv["title"], "url": iv.get("url", "")}
         lines += ["BEGIN:VEVENT", f"UID:jobledger-interview-{iv['id']}@jobledger.local", f"DTSTAMP:{now}",
-                  f"DTSTART:{_stamp(start, tz)}", f"DTEND:{_stamp(end, tz)}",
+                  f"DTSTART:{start}", f"DTEND:{end}",
                   f"SUMMARY:{_esc(interview_summary(iv, job))}", f"DESCRIPTION:{_esc(interview_details(iv, job))}"]
         if iv.get("place"):
             lines.append(f"LOCATION:{_esc(iv['place'])}")

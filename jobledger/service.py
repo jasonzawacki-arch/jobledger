@@ -288,7 +288,7 @@ class Tracker:
 
     def _interview_view(self, r: dict, job: dict) -> dict:
         r["past"] = dt.datetime.fromisoformat(r["starts_at"]) + dt.timedelta(minutes=r["minutes"]) < self._now_local()
-        r["calendar_link"] = reminders.interview_link(r, job)
+        r["calendar_link"] = reminders.interview_link(r, job, self.tz)
         return r
 
     @staticmethod
@@ -347,7 +347,7 @@ class Tracker:
             if dt.datetime.fromisoformat(r["starts_at"]) + dt.timedelta(minutes=r["minutes"]) < now:
                 continue
             job = {"company": r["company"], "title": r["title"], "url": r["url"], "contacts": []}
-            r["calendar_link"] = reminders.interview_link(r, job)
+            r["calendar_link"] = reminders.interview_link(r, job, self.tz)
             out.append(r)
         return out
 
