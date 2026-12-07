@@ -781,7 +781,7 @@ function dataView(): string {
       ${MODE === 'phone' || MODE === 'play' ? `<p class="hint keep-hint">${dataKept() ? 'Your data is protected from automatic clean-up.' : 'Your browser may clear this data if the phone runs low on space. Export a backup now and then.'}</p>` : ''}
       <div class="btns"><button class="btn" data-export-csv>Export CSV</button><button class="btn" data-backup>Download backup (JSON)</button>${backupFacts ? '<button class="btn" data-copy-backup>Copy summary</button>' : ''}</div>
       <h3>Follow-up reminders</h3>
-      <p class="hint" style="margin:0">One calendar file with a 9:00 AM event and alert for every open job's follow-up (your date, or the day its idle nudge fires). Import it into Google Calendar on the web, Outlook or Apple Calendar so reminders reach you while JobLedger is closed. Importing again updates events in calendars that support it.</p>
+      <p class="hint" style="margin:0">One calendar file with a 9:00 AM event and alert for every open job's follow-up (your date, or the day its idle nudge fires). Import it into your calendar app on the web, Outlook or Apple Calendar so reminders reach you while JobLedger is closed. Importing again updates events in calendars that support it.</p>
       <div class="btns"><button class="btn" data-ics-all>Download all follow-ups (.ics)</button></div>
       <h3>Import from a spreadsheet</h3>
       <p class="hint" style="margin:0">A CSV with company and title columns. Optional columns: location, pay, url, posted_on, stage, status, follow_up_on. Your own export works too.</p>
