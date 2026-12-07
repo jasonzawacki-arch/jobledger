@@ -416,8 +416,8 @@ function contactsPanel(j: Job): string {
   }).join('');
   return `<section class="panel"><h3>People</h3>${list || '<div class="empty">Add the recruiter or hiring manager so you can find them later.</div>'}
     ${S.duplicateContact ? `<p class="err contact-duplicate" role="alert">Already added: ${esc(S.duplicateContact.name)} <button class="btn" type="button" data-contact-open="${S.duplicateContact.id}">Open</button></p>` : ''}
-    <form data-contact-form class="grid2"><label class="f">Name<input name="name" required maxlength="120"></label><label class="f">Role<input name="role" maxlength="120" placeholder="Recruiter"></label>
-      <label class="f">Email<input name="email" type="email" maxlength="200"></label><label class="f">Last contacted<input name="last_contacted_on" type="date"></label>
+    <form data-contact-form class="grid2"><label class="f">Name<input name="name" required maxlength="120" autocapitalize="words" autocomplete="off" enterkeyhint="next"></label><label class="f">Role<input name="role" maxlength="120" placeholder="Recruiter" autocapitalize="words" autocomplete="off" enterkeyhint="next"></label>
+      <label class="f">Email<input name="email" type="email" maxlength="200" inputmode="email" autocapitalize="none" autocomplete="off" spellcheck="false" enterkeyhint="done"></label><label class="f">Last contacted<input name="last_contacted_on" type="date"></label>
       <div class="btns" style="grid-column:1/-1"><button class="btn pri" type="submit">Add person</button></div></form></section>`;
 }
 function interviewsPanel(j: Job): string {

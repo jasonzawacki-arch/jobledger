@@ -81,8 +81,16 @@ class ContactRow(unittest.TestCase):
     """The row as the job view actually draws it. It reuses tests/test_ui.py's browser harness (one
     Playwright setup for the run, not a second one) without inheriting its test methods."""
 
-    setUpClass = UI.setUpClass
-    tearDownClass = UI.tearDownClass
+    # UI's class hooks are re-run against this class (`__func__`), so the browser lands on ContactRow
+    # itself; reusing the bound UI.setUpClass stored it on UI and left ContactRow.browser unset.
+    @classmethod
+    def setUpClass(cls):
+        UI.setUpClass.__func__(cls)
+
+    @classmethod
+    def tearDownClass(cls):
+        UI.tearDownClass.__func__(cls)
+
     setUp = UI.setUp
     tearDown = UI.tearDown
     page = UI.page
@@ -142,4 +150,29 @@ class ContactRow(unittest.TestCase):
         for name, day in cases:
             self.assertEqual(rows[name]["title"], exact_day(day), name)
             self.assertGreaterEqual(rows[name]["size"], 13, name)
+        self.assertEqual(self.errors, [])
+
+    def test_contact_form_keyboard_hints_and_enter_from_email_submits(self):
+        # Issue #1069: the People form's fields tell the phone keyboard what to do, the same way the
+        # job form does (Issue #444). Name and Role start capitalised and Enter reads as Next; Email
+        # keeps an email keyboard with no capitals or spellcheck and Enter reads as Done.
+        pg = self.page()
+        self.add(pg, "Hints Co", "Analyst")
+        pg.click(".card >> text=Hints Co")
+        pg.wait_for_selector("[data-contact-form]")
+        hints = pg.evaluate("""() => Object.fromEntries(['name', 'role', 'email'].map((n) => {
+            const el = document.querySelector(`[data-contact-form] input[name=${n}]`);
+            return [n, { cap: el.getAttribute('autocapitalize'), ac: el.getAttribute('autocomplete'),
+                         enter: el.getAttribute('enterkeyhint'), mode: el.getAttribute('inputmode'),
+                         spell: el.getAttribute('spellcheck') }];
+        }))""")
+        for n in ("name", "role"):
+            self.assertEqual(hints[n], {"cap": "words", "ac": "off", "enter": "next", "mode": None, "spell": None}, n)
+        self.assertEqual(hints["email"], {"cap": "none", "ac": "off", "enter": "done", "mode": "email", "spell": "false"})
+        # Enter in the Email field submits the form, the same as the Add person button
+        pg.fill("[data-contact-form] input[name=name]", "Enter Person")
+        pg.fill("[data-contact-form] input[name=email]", "enter@example.com")
+        pg.press("[data-contact-form] input[name=email]", "Enter")
+        pg.wait_for_function(
+            "() => [...document.querySelectorAll('[data-contact-row] b')].some((e) => e.textContent === 'Enter Person')")
         self.assertEqual(self.errors, [])
