@@ -263,7 +263,8 @@ a.btn:not(.job-link) { color: var(--ink); } a.btn { display: inline-flex; align-
 .inline { display: flex; gap: 8px; align-items: stretch; }
 .inline input { flex: 1; }
 .inline .btn { white-space: nowrap; }
-.fu.past { opacity: 0.6; }
+/* A past interview reads quieter through its text colour, not opacity: opacity 0.6 blended the mute text down to 2.5:1 (light) and 3.4:1 (dark), below 4.5:1 (#1305). */
+.fu.past > span { color: var(--mute); }
 .weeks { display: grid; grid-template-columns: repeat(8, 1fr); gap: 6px; align-items: end; height: 150px; padding-top: 4px; }
 .wk { display: flex; flex-direction: column; justify-content: flex-end; align-items: center; height: 100%; gap: 4px; min-width: 0; }
 .wk span { width: 100%; max-width: 34px; min-height: 2px; background: var(--accent); border-radius: 6px 6px 2px 2px; opacity: 0.85; }

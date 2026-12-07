@@ -23,7 +23,7 @@ Status: DRAFT for Jason's review. Codifies the interface that exists (TypeScript
 - **Phone text floor.** Labels at least 12 px, hints at least 13 px (SPEC U-3). The board hint text must describe the interaction the device actually has.
 - **Empty and error states** already set the bar: first-run empty state with a next action, per-column and per-panel empties with guidance, search-no-results with the query echoed and a Clear action, inline form errors with `role="alert"`, a specific actionable save-failure toast, restore behind a two-step confirm that names the job count.
 - **Accessibility to protect** (SPEC U-4): ARIA tablist and roles, `aria-pressed` stage steps, labelled icon buttons, live-region toasts, `focus-visible`, reduced motion and reduced transparency. A TalkBack pass on the board and job views is part of on-device QA.
-- **Copy honesty.** Matching claims use the eval number as measured (80% match accuracy, zero false matches, held-out) or nothing; no "AI-powered" language. Local-first wording: data stays on the phone, optional sync goes to the user's own Drive.
+- **Copy honesty.** Matching claims use the eval number as measured (80% match accuracy, zero false matches, held-out) or nothing; no "AI-powered" language. Local-first wording: data stays on the phone. v1 is file-only, so the JSON backup the user saves and restores is the cross-device path.
 - Free tier is generous and honest; the one-time Pro price and the free limit are stated plainly.
 
 ## 3. Wow criteria
@@ -44,13 +44,13 @@ Status: DRAFT for Jason's review. Codifies the interface that exists (TypeScript
 
 From `docs/SPEC.md` section 4 (UX design review of the core flows) and README:
 
-**Board** (stage strip with counts, five columns Saved/Applied/Screen/Interview/Offer, closed-jobs toggle, search), **Add job** (inline form, Company and Title required, paste posting), **Job view** (stage track, contacts and "Contacted today", follow-up date, interviews, prep checklist, resume match Match/Partial/Gap, email draft), **Pulse** (everything due in one list, analytics), **Data tab** (backup/restore with two-step confirm, optional Drive sync), first-run empty state. Play-build additions: touch stage move, share-intent add, Pro purchase (BRIEF.md, SPEC.md section 6).
+**Board** (stage strip with counts, five columns Saved/Applied/Screen/Interview/Offer, closed-jobs toggle, search), **Add job** (inline form, Company and Title required, paste posting), **Job view** (stage track, contacts and "Contacted today", follow-up date, interviews, prep checklist, resume match Match/Partial/Gap, email draft), **Pulse** (everything due in one list, analytics), **Data tab** (backup/restore with two-step confirm), first-run empty state. Play-build additions: touch stage move, share-intent add, Pro purchase (BRIEF.md, SPEC.md section 6).
 
 ## 5. Off-limits
 
 - No resume builder, job-board aggregation, auto-apply, accounts or cloud on our servers, team features, or subscriptions (`docs/SPEC.md` section 3 out of scope; `BRIEF.md`).
 - No inflated matching claims and no "AI-powered" language; quote the eval (80%, zero false matches, held-out) as measured or not at all (`BRIEF.md` copy rules).
-- Drive sync is never load-bearing; the demo/no-sync build stays fully usable (`BRIEF.md`).
+- No cloud sync in v1 (decision log, 2026-12-02): file backup and restore is the only cross-device path. The app never depends on a sync service (`BRIEF.md`).
 - Drag-and-drop is never the only way to move a job (`docs/SPEC.md` A-2, Req. 9).
 - No haptics on passive reading surfaces (`docs/SPEC.md` haptics addendum H-4).
 - Do not regress the accessibility features listed in SPEC U-4 in the Capacitor port.
