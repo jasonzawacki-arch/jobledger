@@ -13,10 +13,7 @@ SHOTS = os.environ.get("JL_SHOTS")
 # the day the row is read on, so their boundaries can be proven without a browser — via the same
 # tools/ts_eval harness tests/test_engine_parity.py uses to drive a TypeScript helper from Python.
 NODE = shutil.which("node")
-try:
-    from playwright.sync_api import sync_playwright
-except ImportError:  # pragma: no cover
-    sync_playwright = None
+from tests._browser import browser_required, sync_playwright
 
 from tests.test_api import Server
 
@@ -106,7 +103,7 @@ class ContactedAgoHelper(unittest.TestCase):
         self.assertIsNone(got[1])
 
 
-@unittest.skipUnless(sync_playwright and DIST.exists(), "needs playwright and `npm run build`")
+@browser_required(DIST)
 class UI(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

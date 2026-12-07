@@ -9,10 +9,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 APP = ROOT / "dist" / "app"
 SW = ROOT / "src" / "pwa" / "sw-phone.js"
-try:
-    from playwright.sync_api import sync_playwright
-except ImportError:  # pragma: no cover
-    sync_playwright = None
+from tests._browser import browser_required, sync_playwright
 
 from jobledger.db import Database
 from jobledger.service import Tracker
@@ -141,7 +138,7 @@ class ServiceWorkerInstall(unittest.TestCase):
         self.assertFalse(out["oldCacheKept"])  # activate deletes the previous version's cache
 
 
-@unittest.skipUnless(sync_playwright and (APP / "index.html").exists(), "needs playwright and `npm run build`")
+@browser_required(APP / "index.html")
 class Phone(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -936,7 +933,7 @@ class Phone(unittest.TestCase):
         self.assertEqual(self.errors, [])
 
 
-@unittest.skipUnless(sync_playwright and (ROOT / "dist" / "preview.html").exists(), "needs playwright and the preview build")
+@browser_required(ROOT / "dist" / "preview.html")
 class Demo(unittest.TestCase):
     def test_demo_runs_from_a_single_file(self):
         html = (ROOT / "dist" / "preview.html").read_text()
