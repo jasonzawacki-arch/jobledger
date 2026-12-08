@@ -38,7 +38,7 @@ THEMES = {
 # A text rule that is not listed here is not checked; the list is the board's readable text, not every rule.
 # .movebtn is left out: its glyph is set at 18px, which is outside the under-18px gate.
 TEXT = [
-    ("body", "--ink", ("--bg",)),
+    ("body", "--ink", ("--bg", "--panel")),
     (".card", "--ink", ("--panel",)),
     (".hint", "--mute", ("--bg", "--panel")),
     ("label.f", "--mute", ("--panel",)),
