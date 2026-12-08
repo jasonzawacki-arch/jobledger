@@ -196,7 +196,7 @@ mark { background: var(--accent-soft); color: var(--ink); border-radius: 4px; pa
   .linkbtn { min-height: 48px; min-width: 48px; display: inline-flex; align-items: center; }
   .strip div[data-jump] { min-height: 48px; min-width: 48px; }
   #gsc { min-height: 48px; min-width: 48px; }
-  input, select, textarea { min-height: 48px; }
+  input:not([type="checkbox"]), select, textarea { min-height: 48px; }
   /* Issue #140 (DESIGN W4): the board is one stage at a time at phone widths — the stage strip
      above is its switch, and the pressed entry is marked with aria-pressed — so the board never
      scrolls sideways. A search shows every stage stacked instead: a match can sit in any column
