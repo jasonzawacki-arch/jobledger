@@ -865,9 +865,28 @@ function render(): void {
 }
 
 /* ---------- actions */
+/* Issue #512: the browser picks a theme-color meta by the OS setting, not by the in-app theme,
+   so a manual choice has to rewrite both metas' live content to the surface that theme paints.
+   The value is read from the --bg token in src/style.css, so no colour is repeated here; the
+   template ships the two defaults, one per OS setting, and 'System' hands each meta its own back. */
+function themeSurface(theme: 'light' | 'dark'): string {
+  const root = document.documentElement;
+  const was = root.getAttribute('data-theme');
+  root.setAttribute('data-theme', theme);
+  const bg = getComputedStyle(root).getPropertyValue('--bg').trim();
+  if (was === null) root.removeAttribute('data-theme'); else root.setAttribute('data-theme', was);
+  return bg;
+}
+function syncThemeColor(choice: string): void {
+  document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]').forEach((m) => {
+    const media = m.getAttribute('media') || '';
+    m.content = themeSurface(choice === 'light' || choice === 'dark' ? choice : media.includes('dark') ? 'dark' : 'light');
+  });
+}
 function applyTheme(t: string): void {
   if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
   else document.documentElement.removeAttribute('data-theme');
+  syncThemeColor(t);
 }
 async function open(id: number): Promise<void> {
   focusView();

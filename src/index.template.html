@@ -4,7 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<meta name="theme-color" content="#3b4fe0">
+<!-- Issue #512: one theme-color per OS setting, each the flat --bg surface of that theme, so the
+     Android status bar and installed-app title bar follow the page instead of holding one indigo
+     bar over a dark app. An explicit in-app choice rewrites both metas in src/app.ts (the browser
+     picks a meta by the OS setting, not by data-theme). -->
+<meta name="theme-color" content="#e9edf4" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0c111b" media="(prefers-color-scheme: dark)">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon-192.png">
 <title>JobLedger</title>

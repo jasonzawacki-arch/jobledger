@@ -45,6 +45,10 @@ SIZE = """(sel) => {
   const r = el.getBoundingClientRect();
   return [r.width, r.height];
 }"""
+# Issue #512: the two theme-color metas as {media: content}. A browser picks a meta by the OS
+# setting, not by data-theme, so the in-app pick rewrites both.
+THEME_COLORS = """() => [...document.querySelectorAll('meta[name="theme-color"]')]
+  .map((m) => ({media: m.getAttribute('media') || '', content: m.content}))"""
 
 
 def utc_stamp(pg, y, mo, d, h, mi):
@@ -228,6 +232,10 @@ class UI(unittest.TestCase):
             w, h = box
             self.assertGreaterEqual(h, 48, "%s height on %s" % (sel, where))
             self.assertGreaterEqual(w, 48, "%s width on %s" % (sel, where))
+
+    def theme_colors(self, pg):
+        """Issue #512: the theme-color metas as {media: content}."""
+        return {m["media"]: m["content"] for m in pg.evaluate(THEME_COLORS)}
 
     def test_add_move_note_close_delete(self):
         pg = self.page()
@@ -1238,6 +1246,40 @@ class UI(unittest.TestCase):
         self.assertEqual(bg, "#0c111b")
         pg.click("[data-view=data]"); pg.select_option("[data-theme]", "light")
         self.assertEqual(pg.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--bg').trim()"), "#e9edf4")
+
+    def test_theme_color_metas_follow_the_theme(self):
+        # Issue #512: a static indigo theme-color held the Android status bar and the installed-app
+        # title bar light over a dark app. There are now two metas, one per OS setting, each the
+        # flat --bg surface of its theme; the in-app pick rewrites both (a browser picks a meta by
+        # the OS setting, not by data-theme), and System hands each meta its own theme back.
+        pg = self.page(scheme="light")
+        light_bg = pg.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--bg').trim()")
+        dark_bg = pg.evaluate("""() => {
+          const r = document.documentElement;
+          r.setAttribute('data-theme', 'dark');
+          const v = getComputedStyle(r).getPropertyValue('--bg').trim();
+          r.removeAttribute('data-theme');
+          return v;
+        }""")
+        self.assertNotEqual(light_bg, dark_bg, "the two themes must paint different surfaces")
+        # both metas exist, each naming its own OS setting and that theme's flat surface
+        self.assertEqual(self.theme_colors(pg),
+                         {"(prefers-color-scheme: light)": light_bg,
+                          "(prefers-color-scheme: dark)": dark_bg})
+        self.assertEqual(len(pg.evaluate(THEME_COLORS)), 2, "exactly one meta per OS setting")
+        # a manual pick rewrites the live content of both, whichever way it goes
+        pg.click("[data-view=data]")
+        pg.select_option("select[data-theme]", "dark")  # <html> carries data-theme too once a theme is picked
+        self.assertEqual([m["content"] for m in pg.evaluate(THEME_COLORS)], [dark_bg, dark_bg])
+        pg.select_option("select[data-theme]", "light")
+        self.assertEqual([m["content"] for m in pg.evaluate(THEME_COLORS)], [light_bg, light_bg])
+        # System removes data-theme and gives each meta its own theme's surface back
+        pg.select_option("select[data-theme]", "system")
+        self.assertEqual(pg.get_attribute("html", "data-theme"), None)
+        self.assertEqual(self.theme_colors(pg),
+                         {"(prefers-color-scheme: light)": light_bg,
+                          "(prefers-color-scheme: dark)": dark_bg})
+        self.assertEqual(self.errors, [])
 
     def test_token_gate(self):
         self.s.stop()
