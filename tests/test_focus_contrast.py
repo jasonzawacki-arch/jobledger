@@ -14,7 +14,7 @@ CSS = (Path(__file__).resolve().parents[1] / "src" / "style.css").read_text(enco
 # Every control issue #75 names: each must ring under the shared :focus-visible rule.
 FOCUS_TARGETS = (
     ".cardbody", ".card", ".step", ".menui", ".movebtn", ".tab", ".strip div",
-    ".linkbtn", ".update-dismiss",
+    ".linkbtn", ".update-dismiss", ".corrupt-dismiss",
 )
 
 # Surfaces the two contrast blocks must outline, and the controls that must keep a border.

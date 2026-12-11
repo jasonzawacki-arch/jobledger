@@ -52,6 +52,7 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outlin
 h1, h2, h3 { font-family: var(--display); margin: 0; letter-spacing: -0.015em; text-wrap: balance; }
 .mono { font-family: var(--mono); font-size: 11.5px; letter-spacing: 0.04em; text-transform: uppercase; }
 .mute { color: var(--mute); }
+.close-label { font-size: 13px; } /* #1163: the job view's "Close as:" label, moved out of an inline style */
 
 .top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px; padding-block: 20px 14px; }
 .brand { display: flex; align-items: center; gap: 10px; font-family: var(--display); font-weight: 800; font-size: 22px; letter-spacing: -0.02em; }
@@ -179,6 +180,7 @@ mark { background: var(--accent-soft); color: var(--ink); border-radius: 4px; pa
 .fu:first-of-type { border-top: 0; }
 .toast { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom, 0px)); transform: translate(-50%, 20px); background: var(--ink); color: var(--bg); padding: 9px 16px; border-radius: 10px; font-size: 14px; opacity: 0; pointer-events: none; transition: opacity 0.2s, transform 0.2s; max-width: calc(100% - 32px); }
 .toast.on { opacity: 1; transform: translate(-50%, 0); }
+.toast.act.on { pointer-events: auto; } /* Issue #446: a toast with a button can be reached and held */
 @media (max-width: 560px) { .strip div { flex-direction: column-reverse; align-items: flex-start; gap: 0; padding: 6px 7px 7px; } .hero h2 { font-size: 23px; }
   /* Req. 12 (U-1) + Issue #67: every primary control reaches the 48px phone floor for both
      height AND width at phone widths only — desktop/server UI above 560px is untouched.
@@ -191,11 +193,11 @@ mark { background: var(--accent-soft); color: var(--ink); border-radius: 4px; pa
   .menui { min-height: 48px; min-width: 48px; }
   .step { min-height: 48px; min-width: 48px; padding-block: 8px; }
   .back { min-height: 48px; min-width: 48px; display: inline-flex; align-items: center; }
-  .update-dismiss { min-height: 48px; min-width: 48px; display: inline-flex; align-items: center; justify-content: center; }
+  .update-dismiss, .corrupt-dismiss { min-height: 48px; min-width: 48px; display: inline-flex; align-items: center; justify-content: center; }
   .linkbtn { min-height: 48px; min-width: 48px; display: inline-flex; align-items: center; }
   .strip div[data-jump] { min-height: 48px; min-width: 48px; }
   #gsc { min-height: 48px; min-width: 48px; }
-  input, select, textarea { min-height: 48px; }
+  input:not([type="checkbox"]), select, textarea { min-height: 48px; }
   /* Issue #140 (DESIGN W4): the board is one stage at a time at phone widths — the stage strip
      above is its switch, and the pressed entry is marked with aria-pressed — so the board never
      scrolls sideways. A search shows every stage stacked instead: a match can sit in any column
@@ -236,6 +238,10 @@ textarea { resize: vertical; min-height: 84px; }
 .update-banner { background: var(--accent-soft); color: var(--ink); margin: 0 0 10px; justify-content: flex-start; }
 .update-banner .update-actions { display: flex; gap: 8px; align-items: center; margin-left: auto; flex-wrap: wrap; }
 .update-banner .update-dismiss { background: none; border: 0; color: inherit; font: inherit; font-size: 17px; line-height: 1; padding: 4px 6px; cursor: pointer; border-radius: 8px; }
+/* Issue #49: the backup reminder uses the same layout and accent palette as the update prompt. */
+.backup-banner { background: var(--accent-soft); color: var(--ink); margin: 0 0 10px; justify-content: flex-start; }
+.backup-banner .backup-actions { display: flex; gap: 8px; align-items: center; margin-left: auto; flex-wrap: wrap; }
+.backup-banner .update-dismiss { background: none; border: 0; color: inherit; font: inherit; font-size: 17px; line-height: 1; padding: 4px 6px; cursor: pointer; border-radius: 8px; }
 /* Issue #109: the saved data could not be read — one line, with the copy kept aside offered back. */
 .corrupt-banner { background: var(--warn-soft); color: var(--warn); margin: 0 0 10px; justify-content: flex-start; }
 .corrupt-banner .corrupt-actions { display: flex; gap: 8px; align-items: center; margin-left: auto; flex-wrap: wrap; }
@@ -263,7 +269,8 @@ a.btn:not(.job-link) { color: var(--ink); } a.btn { display: inline-flex; align-
 .inline { display: flex; gap: 8px; align-items: stretch; }
 .inline input { flex: 1; }
 .inline .btn { white-space: nowrap; }
-.fu.past { opacity: 0.6; }
+/* A past interview reads quieter through its text colour, not opacity: opacity 0.6 blended the mute text down to 2.5:1 (light) and 3.4:1 (dark), below 4.5:1 (#1305). */
+.fu.past > span { color: var(--mute); }
 .weeks { display: grid; grid-template-columns: repeat(8, 1fr); gap: 6px; align-items: end; height: 150px; padding-top: 4px; }
 .wk { display: flex; flex-direction: column; justify-content: flex-end; align-items: center; height: 100%; gap: 4px; min-width: 0; }
 .wk span { width: 100%; max-width: 34px; min-height: 2px; background: var(--accent); border-radius: 6px 6px 2px 2px; opacity: 0.85; }
@@ -362,4 +369,15 @@ a.btn:not(.job-link) { color: var(--ink); } a.btn { display: inline-flex; align-
   .update-dismiss:focus-visible, .corrupt-dismiss:focus-visible,
   button:focus-visible, a:focus-visible,
   input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+}
+
+@media print {
+  /* Job view prints as a page: the tab bar, action buttons, forms, toast and update banner are
+     screen-only. Ink on paper uses the same tokens as the screen (no print-only colours), with
+     the surface fills and shadows dropped so a dark panel does not print as a grey block. */
+  .tabs, .btn, .btns, button, form, .toast, .update-banner { display: none !important; }
+  body, .panel, .hero, .tile { background: var(--panel) !important; color: var(--ink) !important; box-shadow: none !important; }
+  .panel, .hero, .tile { border: 1px solid var(--line) !important; }
+  /* A timeline row never splits across a page. */
+  .tl li { break-inside: avoid; page-break-inside: avoid; }
 }

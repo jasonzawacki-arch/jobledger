@@ -3,6 +3,7 @@
 import { Engine, install } from './local';
 import { load, save } from './store';
 import { Tracker, startSync } from './phone-sync';
+import { serverBase } from './server-address';
 
 const SERVER_KEY = 'jobledger.server';
 const w = window as unknown as { __JL_MODE__: string; __JL_REMOTE__?: string };
@@ -46,11 +47,7 @@ if (remote) {
 
 /** Checks that a JobLedger server answers at this address, then uses it from now on (after a reload). */
 export async function connectServer(address: string): Promise<void> {
-  let url: URL;
-  try { url = new URL(address.trim()); } catch { throw new Error('Enter the full address, starting with https://'); }
-  const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
-  if (url.protocol !== 'https:' && !(local && url.protocol === 'http:')) throw new Error('The address must start with https://, which Tailscale or your cloud host provides.');
-  const base = url.origin + url.pathname.replace(/\/+$/, '');
+  const base = serverBase(address);
   let ok = false;
   try {
     const r = await realFetch(base + '/api/health', { cache: 'no-store' });
@@ -58,7 +55,9 @@ export async function connectServer(address: string): Promise<void> {
     ok = r.ok && j.ok === true;
   } catch { ok = false; }
   if (!ok) throw new Error(`No JobLedger server answered at ${base}. Check that it is running with JL_TOKEN set and with JL_ORIGINS=${location.origin}, and that this phone can reach it.`);
-  localStorage.setItem(SERVER_KEY, base);
+  try { localStorage.setItem(SERVER_KEY, base); } catch {
+    throw new Error('This phone could not save the server address. Free some space or allow site data, then try again.');
+  }
 }
 /** Goes back to keeping data on the phone. Nothing on the server or the phone is deleted. */
 export function useThisPhone(): void {

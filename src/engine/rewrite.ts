@@ -5,23 +5,36 @@
 export const SYSTEM =
   'You reword one line from a person\'s resume so it reads more clearly for one job requirement. ' +
   'Rules: use only facts already in the line. Do not add numbers, tools, technologies, employers, titles, results or years. ' +
-  "Do not make the work sound bigger than it was. Keep any note such as '(side project)'. Keep it to one sentence, at most 35 words. " +
+  "Do not make the work sound bigger than it was. Keep every number and any note such as '(side project)'. " +
+  'Keep it to one sentence, at most 35 words. ' +
   'If the line cannot be improved, return it unchanged. Reply with the sentence only.';
 export const DEFAULT_MODEL = 'claude-haiku-5-5';
 
 const WORD = /[A-Za-z0-9][A-Za-z0-9+#./'-]*/g;
+const NOTE = /\([^()]*\)/g;
 const strip = (w: string): string => w.toLowerCase().replace(/^[.'\-/]+|[.'\-/]+$/g, '');
 const tokens = (s: string): Set<string> => new Set((s.match(WORD) ?? []).map(strip));
+/** Every word of the line that carries a digit: 40, 53, 1.2M, 2024. */
+const numbers = (s: string): string[] => (s.match(WORD) ?? []).filter((w) => /\d/.test(w));
 
-/** [ok, reason]: rejects suggestions that add numbers, names or tools, or that are not one plain sentence. */
+/** [ok, reason]: rejects suggestions that add numbers, names or tools, drop a note or a number, or that are not one plain sentence. */
 export function guard(source: string, rewrite: string): [boolean, string] {
   rewrite = rewrite.trim();
   if (!rewrite) return [false, 'The suggestion was empty.'];
   if (rewrite.includes('\n') || rewrite.length > Math.max(240, Math.floor(source.length * 1.6))) return [false, 'The suggestion was too long or not a single sentence.'];
+  // a note the person wrote in brackets, such as '(side project)', must survive the rewrite word for word
+  for (const note of source.match(NOTE) ?? []) {
+    if (!rewrite.includes(note)) return [false, 'The suggestion dropped a note from your line.'];
+  }
   const src = tokens(source);
+  const kept = tokens(rewrite);
+  // every number is a claim the person made; losing one changes what the line says
+  for (const w of numbers(source)) {
+    if (!kept.has(strip(w))) return [false, 'The suggestion dropped a number from your line.'];
+  }
   const words = rewrite.match(WORD) ?? [];
-  for (const w of words) {
-    if (/\d/.test(w) && !src.has(strip(w))) return [false, `The suggestion added a number or version (${w}) that is not in your line.`];
+  for (const w of numbers(rewrite)) {
+    if (!src.has(strip(w))) return [false, `The suggestion added a number or version (${w}) that is not in your line.`];
   }
   for (const w of words.slice(1)) {
     const upper = w[0] !== w[0].toLowerCase() || (w === w.toUpperCase() && w !== w.toLowerCase() && w.length > 1);

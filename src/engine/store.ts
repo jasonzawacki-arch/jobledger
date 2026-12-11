@@ -164,6 +164,10 @@ export function save(d: Data): Promise<void> {
   return pending;
 }
 
+/** When the data last changed, as this page knows it: the newest save time, read at load or set by a save.
+ * The backup reminder (Issue #49) compares it with the time of the last backup. */
+export function lastChangedAt(): number { return lastStamp; }
+
 /** Change times per record, for Google Drive sync (a second record next to the data). */
 export async function loadMeta(): Promise<Record<string, number>> {
   try {

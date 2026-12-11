@@ -1,8 +1,8 @@
 import { api, ApiError, getAiKey, getToken, setAiKey, setToken } from './api';
 import { calendarName, downloadName } from './engine/local';
-import { dataKept } from './engine/store';
+import { dataKept, lastChangedAt } from './engine/store';
 import { FREE_JOB_CAP, isPro, restoreGateMessage } from './pro';
-import { CLOSED_LABEL, Job, Match, Pulse, Rewrite, SOURCES, STAGES } from './types';
+import { CLOSED_LABEL, Interview, Job, Match, Pulse, Rewrite, SOURCES, STAGES } from './types';
 import { checkForUpdate, snoozeVersion, ReleaseInfo } from './update';
 import { calLink, contactedAgo, esc, fullDate, haptic, userTimeZone, isoDay, MONTHS_SHORT, plural, safeUrl, shortDate, tile, whenLocal } from './util';
 
@@ -39,13 +39,13 @@ interface State {
   resumeDraft: boolean;
   showClosed: boolean; form: 'add' | 'edit' | null; confirmDelete: boolean; pendingRestore: any | null; confirmErase: boolean;
   needToken: boolean; error: string; importError: string; loaded: boolean; moveMenu: number | null; boardStage: number | null;
-  rewrites: Record<string, Rewrite | 'busy'>; draft: boolean;
+  rewrites: Record<string, Rewrite | 'busy'>; draft: boolean; editInterview: number | null;
   query: string; hits: Set<number> | null; whereError: boolean;
   duplicateContact: { id: number; name: string } | null;
 }
 const S: State = {
   view: 'board', jobs: [], sel: null, detail: null, pulse: null, match: null, resume: '', resumeDraft: false, showClosed: false, form: null,
-  confirmDelete: false, pendingRestore: null, confirmErase: false, needToken: false, error: '', importError: '', loaded: false, moveMenu: null, boardStage: null, rewrites: {}, draft: false,
+  confirmDelete: false, pendingRestore: null, confirmErase: false, needToken: false, error: '', importError: '', loaded: false, moveMenu: null, boardStage: null, rewrites: {}, draft: false, editInterview: null,
   query: '', hits: null, whereError: false, duplicateContact: null,
 };
 /* ---------- Issue #76: the board's how-to hint collapses after the first card open or move ---------- */
@@ -105,18 +105,58 @@ let toastFrame: number | undefined;
    timer is cleared before the new one is armed, so no earlier call can cut a message short.
    The region is hidden while it is empty and shown in the same frame that sets its text, so
    a box with no words in it is never painted. */
-function toast(msg: string): void {
+/* Issue #446: a toast with a button (Undo) stays 6 s, and a delete toast 8 s, so a TalkBack or
+   one-handed user can reach the button. Its dismiss timer pauses while the pointer is on the toast
+   or pressing it, or focus is inside it, and resumes with the time it had left once all three let go. */
+type ToastAction = 'button' | 'delete';
+const toastHeld = { hover: false, press: false, focus: false };
+let toastLeft = 0; // ms left on the dismiss timer
+let toastRunning = false;
+let toastSince = 0; // when the running timer was last armed
+function toastPause(): void {
+  if (!toastRunning) return;
   clearTimeout(toastTimer);
+  toastRunning = false;
+  toastLeft = Math.max(0, toastLeft - (Date.now() - toastSince));
+}
+function toastResume(): void {
+  if (toastRunning || !toastEl.classList.contains('on') || Object.values(toastHeld).includes(true)) return;
+  toastRunning = true;
+  toastSince = Date.now();
+  toastTimer = window.setTimeout(() => { toastRunning = false; toastEl.classList.remove('on'); }, toastLeft);
+}
+function toastHold(why: keyof typeof toastHeld, on: boolean): void {
+  toastHeld[why] = on;
+  if (on) toastPause(); else toastResume();
+}
+toastEl.addEventListener('pointerenter', () => toastHold('hover', true));
+toastEl.addEventListener('pointerleave', () => { toastHeld.press = false; toastHold('hover', false); });
+toastEl.addEventListener('pointerdown', () => toastHold('press', true));
+toastEl.addEventListener('pointerup', () => toastHold('press', false));
+toastEl.addEventListener('pointercancel', () => toastHold('press', false));
+toastEl.addEventListener('focusin', () => toastHold('focus', true));
+toastEl.addEventListener('focusout', () => toastHold('focus', false));
+function toast(msg: string, action?: ToastAction): void {
+  clearTimeout(toastTimer);
+  toastRunning = false;
+  // A pointer or focus still resting on the box carries over to this message; nothing else does.
+  toastHeld.hover = toastEl.matches(':hover');
+  toastHeld.press = false;
+  toastHeld.focus = toastEl.contains(document.activeElement);
   if (toastFrame !== undefined) window.cancelAnimationFrame(toastFrame);
   toastEl.classList.remove('on');
+  toastEl.classList.toggle('act', action !== undefined);
   toastEl.textContent = '';
   toastFrame = window.requestAnimationFrame(() => {
     toastFrame = undefined;
     toastEl.textContent = msg;
     toastEl.classList.add('on');
-    toastTimer = window.setTimeout(() => toastEl.classList.remove('on'), Math.max(2200, msg.length * 45));
+    toastLeft = Math.max(action === 'delete' ? 8000 : action ? 6000 : 2200, msg.length * 45);
+    toastResume();
   });
 }
+// Test seam (tests/test_ui.py): no toast carries a button on main yet, so the timing tests reach toast() here.
+(window as unknown as { __jlToast: typeof toast }).__jlToast = toast;
 const active = () => S.jobs.filter((j) => !j.closed_reason);
 const closed = () => S.jobs.filter((j) => j.closed_reason);
 /** Today in the viewer's own calendar, as "YYYY-MM-DD" — the shape every date input holds. */
@@ -171,7 +211,13 @@ const BACKUP_KEY = 'jobledger.lastBackup';
 const BACKUP_JOBS_KEY = 'jobledger.lastBackup.jobs';
 const BACKUP_CONTACTS_KEY = 'jobledger.lastBackup.contacts';
 const BACKUP_FILE_KEY = 'jobledger.lastBackup.file';
+/* Issue #49: the exact moment of the last backup (ms), so a change made after it can be told apart from
+   one made before it. A backup recorded before this key existed falls back to the end of its own day. */
+const BACKUP_AT_KEY = 'jobledger.lastBackup.at';
 const BACKUP_REMINDER_DAYS = 14;
+/* Issue #49: the backup banner, once dismissed, stays hidden until this time (ms). */
+const BACKUP_BANNER_HIDE_KEY = 'jobledger.backupBanner.hideUntil';
+const BACKUP_BANNER_HIDE_DAYS = 7;
 function lastBackupOn(): string | null {
   try { return localStorage.getItem(BACKUP_KEY); } catch { return null; }
 }
@@ -200,17 +246,25 @@ function lastBackupFacts(): BackupFacts | null {
  *  the job count, the people count and the file name — never a job, a person, the resume or a
  *  token — so it is safe to paste anywhere. Before the first backup it simply says so; a date
  *  stored before the counts were kept still shows, with no made-up numbers beside it. */
+/** Issue #49: "today", "1 day ago" or "N days ago", or null when there is no date to count from. */
+function backupAgeWords(days: number | null): string | null {
+  if (days === null) return null;
+  if (days <= 0) return 'today';
+  return days === 1 ? '1 day ago' : `${days} days ago`;
+}
 function backupSummaryText(): string {
   const day = lastBackupOn();
-  if (!day || backupDaysAgo(day) === null) return 'No backup yet';
+  const ago = backupAgeWords(backupDaysAgo(day));
+  if (!day || ago === null) return 'No backup yet';
   const facts = lastBackupFacts();
   return facts
-    ? `Last backup: ${isoDay(day)} \u00b7 ${plural(facts.jobs, 'job')} \u00b7 ${plural(facts.contacts, 'person', 'people')} \u00b7 ${facts.file}`
-    : `Last backup: ${isoDay(day)}`;
+    ? `Last backup: ${ago} (${isoDay(day)}) \u00b7 ${plural(facts.jobs, 'job')} \u00b7 ${plural(facts.contacts, 'person', 'people')} \u00b7 ${facts.file}`
+    : `Last backup: ${ago} (${isoDay(day)})`;
 }
 function markBackup(file: string, jobs: number, contacts: number): void {
   try {
     localStorage.setItem(BACKUP_KEY, todayIso());
+    localStorage.setItem(BACKUP_AT_KEY, String(Date.now()));
     localStorage.setItem(BACKUP_JOBS_KEY, String(jobs));
     localStorage.setItem(BACKUP_CONTACTS_KEY, String(contacts));
     localStorage.setItem(BACKUP_FILE_KEY, file);
@@ -219,10 +273,67 @@ function markBackup(file: string, jobs: number, contacts: number): void {
 function forgetBackup(): void {
   try {
     localStorage.removeItem(BACKUP_KEY);
+    localStorage.removeItem(BACKUP_AT_KEY);
     localStorage.removeItem(BACKUP_JOBS_KEY);
     localStorage.removeItem(BACKUP_CONTACTS_KEY);
     localStorage.removeItem(BACKUP_FILE_KEY);
   } catch { /* ignore */ }
+}
+/** Issue #49: when the last backup was made, in ms. A backup from before the moment was kept counts from
+ *  the end of its own day, so a change made that same day is never taken for one after the backup. */
+function lastBackupAt(iso: string | null): number | null {
+  try {
+    const at = Number(localStorage.getItem(BACKUP_AT_KEY));
+    if (Number.isFinite(at) && at > 0) return at;
+  } catch { /* fall back to the day */ }
+  const m = iso ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso) : null;
+  return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + 1).getTime() : null;
+}
+/** Issue #49: whether the data changed after the last backup. A restore or a sync is a change too; it
+ *  never moves the backup date itself, so the reminder stays honest about what is on disk. */
+function changedSinceBackup(iso: string | null): boolean {
+  const at = lastBackupAt(iso);
+  return at !== null && lastChangedAt() > at;
+}
+/** Issue #49: "Last backup: N days ago" on the board and Pulse, once there is a backup and jobs to protect. */
+function backupAgeLine(): string {
+  const ago = MODE === 'demo' || S.jobs.length === 0 ? null : backupAgeWords(backupDaysAgo(lastBackupOn()));
+  return ago ? `<p class="hint backup-age" style="margin:0 0 8px">Last backup: ${esc(ago)}</p>` : '';
+}
+/** Issue #49: the banner shows once the backup is 14 or more days old, the phone has a job, the data
+ *  changed since that backup, and the person has not dismissed it in the last 7 days. */
+function backupBannerDue(): boolean {
+  if (MODE === 'demo' || S.needToken || S.jobs.length === 0) return false;
+  const iso = lastBackupOn();
+  const days = backupDaysAgo(iso);
+  if (days === null || days < BACKUP_REMINDER_DAYS || !changedSinceBackup(iso)) return false;
+  try { return Date.now() >= Number(localStorage.getItem(BACKUP_BANNER_HIDE_KEY) || 0); } catch { return true; }
+}
+/* Issue #49: a slim, non-blocking reminder above the view, placed like the update prompt. It never
+   blocks a control, and "Dismiss" hides it for 7 days. The Data tab button uses the tab's own data-view. */
+function renderBackupBanner(): void {
+  let el = document.getElementById('backup-banner');
+  if (!backupBannerDue()) { el?.remove(); return; }
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'backup-banner';
+    el.addEventListener('click', (ev) => {
+      const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-backup-hide]');
+      if (!t) return;
+      try { localStorage.setItem(BACKUP_BANNER_HIDE_KEY, String(Date.now() + BACKUP_BANNER_HIDE_DAYS * 86400000)); } catch { /* ignore */ }
+      renderBackupBanner();
+      focusView();
+    });
+    const wrap = document.querySelector('.wrap');
+    const main = document.getElementById('view');
+    if (wrap && main) wrap.insertBefore(el, main); else document.body.prepend(el);
+  }
+  const html = `<span>Your last backup was ${esc(backupAgeWords(backupDaysAgo(lastBackupOn())) ?? '')}, and your jobs have changed since. Download a backup to keep them safe.</span>`
+    + `<span class="backup-actions"><button class="btn" type="button" data-view="data">Data tab</button>`
+    + `<button class="update-dismiss" type="button" data-backup-hide aria-label="Hide this reminder for 7 days">×</button></span>`;
+  el.className = 'banner backup-banner';
+  el.setAttribute('role', 'status');
+  if (el.innerHTML !== html) el.innerHTML = html;  // unchanged text is not re-set, so a live region does not re-announce it
 }
 
 async function guard<T>(fn: () => Promise<T>): Promise<T | undefined> {
@@ -289,7 +400,11 @@ function renderStrip(): void {
   // Req. 12 (U-2) + Issue #140: at phone widths the strip is the board's stage switch, and
   // aria-pressed marks the stage on screen (data-jump handled in the click/keydown listeners below).
   const cur = boardStageNow();
-  stripEl.innerHTML = STAGES.map((n, i) => `<div style="--c:${stColor(i)}" data-jump="${i}" role="button" tabindex="0" aria-pressed="${cur === i}" aria-label="Show the ${n} column"><span>${n}</span><b>${active().filter((j) => j.stage === i).length}</b></div>`).join('');
+  // Issue #1029: the name carries the same count the tile shows ("Applied, 3 jobs").
+  stripEl.innerHTML = STAGES.map((n, i) => {
+    const count = active().filter((j) => j.stage === i).length;
+    return `<div style="--c:${stColor(i)}" data-jump="${i}" role="button" tabindex="0" aria-pressed="${cur === i}" aria-label="${n}, ${plural(count, 'job')}"><span>${n}</span><b>${count}</b></div>`;
+  }).join('');
 }
 // Req. 12 (U-2): scroll the board's stage column into view; a no-op when the board
 // is not on screen or all columns already fit (wide layouts).
@@ -311,6 +426,7 @@ function selectStage(i: number): void {
 }
 function card(j: Job, draggable: boolean): string {
   const tag = j.closed_reason ? `<span class="pill">${CLOSED_LABEL[j.closed_reason]}</span>`
+    : j.reply_label ? `<span class="pill warn">${esc(j.reply_label)}</span>`
     : j.next_interview ? `<span class="pill good" title="Next interview">${esc(whenLocal(j.next_interview))}</span>`
     : j.follow_up_due ? '<span class="pill warn">Follow-up due</span>' : '';
   const body = `<button class="cardbody" data-open="${j.id}" aria-label="Open ${esc(j.company)}, ${esc(j.title)}"><span class="ch">${tile(j.company, j.id)}<span><b>${esc(j.company)}</b><small>${esc(j.title)}</small></span></span>
@@ -388,7 +504,7 @@ function board(): string {
   const proHint = BUILD === 'play' && !isPro() ? `<span class="hint mono pro-hint" role="status">Free tier: ${S.jobs.length}/${FREE_JOB_CAP} applications</span>` : '';
   // Issue #76: hide the how-to paragraph once the user has opened or moved a card at least once.
   const howTo = hintSeen() ? '' : `<p class="hint board-hint">${TOUCH ? 'Tap a stage above to switch to it, tap a card to open it, or use its Move button to change stage.' : 'Drag a card to another column to move it, or tap it to open.'}</p>`;
-  return `<div class="row toolbar">${search}<button class="btn pri" data-add>Add job</button>${proHint}</div>${howTo}${S.form === 'add' ? jobForm(null) : ''}
+  return `<div class="row toolbar">${search}<button class="btn pri" data-add>Add job</button>${proHint}</div>${backupAgeLine()}${howTo}${S.form === 'add' ? jobForm(null) : ''}
     ${S.jobs.length === 0 && S.loaded ? firstRun() : ''}
     <div data-results>${boardResults()}</div>`;
 }
@@ -406,7 +522,7 @@ function jobForm(j: Job | null): string {
       <label class="f">Where you found it<input name="source" maxlength="80" list="sources" enterkeyhint="done" placeholder="LinkedIn, referral…" value="${j ? v('source') : esc(defaults?.source ?? '')}"><datalist id="sources">${SOURCES.map((x) => `<option value="${esc(x)}">`).join('')}</datalist></label>
       ${j ? '' : `<label class="f">Starting stage<select name="stage">${STAGES.slice(0, 2).map((n, i) => `<option value="${i}"${i === defaults?.stage ? ' selected' : ''}>${n}</option>`).join('')}</select></label>`}
     </div>
-    <label class="f">Posting text or notes about the role<textarea name="description" maxlength="60000">${v('description')}</textarea></label>
+    <label class="f">Posting text or notes about the role<textarea name="description" maxlength="60000" spellcheck="false">${v('description')}</textarea></label>
     ${MODE === 'server' ? '' : `<div class="btns" style="margin-top:-6px"><button class="btn" type="button" data-paste-posting>Paste from clipboard</button></div><p class="hint" style="margin:0 0 10px">On the phone app, paste the posting text — matching runs on it.</p>`}
     ${S.error ? `<p class="err" role="alert">${esc(S.error)}</p>` : ''}
     <div class="btns"><button class="btn pri" type="submit">${j ? 'Save changes' : 'Add job'}</button><button class="btn" type="button" data-cancel-form>Cancel</button></div></form>`;
@@ -426,26 +542,43 @@ function contactsPanel(j: Job): string {
   }).join('');
   return `<section class="panel"><h3>People</h3>${list || '<div class="empty">Add the recruiter or hiring manager so you can find them later.</div>'}
     ${S.duplicateContact ? `<p class="err contact-duplicate" role="alert">Already added: ${esc(S.duplicateContact.name)} <button class="btn" type="button" data-contact-open="${S.duplicateContact.id}">Open</button></p>` : ''}
-    <form data-contact-form class="grid2"><label class="f">Name<input name="name" required maxlength="120"></label><label class="f">Role<input name="role" maxlength="120" placeholder="Recruiter"></label>
-      <label class="f">Email<input name="email" type="email" maxlength="200"></label><label class="f">Last contacted<input name="last_contacted_on" type="date"></label>
+    <form data-contact-form class="grid2"><label class="f">Name<input name="name" required maxlength="120" autocapitalize="words" autocomplete="off" enterkeyhint="next"></label><label class="f">Role<input name="role" maxlength="120" placeholder="Recruiter" autocapitalize="words" autocomplete="off" enterkeyhint="next"></label>
+      <label class="f">Email<input name="email" type="email" maxlength="200" inputmode="email" autocapitalize="none" autocomplete="off" spellcheck="false" enterkeyhint="done"></label><label class="f">Last contacted<input name="last_contacted_on" type="date"></label>
       <div class="btns" style="grid-column:1/-1"><button class="btn pri" type="submit">Add person</button></div></form></section>`;
+}
+/** The Length steps the interview form offers. Issue #467: the form also carries a stored value that
+ *  is not one of these, so a 75-minute interview made by an import or the API keeps its 75 instead
+ *  of silently becoming the nearest step when it is edited. */
+const INTERVIEW_LENGTHS = [30, 45, 60, 90, 120];
+/** Issue #467: one form serves Add and Edit, so an interview that moved is changed rather than
+ *  removed and retyped — the timeline event and the .ics UID stay put. With an interview it holds
+ *  that interview's own values and saves through PATCH /interviews/:id; without one it is the Add
+ *  form, unchanged, with the next weekday at 10:00 and 45 minutes. */
+function interviewForm(iv: Interview | null): string {
+  const minutes = iv ? iv.minutes : 45;
+  const steps = INTERVIEW_LENGTHS.includes(minutes) ? INTERVIEW_LENGTHS : [...INTERVIEW_LENGTHS, minutes].sort((a, b) => a - b);
+  return `<form data-interview-form${iv ? ` data-interview-edit="${iv.id}"` : ''} class="grid2"><label class="f">Date and time<input name="starts_at" type="datetime-local" required value="${esc(iv ? iv.starts_at.slice(0, 16) : nextInterviewAt())}"></label>
+      <label class="f">Length<select name="minutes">${steps.map((m) => `<option value="${m}"${m === minutes ? ' selected' : ''}>${m} min</option>`).join('')}</select></label>
+      <label class="f">What<input name="label" maxlength="120" placeholder="Phone screen with Dana" value="${esc(iv ? iv.label : '')}"></label>
+      <label class="f">Where<input name="place" maxlength="300" placeholder="Video link or address" value="${esc(iv ? iv.place : '')}"></label>
+      <div class="btns" style="grid-column:1/-1"><button class="btn pri" type="submit">${iv ? 'Save' : 'Add interview'}</button>${iv ? '<button class="btn" type="button" data-cancel-interview>Cancel</button>' : ''}</div></form>`;
 }
 function interviewsPanel(j: Job): string {
   const today = todayIso();
+  const editing = S.editInterview !== null && (j.interviews ?? []).some((iv) => iv.id === S.editInterview);
   const list = (j.interviews ?? []).map((iv) => {
+    if (editing && iv.id === S.editInterview) return `<div class="fu" data-interview-row="${iv.id}">${interviewForm(iv)}</div>`;
     const place = iv.place ? (safeUrl(iv.place) ? `<a class="job-link" href="${esc(iv.place)}" target="_blank" rel="noopener noreferrer">Join link</a>` : esc(iv.place)) : '';
     const cal = !iv.past && calLink(iv.calendar_link) ? `<a class="btn" href="${esc(calLink(iv.calendar_link))}" target="_blank" rel="noopener noreferrer">Add to Google Calendar</a>` : '';
     const nudge = iv.past && !j.closed_reason && (!j.follow_up_on || j.follow_up_on <= today)
       ? '<button class="btn" data-follow-up-tomorrow>Set follow-up for tomorrow</button>' : '';
+    // Issue #467: a moved interview is the most common change, so it gets its own button instead
+    // of Remove-and-retype, which would drop the timeline event and reset the calendar UID.
     return `<div class="fu${iv.past ? ' past' : ''}"><span><b>${esc(iv.label || 'Interview')}</b><br><small class="mute">${esc(whenLocal(iv.starts_at))} · ${iv.minutes} min${place ? ' · ' + place : ''}${iv.past ? ' · done' : ''}</small></span>
-      <span class="btns">${nudge}${cal}<button class="btn danger" data-del-interview="${iv.id}" aria-label="Remove ${esc(iv.label || 'interview')}">Remove</button></span></div>`;
+      <span class="btns">${nudge}${cal}<button class="btn" data-edit-interview="${iv.id}" aria-label="Edit ${esc(iv.label || 'interview')}">Edit</button><button class="btn danger" data-del-interview="${iv.id}" aria-label="Remove ${esc(iv.label || 'interview')}">Remove</button></span></div>`;
   }).join('');
   return `<section class="panel"><h3>Interviews</h3>${list || '<div class="empty">No interviews scheduled yet.</div>'}
-    <form data-interview-form class="grid2"><label class="f">Date and time<input name="starts_at" type="datetime-local" required value="${esc(nextInterviewAt())}"></label>
-      <label class="f">Length<select name="minutes">${[30, 45, 60, 90, 120].map((m) => `<option value="${m}" ${m === 45 ? 'selected' : ''}>${m} min</option>`).join('')}</select></label>
-      <label class="f">What<input name="label" maxlength="120" placeholder="Phone screen with Dana"></label>
-      <label class="f">Where<input name="place" maxlength="300" placeholder="Video link or address"></label>
-      <div class="btns" style="grid-column:1/-1"><button class="btn pri" type="submit">Add interview</button></div></form>
+    ${editing ? '' : interviewForm(null)}
     <span class="mute" style="font-size:12.5px">While an interview is coming up, this job is not flagged for a follow-up. The Data tab's calendar file includes interviews, with an alert an hour before.</span></section>`;
 }
 function prepPanel(j: Job): string {
@@ -471,7 +604,7 @@ function draftPanel(j: Job): string {
   if (!S.draft) return '<div class="btns"><button class="btn" data-draft>Draft follow-up email</button></div>';
   const d = draftText(j);
   const mail = `mailto:${encodeURIComponent(d.to).replace('%40', '@')}?subject=${encodeURIComponent(d.subject)}&body=${encodeURIComponent(d.body)}`;
-  return `<div class="sug"><label class="f">Subject<input data-draft-subject value="${esc(d.subject)}"></label><label class="f">Message<textarea data-draft-body rows="8">${esc(d.body)}</textarea></label>
+  return `<div class="sug"><label class="f">Subject<input data-draft-subject value="${esc(d.subject)}"></label><label class="f">Message<textarea data-draft-body rows="8" spellcheck="false">${esc(d.body)}</textarea></label>
     <div class="btns"><button class="btn pri" data-copy-draft>Copy to clipboard</button><a class="btn job-link" href="${esc(mail)}">Open in email app</a><button class="btn" data-draft-close>Close</button></div>
     <span class="mute" style="font-size:12.5px">A plain template. Edit it, then copy it or open it in your email app. Nothing is sent from here.</span></div>`;
 }
@@ -506,7 +639,10 @@ function jobView(): string {
   const url = safeUrl(j.url);
   const reopenBar = j.closed_reason
     ? `<div class="banner"><span>${CLOSED_LABEL[j.closed_reason]}. This job is off your board.</span><button class="btn" data-reopen>Reopen</button></div>` : '';
-  const closeBtns = j.closed_reason ? '' : `<div class="btns"><span class="mute" style="font-size:13px">Close as:</span>${['rejected', 'withdrawn', 'ghosted'].map((r) => `<button class="btn" data-close="${r}">${CLOSED_LABEL[r]}</button>`).join('')}</div>`;
+  // Item #1163: the row is a named group, so a screen reader announces what the three buttons do
+  // ("Close as, group") rather than meeting bare 'Rejected', 'Withdrawn', 'Ghosted'. The id is
+  // per job, so it stays unique on the page.
+  const closeBtns = j.closed_reason ? '' : `<div class="btns" role="group" aria-labelledby="close-as-${j.id}"><span class="mute close-label" id="close-as-${j.id}">Close as:</span>${['rejected', 'withdrawn', 'ghosted'].map((r) => `<button class="btn" data-close="${r}">${CLOSED_LABEL[r]}</button>`).join('')}</div>`;
   const del = S.confirmDelete
     ? `<div class="confirm" role="alert"><span>Delete this job and its whole history? This cannot be undone.</span><button class="btn danger" data-delete-yes>Delete</button><button class="btn" data-delete-no>Keep it</button></div>`
     : `<button class="btn danger" data-delete>Delete job</button>`;
@@ -531,7 +667,7 @@ function jobView(): string {
   ${matchPanel()}
   <div class="bench">
     <section class="panel"><h3>Follow-up</h3>
-      <p class="hint" style="margin:0">${j.closed_reason ? 'Closed jobs are never flagged.' : j.stage === 4 ? 'Offers are not flagged. Take your time.' : j.follow_up_on ? 'You set a date. It is flagged once that day arrives.' : `Without a date, applied-to-interview jobs are flagged after ${S.pulse?.stale_days ?? 10} idle days. You have been quiet for ${plural(j.idle_days, 'day')}.`}</p>
+      <p class="hint" style="margin:0">${j.closed_reason ? 'Closed jobs are never flagged.' : j.stage === 4 ? (j.follow_up_on ? 'Your reply date. It is flagged once that day arrives.' : 'Offers are not flagged unless you set a reply date.') : j.follow_up_on ? 'You set a date. It is flagged once that day arrives.' : `Without a date, applied-to-interview jobs are flagged after ${S.pulse?.stale_days ?? 10} idle days. You have been quiet for ${plural(j.idle_days, 'day')}.`}</p>
       <div class="btns"><label class="f" style="flex:1;min-width:150px"><span class="sr">Follow-up date</span><input type="date" data-fu value="${esc(j.follow_up_on ?? '')}" ${j.closed_reason ? 'disabled' : ''}></label>${j.follow_up_on ? '<button class="btn" data-fu-clear>Clear date</button>' : ''}</div>
       ${reminderPanel(j)}
       ${draftPanel(j)}
@@ -540,7 +676,7 @@ function jobView(): string {
       ${del}
     </section>
     <section class="panel"><h3>History and notes</h3>
-      <form data-note-form class="btns" style="flex-wrap:nowrap;align-items:flex-end"><label class="f" style="flex:1"><span class="sr">New note</span><textarea name="text" rows="2" maxlength="2000" placeholder="Add a note: who you spoke to, what comes next"></textarea></label><button class="btn pri" type="submit">Add note</button></form>
+      <form data-note-form class="btns" style="flex-wrap:nowrap;align-items:flex-end"><label class="f" style="flex:1"><span class="sr">New note</span><textarea name="text" rows="2" maxlength="2000" spellcheck="false" placeholder="Add a note: who you spoke to, what comes next"></textarea></label><button class="btn pri" type="submit">Add note</button></form>
       <ul class="tl">${events}</ul>
     </section>
   </div>
@@ -591,7 +727,7 @@ function pulseView(): string {
   if (!p) return '';
   const max = Math.max(...p.reached, 1);
   const closedTotal = p.closed.rejected + p.closed.withdrawn + p.closed.ghosted;
-  const due = p.follow_ups_due.map((d) => `<div class="fu"><span><b>${esc(d.company)}</b><br><small class="mute">${esc(d.title)} · ${esc(d.stage_name)} · ${d.follow_up_on ? 'follow-up ' + esc(isoDay(d.follow_up_on)) : plural(d.idle_days, 'day') + ' quiet'}</small></span><button class="btn" data-open="${d.id}">Open</button></div>`).join('');
+  const due = p.follow_ups_due.map((d) => `<div class="fu"><span><b>${esc(d.company)}</b><br><small class="mute">${esc(d.title)} · ${esc(d.stage_name)} · ${d.reply_label ? esc(d.reply_label) : d.follow_up_on ? 'follow-up ' + esc(isoDay(d.follow_up_on)) : plural(d.idle_days, 'day') + ' quiet'}</small></span><button class="btn" data-open="${d.id}">Open</button></div>`).join('');
   const soon = p.upcoming_interviews.map((u) => `<div class="fu"><span><b>${esc(whenLocal(u.starts_at))}</b><br><small class="mute">${esc(u.label || 'Interview')} · ${esc(u.company)} · ${esc(u.title)}${u.prep_total ? ` · Prep ${u.prep_done} of ${u.prep_total}` : ''}</small></span><span class="btns">${calLink(u.calendar_link) ? `<a class="btn" href="${esc(calLink(u.calendar_link))}" target="_blank" rel="noopener noreferrer">Add to calendar</a>` : ''}<button class="btn" data-open="${u.job_id}">Open</button></span></div>`).join('');
   const wmax = Math.max(...p.weekly_applied.map((w) => w.applied), 1);
   const weeklyHistory = p.weekly_applied.slice(-2);
@@ -608,7 +744,7 @@ function pulseView(): string {
     ? `Applications per week, ${isoDay(p.weekly_applied[0].week_of)} to ${isoDay(p.weekly_applied[p.weekly_applied.length - 1].week_of)}: ${weekNames.join('; ')}`
     : 'Applications per week';
   const src = p.by_source.map((r) => `<tr><td>${esc(r.source)}</td><td class="num">${r.applied}</td><td class="num">${r.heard_back}</td><td class="num">${Math.round((r.heard_back / r.applied) * 100)}%</td></tr>`).join('');
-  return `<div class="tiles">
+  return `${backupAgeLine()}<div class="tiles">
     <div class="tile"><div class="mono mute">Active</div><div class="v">${p.active}</div><small>${plural(p.in_flight, 'application')} in flight</small></div>
     <div class="tile"><div class="mono mute">Heard back</div><div class="v">${p.response_rate_pct === null ? '–' : p.response_rate_pct + '%'}</div><small>${p.heard_back} of ${plural(p.applied_total, 'application')}</small></div>
     <div class="tile"><div class="mono mute">Days to a reply</div><div class="v">${p.median_days_to_reply ?? '–'}</div><small>median, applied to first answer</small></div>
@@ -656,6 +792,31 @@ function syncPanel(): string {
       <div class="btns"><button class="btn pri" data-gs-now ${s.busy ? 'disabled' : ''}>${s.busy ? 'Syncing…' : 'Sync now'}</button><button class="btn" data-gs-off>Turn off on this device</button></div>`;
   return `<section class="panel" style="grid-column:1/-1"><h3>Sync with Google Drive</h3>${body}${s.msg ? `<p class="hint" role="status" style="margin:0">${esc(s.msg)}</p>` : ''}</section>`;
 }
+/* Issue #184: the import hint has to name every column the CSV importer reads, in plain words, or
+   someone preparing a spreadsheet by hand cannot discover them (source and description were read
+   but never named). The words sit beside the header names here so the two cannot drift apart one
+   way; tests/test_ui.py holds this list to the columns the importer itself reads
+   (jobledger/service.py, src/engine/local.ts) the other way. */
+const IMPORT_COLUMNS: { header: string; plain: string; required?: boolean }[] = [
+  { header: 'company', plain: 'company', required: true },
+  { header: 'title', plain: 'title', required: true },
+  { header: 'location', plain: 'location' },
+  { header: 'pay', plain: 'pay' },
+  { header: 'url', plain: 'posting link' },
+  { header: 'posted_on', plain: 'posted date' },
+  { header: 'applied_on', plain: 'date applied' },
+  { header: 'source', plain: 'where you found it' },
+  { header: 'description', plain: 'posting text' },
+  { header: 'stage', plain: 'current stage' },
+  { header: 'status', plain: 'status' },
+  { header: 'follow_up_on', plain: 'follow-up date' },
+];
+function importHint(): string {
+  const words = (required: boolean) => IMPORT_COLUMNS.filter((c) => !!c.required === required).map((c) => c.plain);
+  const optional = words(false);
+  return `<p class="hint" style="margin:0" data-import-hint>A CSV with ${words(true).join(' and ')} columns. `
+    + `Optional columns: ${optional.slice(0, -1).join(', ')} and ${optional[optional.length - 1]}. Your own export works too.</p>`;
+}
 function dataView(): string {
   const theme = (() => { try { return localStorage.getItem('jobledger.theme') || 'system'; } catch { return 'system'; } })();
   const pr = S.pendingRestore;
@@ -688,10 +849,10 @@ function dataView(): string {
       ${MODE === 'phone' || MODE === 'play' ? `<p class="hint keep-hint">${dataKept() ? 'Your data is protected from automatic clean-up.' : 'Your browser may clear this data if the phone runs low on space. Export a backup now and then.'}</p>` : ''}
       <div class="btns"><button class="btn" data-export-csv>Export CSV</button><button class="btn" data-backup>Download backup (JSON)</button>${backupFacts ? '<button class="btn" data-copy-backup>Copy summary</button>' : ''}</div>
       <h3>Follow-up reminders</h3>
-      <p class="hint" style="margin:0">One calendar file with a 9:00 AM event and alert for every open job's follow-up (your date, or the day its idle nudge fires). Import it into Google Calendar on the web, Outlook or Apple Calendar so reminders reach you while JobLedger is closed. Importing again updates events in calendars that support it.</p>
+      <p class="hint" style="margin:0">One calendar file with a 9:00 AM event and alert for every open job's follow-up (your date, or the day its idle nudge fires). Import it into your calendar app on the web, Outlook or Apple Calendar so reminders reach you while JobLedger is closed. Importing again updates events in calendars that support it.</p>
       <div class="btns"><button class="btn" data-ics-all>Download all follow-ups (.ics)</button></div>
       <h3>Import from a spreadsheet</h3>
-      <p class="hint" style="margin:0">A CSV with company and title columns. Optional columns: location, pay, url, posted_on, stage, status, follow_up_on. Your own export works too.</p>
+      ${importHint()}
       <label class="f"><span class="sr">CSV file</span><input type="file" accept=".csv,text/csv" data-import-file></label>
       ${S.importError ? `<p class="err" role="alert" data-import-error>${esc(S.importError)}</p>` : ''}
       <h3>Restore from a backup</h3>
@@ -706,14 +867,14 @@ function dataView(): string {
     </section>
     <form class="panel" data-resume-form><h3>Your resume</h3>
       <p class="hint" style="margin:0">Paste your resume, one accomplishment per line (bullets are fine). It is stored only in your database and is used for matching on each job.</p>
-      <label class="f"><span class="sr">Resume text</span><textarea name="text" rows="9" maxlength="60000">${esc(S.resume)}</textarea></label>
+      <label class="f"><span class="sr">Resume text</span><textarea name="text" rows="9" maxlength="60000" spellcheck="false">${esc(S.resume)}</textarea></label>
       <div class="btns"><button class="btn pri" type="submit">Save resume</button>${S.resumeDraft ? '<span class="hint" data-resume-unsaved>Not saved yet</span>' : ''}</div></form>
     ${BUILD === 'play' ? '' : `<form class="panel" data-key-form><h3>Wording suggestions (optional)</h3>
       <p class="hint" style="margin:0">Off by default and free. If you add your own Anthropic API key, a button appears under each matched requirement that asks Claude to reword that one resume line. Each suggestion costs a fraction of a cent on your own account. The key is kept in this browser and sent only with those requests.</p>
       <label class="f">API key<input name="key" type="password" autocomplete="off" placeholder="${getAiKey() ? 'A key is saved in this browser' : 'sk-ant-…'}"></label>
       <div class="btns"><button class="btn pri" type="submit">Save key</button>${getAiKey() ? '<button class="btn" type="button" data-key-remove>Remove key</button>' : ''}</div></form>`}
     <section class="panel"><h3>Appearance</h3>
-      <label class="f">Theme<select data-theme>${['system', 'light', 'dark'].map((t) => `<option value="${t}" ${t === theme ? 'selected' : ''}>${t[0].toUpperCase() + t.slice(1)}</option>`).join('')}</select></label>
+      <label class="f">Theme<select data-theme>${['system', 'light', 'dark'].map((t) => `<option value="${t}"${t === theme ? ' selected' : ''}>${t[0].toUpperCase() + t.slice(1)}</option>`).join('')}</select></label>
       ${getToken() ? '<div class="btns"><button class="btn" data-signout>Forget access token</button></div>' : ''}
       ${BUILD === 'play' ? '' : `<h3>Install on your phone</h3>
       <p class="hint" style="margin:0">${MODE === 'phone' ? 'In Chrome on Android, open the menu (three dots) and tap Install app. JobLedger then gets its own icon and works offline, with your data kept on the phone.'
@@ -764,17 +925,37 @@ function render(): void {
     renderStrip();
     viewEl.innerHTML = S.view === 'board' ? board() : S.view === 'job' ? jobView() : S.view === 'pulse' ? pulseView() : dataView();
   }
+  renderBackupBanner();
   refocus?.();
 }
 
 /* ---------- actions */
+/* Issue #512: the browser picks a theme-color meta by the OS setting, not by the in-app theme,
+   so a manual choice has to rewrite both metas' live content to the surface that theme paints.
+   The value is read from the --bg token in src/style.css, so no colour is repeated here; the
+   template ships the two defaults, one per OS setting, and 'System' hands each meta its own back. */
+function themeSurface(theme: 'light' | 'dark'): string {
+  const root = document.documentElement;
+  const was = root.getAttribute('data-theme');
+  root.setAttribute('data-theme', theme);
+  const bg = getComputedStyle(root).getPropertyValue('--bg').trim();
+  if (was === null) root.removeAttribute('data-theme'); else root.setAttribute('data-theme', was);
+  return bg;
+}
+function syncThemeColor(choice: string): void {
+  document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]').forEach((m) => {
+    const media = m.getAttribute('media') || '';
+    m.content = themeSurface(choice === 'light' || choice === 'dark' ? choice : media.includes('dark') ? 'dark' : 'light');
+  });
+}
 function applyTheme(t: string): void {
   if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
   else document.documentElement.removeAttribute('data-theme');
+  syncThemeColor(t);
 }
 async function open(id: number): Promise<void> {
   focusView();
-  S.sel = id; S.confirmDelete = false; S.form = null; S.view = 'job'; S.rewrites = {}; S.draft = false; S.moveMenu = null;
+  S.sel = id; S.confirmDelete = false; S.form = null; S.view = 'job'; S.rewrites = {}; S.draft = false; S.moveMenu = null; S.editInterview = null;
   const j = await guard(() => api.job(id));
   if (j) { setDetail(j); S.match = (await guard(() => api.match(id))) ?? null; }
   render();
@@ -803,7 +984,7 @@ function formData(f: HTMLFormElement): Record<string, unknown> {
 }
 
 document.addEventListener('click', async (ev) => {
-  const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-view],[data-open],[data-go],[data-add],[data-cancel-form],[data-toggle-closed],[data-stage],[data-advance],[data-close],[data-reopen],[data-edit],[data-delete],[data-delete-yes],[data-delete-no],[data-fu-clear],[data-follow-up-tomorrow],[data-export-csv],[data-backup],[data-copy-backup],[data-restore-yes],[data-restore-no],[data-erase],[data-erase-yes],[data-erase-no],[data-signout],[data-contacted],[data-del-contact],[data-del-prep],[data-prep-defaults],[data-draft],[data-draft-close],[data-copy-draft],[data-suggest],[data-copy-suggestion],[data-key-remove],[data-search-clear],[data-ics],[data-ics-all],[data-fill-link],[data-paste-posting],[data-del-interview],[data-use-phone],[data-gs-on],[data-gs-now],[data-gs-off],[data-gs-ch],[data-move],[data-move-to],[data-jump],[data-update-dismiss],[data-card-fu],[data-card-contacted],[data-contact-open]');
+  const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-view],[data-open],[data-go],[data-add],[data-cancel-form],[data-cancel-interview],[data-edit-interview],[data-toggle-closed],[data-stage],[data-advance],[data-close],[data-reopen],[data-edit],[data-delete],[data-delete-yes],[data-delete-no],[data-fu-clear],[data-follow-up-tomorrow],[data-export-csv],[data-backup],[data-copy-backup],[data-restore-yes],[data-restore-no],[data-erase],[data-erase-yes],[data-erase-no],[data-signout],[data-contacted],[data-del-contact],[data-del-prep],[data-prep-defaults],[data-draft],[data-draft-close],[data-copy-draft],[data-suggest],[data-copy-suggestion],[data-key-remove],[data-search-clear],[data-ics],[data-ics-all],[data-fill-link],[data-paste-posting],[data-del-interview],[data-use-phone],[data-gs-on],[data-gs-now],[data-gs-off],[data-gs-ch],[data-move],[data-move-to],[data-jump],[data-update-dismiss],[data-card-fu],[data-card-contacted],[data-contact-open]');
   if (!t) return;
   const d = t.dataset;
   if (d.contactOpen !== undefined) {
@@ -842,6 +1023,20 @@ document.addEventListener('click', async (ev) => {
     focusMoveButton(id);
     return;
   }
+  if (d.editInterview !== undefined) { // Issue #467: open the Add form in place, holding this interview
+    S.editInterview = Number(d.editInterview);
+    // render() rebuilds the panel, so put focus in the form it just drew rather than on <body>.
+    focusSelector(`[data-interview-edit="${S.editInterview}"] input[name=starts_at]`);
+    render();
+    return;
+  }
+  if (d.cancelInterview !== undefined) { // Issue #467: Cancel keeps the interview as it was
+    const id = S.editInterview;
+    S.editInterview = null;
+    if (id !== null) focusSelector(`[data-edit-interview="${id}"]`);
+    render();
+    return;
+  }
   if (d.cardFu !== undefined) { // Issue #46 (A-6): board shortcut — follow_up_on = today + 7
     const id = Number(d.cardFu);
     const when = plusDaysIso(7);
@@ -866,11 +1061,11 @@ document.addEventListener('click', async (ev) => {
   if (d.view) {
     if (S.form !== null) history.back();
     focusView();
-    S.view = d.view as View; S.form = null; S.error = ''; S.whereError = false;
+    S.view = d.view as View; S.form = null; S.error = ''; S.whereError = false; S.editInterview = null;
     if (S.view === 'job' && !S.detail && S.jobs.length) { await open((active()[0] ?? S.jobs[0]).id); return; }
     if (S.view === 'pulse') await guard(refresh);
   } else if (d.open) { markHintSeen(); await open(Number(d.open)); return; }
-  else if (d.go) { if (S.form !== null) history.back(); focusView(); S.view = d.go as View; S.form = null; }
+  else if (d.go) { if (S.form !== null) history.back(); focusView(); S.view = d.go as View; S.form = null; S.editInterview = null; }
   else if (d.add !== undefined) {
     if (S.form === 'add') { closeForm(); history.back(); }
     else { focusView(); openForm('add'); S.error = ''; }
@@ -1022,8 +1217,14 @@ document.addEventListener('submit', async (ev) => {
   if (f.matches('[data-interview-form]') && S.sel !== null) {
     const fd = new FormData(f);
     const d = { starts_at: String(fd.get('starts_at') || ''), minutes: Number(fd.get('minutes') || 60), label: String(fd.get('label') || ''), place: String(fd.get('place') || '') };
-    const j = await guard(() => api.addInterview(S.sel!, d));
-    if (j) { setDetail(j); toast('Interview added.'); haptic('confirm'); } else return; // H-2: add interview
+    // Issue #467: the same form edits an existing interview through PATCH /interviews/:id, so a
+    // moved interview keeps its timeline event and its calendar UID instead of being re-added.
+    const editing = f.dataset.interviewEdit ? Number(f.dataset.interviewEdit) : null;
+    const j = await guard(() => (editing === null ? api.addInterview(S.sel!, d) : api.updateInterview(S.sel!, editing, d)));
+    if (!j) return; // guard() re-rendered with the error in the panel; the form stays open
+    setDetail(j);
+    if (editing === null) { toast('Interview added.'); haptic('confirm'); } // H-2: add interview
+    else { S.editInterview = null; toast('Interview updated.'); haptic('confirm'); focusSelector(`[data-edit-interview="${editing}"]`); }
     await reload(); return;
   }
   if (f.matches('[data-prep-form]') && S.sel !== null) {

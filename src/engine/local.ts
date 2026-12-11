@@ -5,6 +5,7 @@
 import { match as runMatch } from './matcher';
 import { DEFAULT_MODEL, SYSTEM, diffParts, guard } from './rewrite';
 import { gateMessage, importGateMessage, isPro } from '../pro';
+import { MONTHS_SHORT } from '../util';
 
 export interface JobRow {
   id: number; company: string; title: string; location: string; pay: string; url: string; posted_on: string; description: string; source: string;
@@ -142,6 +143,17 @@ export function searchJobs(d: Pick<Data, 'jobs' | 'events' | 'contacts' | 'inter
 export function prepProgress(prep: { job_id: number; done: boolean | number }[], jobId: number): { prep_done: number; prep_total: number } {
   const mine = prep.filter((p) => p.job_id === jobId);
   return { prep_done: mine.filter((p) => !!p.done).length, prep_total: mine.length };
+}
+
+/** Issue #1042: an Offer's follow-up date is the day its reply is due, so the card and the Pulse list say
+ *  "Reply due Sat 12 Dec" (or "Reply due today" on the day). Other stages keep the follow-up wording, so
+ *  this is null for them. The twin of reply_label in jobledger/service.py; change the two together. */
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+export function replyDueLabel(stage: number, followUpOn: string | null, today: string): string | null {
+  if (stage !== 4 || !followUpOn) return null;
+  if (followUpOn === today) return 'Reply due today';
+  const [y, m, d] = followUpOn.split('-').map(Number);
+  return `Reply due ${WEEKDAYS[new Date(y, m - 1, d).getDay()]} ${d} ${MONTHS_SHORT[m - 1]}`;
 }
 
 /** The pulse's follow-ups due, most overdue first: by the day each came due (its own follow-up date,
@@ -387,14 +399,14 @@ export class Engine {
     let due = false, remind: string | null = null;
     const nxt = closed ? null : nextInterviews ? nextInterviews.get(r.id) ?? null : this.nextInterview(r.id);
     if (nxt && !r.follow_up_on) { /* an interview is coming up, so there is nothing to chase */ }
-    else if (!closed && r.stage !== 4) {
+    else if (!closed) {
       if (r.follow_up_on) { remind = r.follow_up_on; due = r.follow_up_on <= this.today(); }
       else if (r.stage >= 1 && r.stage <= 3) { due = idle >= STALE; remind = isoDate(new Date((last + STALE * DAY) * 1000)); }
     }
     return {
       id: r.id, company: r.company, title: r.title, location: r.location, pay: r.pay, url: r.url, posted_on: r.posted_on, applied_on: r.applied_on ?? '',
       description: r.description, source: r.source, stage: r.stage, stage_name: STAGES[r.stage], max_stage: r.max_stage,
-      closed_reason: r.closed_reason, follow_up_on: r.follow_up_on, reminder_on: remind, reminder_is_nudge: !!remind && !r.follow_up_on,
+      closed_reason: r.closed_reason, follow_up_on: r.follow_up_on, reply_label: replyDueLabel(r.stage, r.follow_up_on, this.today()), reminder_on: remind, reminder_is_nudge: !!remind && !r.follow_up_on,
       next_interview: nxt, days_in_stage: Math.floor((n - r.stage_changed_at) / DAY), idle_days: idle, follow_up_due: due,
       created_at: r.created_at, updated_at: r.updated_at,
     };
@@ -509,12 +521,16 @@ export class Engine {
     const next: Partial<Record<Editable, string>> = {};
     let changed = false;
     for (const f of EDITABLE) if (f in o) { next[f] = this.clean(f, o[f]); changed = true; }
-    let fu: string | null = null;
-    if ('follow_up_on' in o) { fu = this.follow(o.follow_up_on); changed = true; }
+    // A follow-up date only counts as a change when it differs from the stored one. Re-saving the same
+    // date, or clearing a date that is already empty, must not add a timeline event or reset updated_at
+    // (events count as job activity in view(), so they would reset idle_days).
+    let fu: string | null = null, followChanged = false;
+    if ('follow_up_on' in o) { fu = this.follow(o.follow_up_on); followChanged = fu !== r.follow_up_on; }
     const stage = 'stage' in o ? Engine.stage(o.stage) : null;
     Object.assign(r, next);
-    if ('follow_up_on' in o) r.follow_up_on = fu;
-    if (changed) { this.touch(r); if ('follow_up_on' in o) this.event(id, 'follow_up', fu ? `Follow-up set for ${fu}.` : 'Follow-up date cleared.'); }
+    if (followChanged) r.follow_up_on = fu;
+    if (changed || followChanged) this.touch(r);
+    if (followChanged) this.event(id, 'follow_up', fu ? `Follow-up set for ${fu}.` : 'Follow-up date cleared.');
     if (stage !== null) this.move(id, stage);
     return this.getJob(id);
   }
@@ -680,7 +696,7 @@ export class Engine {
       reached_screen_pct: reached[1] ? pct(reached[2], reached[1]) : null,
       avg_days_in_stage: active.length ? Math.round(active.reduce((s, j) => s + j.days_in_stage, 0) / active.length) : null,
       in_flight: active.filter((j) => j.stage > 0).length,
-      follow_ups_due: due.map((j) => ({ id: j.id, company: j.company, title: j.title, stage_name: j.stage_name, days_in_stage: j.days_in_stage, idle_days: j.idle_days, follow_up_on: j.follow_up_on })),
+      follow_ups_due: due.map((j) => ({ id: j.id, company: j.company, title: j.title, stage_name: j.stage_name, days_in_stage: j.days_in_stage, idle_days: j.idle_days, follow_up_on: j.follow_up_on, reply_label: j.reply_label })),
       stale_days: STALE, applied_total: ids.length, heard_back: heardN, response_rate_pct: ids.length ? pct(heardN, ids.length) : null,
       median_days_to_reply: median, weekly_applied: weeks,
       by_source: bySource.sort((a, b) => b.applied - a.applied || Number(a.source === 'Not set') - Number(b.source === 'Not set') || (a.source < b.source ? -1 : a.source > b.source ? 1 : 0)),
@@ -1044,10 +1060,18 @@ export class Engine {
         this.d.interviews = this.d.interviews.filter((x) => x !== iv);
         this.event(id, 'interview', `${iv.label || 'Interview'} on ${when(iv.starts_at)} removed.`);
       } else {
-        const f = this.interviewFields(body, true); Object.assign(iv, f);
-        if (f.starts_at) this.event(id, 'interview', `Interview moved to ${when(f.starts_at)}.`);
+        const f = this.interviewFields(body, true);
+        // Only a real change is logged: a date change keeps its own wording, any other change (label, place, minutes) gets one generic line.
+        const before = { starts_at: iv.starts_at, minutes: iv.minutes, label: iv.label, place: iv.place };
+        const differs = (Object.keys(f) as (keyof typeof before)[]).some((k) => f[k] !== undefined && f[k] !== before[k]);
+        Object.assign(iv, f);
+        if (differs) {
+          if (f.starts_at !== undefined && f.starts_at !== before.starts_at) this.event(id, 'interview', `Interview moved to ${when(f.starts_at)}.`);
+          else this.event(id, 'interview', 'Interview details updated.');
+          this.touch(this.row(id));
+        }
       }
-      this.touch(this.row(id));
+      if (method === 'DELETE') this.touch(this.row(id));
       return this.changed(this.getJob(id));
     }
     throw new Missing();

@@ -1,7 +1,7 @@
 import http.client, json, re, tempfile, threading, time, unittest, urllib.error, urllib.request
 from pathlib import Path
 import uvicorn
-from jobledger.api import MAX_BODY, make_app
+from jobledger.api import FAILED_TOKEN_LIMIT, MAX_BODY, MAX_FAILURE_ADDRESSES, FailureLog, make_app
 
 
 class Server:
@@ -192,6 +192,102 @@ class Auth(unittest.TestCase):
                                     headers={"Host": "me.example.net", "Origin": "https://evil.example"})[0], 403)
         finally:
             s.stop()
+
+
+class FakeClock:
+    """Injected as make_app's clock, so the window can be moved on without sleeping (issue #1272)."""
+    def __init__(self): self.now = 1_800_000_000.0
+    def __call__(self): return self.now
+
+
+class FailedTokenLimit(unittest.TestCase):
+    def test_five_wrong_tokens_in_a_minute_lock_the_address_out(self):
+        clock = FakeClock()
+        s = Server(token="s3cret", clock=clock)
+        try:
+            for _ in range(5):
+                self.assertEqual(s.call("GET", "/api/jobs", token="wrong")[0], 401)
+            # The 6th is refused before its token is checked, so the right one gets 429 too.
+            st, raw = s.call("GET", "/api/jobs", token="s3cret")
+            self.assertEqual((st, json.loads(raw)["error"]), (429, "Too many wrong tokens from this address. Wait a minute, then try again."))
+            self.assertEqual(s.call("GET", "/api/jobs", token="wrong")[0], 429)
+            # Still locked just before the window has run out, and refused requests do not extend the lock.
+            clock.now += 59
+            self.assertEqual(s.call("GET", "/api/jobs", token="s3cret")[0], 429)
+            # At 60 seconds the first failure has aged out, so the address may try again.
+            clock.now += 1
+            self.assertEqual(s.call("GET", "/api/jobs", token="s3cret")[0], 200)
+        finally:
+            s.stop()
+
+    def test_retry_after_says_how_long_to_wait(self):
+        clock = FakeClock()
+        s = Server(token="s3cret", clock=clock)
+        try:
+            for _ in range(5):
+                s.call("GET", "/api/jobs", token="wrong")
+            req = urllib.request.Request(s.base + "/api/jobs", headers={"Authorization": "Bearer s3cret"})
+            with self.assertRaises(urllib.error.HTTPError) as cm: urllib.request.urlopen(req)
+            self.assertEqual(cm.exception.code, 429)
+            self.assertEqual(cm.exception.headers["Retry-After"], "60")
+        finally:
+            s.stop()
+
+    def test_a_right_token_before_the_limit_works_and_clears_only_its_own_count(self):
+        clock = FakeClock()
+        s = Server(token="s3cret", clock=clock)
+        try:
+            for _ in range(4):
+                self.assertEqual(s.call("GET", "/api/jobs", token="wrong")[0], 401)
+            self.assertEqual(s.call("GET", "/api/jobs", token="s3cret")[0], 200)
+            # The right token cleared the four, so five more wrong ones are allowed before the lock.
+            for _ in range(5):
+                self.assertEqual(s.call("GET", "/api/jobs", token="wrong")[0], 401)
+            self.assertEqual(s.call("GET", "/api/jobs", token="s3cret")[0], 429)
+        finally:
+            s.stop()
+
+    def test_the_window_slides_so_old_failures_stop_counting(self):
+        clock = FakeClock()
+        s = Server(token="s3cret", clock=clock)
+        try:
+            for _ in range(4):
+                s.call("GET", "/api/jobs", token="wrong")
+            clock.now += 30
+            self.assertEqual(s.call("GET", "/api/jobs", token="wrong")[0], 401)  # 5th failure, at t+30
+            # The first four are now 61 seconds old and have expired; only the 5th still counts.
+            clock.now += 31
+            for _ in range(4):
+                self.assertEqual(s.call("GET", "/api/jobs", token="wrong")[0], 401)
+            self.assertEqual(s.call("GET", "/api/jobs", token="wrong")[0], 429)  # 5 in the window again
+        finally:
+            s.stop()
+
+
+class FailureTable(unittest.TestCase):
+    def test_at_most_a_thousand_addresses_are_remembered(self):
+        clock = FakeClock()
+        log = FailureLog(clock)
+        for i in range(MAX_FAILURE_ADDRESSES + 1):
+            log.failed(f"10.0.{i // 256}.{i % 256}")
+        self.assertEqual(len(log.times), 1000)
+        self.assertNotIn("10.0.0.0", log.times)  # the one that failed longest ago was forgotten
+        self.assertIn("10.0.3.231", log.times)
+
+    def test_a_failure_for_a_known_address_does_not_evict_anyone(self):
+        clock = FakeClock()
+        log = FailureLog(clock, max_addresses=2)
+        log.failed("a"); log.failed("b"); log.failed("a")
+        self.assertEqual(list(log.times), ["b", "a"])
+
+    def test_a_right_token_clears_only_that_address(self):
+        clock = FakeClock()
+        log = FailureLog(clock)
+        for _ in range(FAILED_TOKEN_LIMIT):
+            log.failed("a"); log.failed("b")
+        log.succeeded("a")
+        self.assertEqual(log.retry_in("a"), 0)
+        self.assertGreater(log.retry_in("b"), 0)
 
 
 class CrossSite(unittest.TestCase):

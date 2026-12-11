@@ -23,6 +23,13 @@
 export const RELEASES_URL = 'https://api.github.com/repos/jasonzawacki-arch/jobledger/releases';
 
 /**
+ * Issue #846: the feed request has a hard deadline. A captive portal or a dead
+ * mobile link can leave a fetch pending indefinitely; past this many ms the
+ * request is aborted and the check takes the same path as an offline failure.
+ */
+export const FETCH_DEADLINE_MS = 10_000;
+
+/**
  * The running app's version. The source of truth is `version` in
  * package.json; build.mjs surfaces it at build time as the boot constant
  * window.__JL_VERSION__ (the same pattern as window.__JL_MODE__ /
@@ -265,13 +272,28 @@ export async function checkForUpdate(opts?: {
   lsSet(LAST_CHECK_KEY, String(now)); // an attempt counts, success or failure: at most one check a day
   const fetchFn = opts?.fetchFn ?? (typeof fetch === 'function' ? fetch : null);
   if (!fetchFn) return cachedUpdate(current);
+  // Issue #846: one deadline covers the request and the body read. The signal aborts a real
+  // fetch; the race also stops the wait for a fetchFn that ignores the signal.
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(new Error('update check deadline'));
+    }, FETCH_DEADLINE_MS);
+  });
   let data: unknown;
   try {
-    const res = await fetchFn(RELEASES_URL, { headers: { Accept: 'application/vnd.github+json' } });
+    const res = await Promise.race([
+      fetchFn(RELEASES_URL, { headers: { Accept: 'application/vnd.github+json' }, signal: controller.signal }),
+      deadline,
+    ]);
     if (!res || !res.ok) return cachedUpdate(current);
-    data = await res.json();
+    data = await Promise.race([res.json(), deadline]);
   } catch {
-    return cachedUpdate(current); // offline / unreachable / malformed: keep any cached prompt, else silent
+    return cachedUpdate(current); // offline / unreachable / timed out / malformed: keep any cached prompt, else silent
+  } finally {
+    clearTimeout(timer);
   }
   if (!Array.isArray(data)) return cachedUpdate(current); // malformed feed shape: not authoritative
   const info = pickUpdate(data, current);

@@ -1,5 +1,5 @@
 """Browser tests: drive the real UI against a real server. Skipped when Playwright or the built UI is missing."""
-import json, os, re, shutil, subprocess, sys, tempfile, unittest
+import datetime as dt, json, os, re, shutil, subprocess, sys, tempfile, unittest
 from pathlib import Path
 
 # `python3 tests/test_ui.py` puts tests/ (not the repo root) on sys.path; add the root so
@@ -45,6 +45,10 @@ SIZE = """(sel) => {
   const r = el.getBoundingClientRect();
   return [r.width, r.height];
 }"""
+# Issue #512: the two theme-color metas as {media: content}. A browser picks a meta by the OS
+# setting, not by data-theme, so the in-app pick rewrites both.
+THEME_COLORS = """() => [...document.querySelectorAll('meta[name="theme-color"]')]
+  .map((m) => ({media: m.getAttribute('media') || '', content: m.content}))"""
 
 
 def utc_stamp(pg, y, mo, d, h, mi):
@@ -52,6 +56,35 @@ def utc_stamp(pg, y, mo, d, h, mi):
     import datetime as dt, zoneinfo
     tz = pg.evaluate("Intl.DateTimeFormat().resolvedOptions().timeZone")
     return dt.datetime(y, mo, d, h, mi, tzinfo=zoneinfo.ZoneInfo(tz)).astimezone(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+
+
+class PrintStylesheet(unittest.TestCase):
+    """Issue #1038: printing or Save as PDF from the job view must not carry the tab bar, the
+    action buttons, forms, the toast or the update banner. Read from style.css, so no browser."""
+
+    CSS = (ROOT / "src" / "style.css").read_text(encoding="utf-8")
+    HIDDEN = [".tabs", ".btn", "button", "form", ".toast", ".update-banner"]
+    COLOUR_LITERAL = re.compile(r"#[0-9a-fA-F]{3,8}\b|rgba?\(")
+
+    def print_block(self):
+        m = re.search(r"(?ms)^@media print \{\n(.*?)^\}", self.CSS)
+        if not m:
+            self.fail("src/style.css has no @media print block")
+        return re.sub(r"/\*.*?\*/", "", m.group(1), flags=re.S)
+
+    def test_print_block_hides_tabs_buttons_forms_toast_and_banner(self):
+        hidden = set()
+        for selectors, body in re.findall(r"([^{}]+)\{([^{}]*)\}", self.print_block()):
+            if re.search(r"display\s*:\s*none", body):
+                hidden.update(s.strip() for s in selectors.split(","))
+        for selector in self.HIDDEN:
+            self.assertIn(selector, hidden, "the print block does not hide %s" % selector)
+
+    def test_print_block_uses_tokens_not_colour_literals(self):
+        self.assertIsNone(self.COLOUR_LITERAL.search(self.print_block()))
+
+    def test_print_block_keeps_a_timeline_row_on_one_page(self):
+        self.assertRegex(self.print_block(), r"\.tl li \{[^}]*break-inside:\s*avoid")
 
 
 @unittest.skipUnless(NODE, "needs node")
@@ -199,6 +232,10 @@ class UI(unittest.TestCase):
             w, h = box
             self.assertGreaterEqual(h, 48, "%s height on %s" % (sel, where))
             self.assertGreaterEqual(w, 48, "%s width on %s" % (sel, where))
+
+    def theme_colors(self, pg):
+        """Issue #512: the theme-color metas as {media: content}."""
+        return {m["media"]: m["content"] for m in pg.evaluate(THEME_COLORS)}
 
     def test_add_move_note_close_delete(self):
         pg = self.page()
@@ -511,6 +548,52 @@ class UI(unittest.TestCase):
         self.assertEqual(pg.locator("[data-col='2'] .card >> text=Csvco").count(), 1)
         self.assertEqual(pg.locator("[data-col='0'] .card >> text=Other Inc").count(), 1)
 
+    def test_import_hint_names_every_column_the_importer_reads(self):
+        # Issue #184: the hint by the file picker is the only place someone preparing a spreadsheet
+        # by hand can discover the columns, so it has to name every one the importer reads — in
+        # plain words, not the header spelling. The expected columns come from the importer itself
+        # (jobledger/service.py), never from a copy of the hint, so a column it gains fails here
+        # until the hint names it too.
+        from jobledger.service import EDITABLE, IMPORT_LABELS
+        read = set(EDITABLE) | {"stage", "status", "follow_up_on"}
+        self.assertEqual(set(IMPORT_LABELS), read, "the importer's error labels name every column it reads")
+        plain = {
+            "company": "company", "title": "title", "location": "location", "pay": "pay",
+            "url": "posting link", "posted_on": "posted date", "applied_on": "date applied", "source": "where you found it",
+            "description": "posting text", "stage": "current stage", "status": "status",
+            "follow_up_on": "follow-up date",
+        }
+        self.assertEqual(set(plain), read, "the hint's columns and the importer's have drifted")
+        pg = self.page(w=390, h=800)
+        pg.click("[data-view=data]")
+        hint = pg.locator("[data-import-hint]")
+        self.assertEqual(hint.count(), 1)
+        text = hint.inner_text()
+        for column, words in plain.items():
+            self.assertIn(words, text, "the hint never names " + column)
+        self.assertNotIn("_", text, "the hint names columns in plain words, not header spellings")
+        fs = float(pg.evaluate("getComputedStyle(document.querySelector('[data-import-hint]')).fontSize").replace("px", ""))
+        self.assertGreaterEqual(fs, 13, "import hint")
+        # the columns the hint points a hand-made sheet at really do import: source and description
+        # (read but never named) land on the job, along with everything else it lists
+        f = Path(tempfile.mkdtemp()) / "hinted.csv"
+        f.write_text("company,title,location,pay,url,posted_on,source,description,stage,status,follow_up_on\n"
+                     "Hinted Co,Analyst,Arlington VA,$90k,https://jobs.example/9,2026-11-01,Referral,"
+                     "Paste the posting text here.,Screen,active,2026-12-01\n")
+        pg.set_input_files("[data-import-file]", str(f))
+        self.toast_text(pg, "Imported 1 job.")
+        job = self.listed("Hinted Co")
+        self.assertEqual(job["source"], "Referral")
+        self.assertEqual(job["description"], "Paste the posting text here.")
+        self.assertEqual(job["stage_name"], "Screen")
+        self.assertEqual(job["follow_up_on"], "2026-12-01")
+        self.assertEqual(job["location"], "Arlington VA")
+        self.assertEqual(job["pay"], "$90k")
+        self.assertEqual(job["url"], "https://jobs.example/9")
+        self.assertEqual(job["posted_on"], "2026-11-01")
+        self.assertEqual(self.errors, [])
+        pg.context.close()
+
     def test_suggest_wording_with_user_key(self):
         self.s.stop()
         seen = []
@@ -650,6 +733,66 @@ class UI(unittest.TestCase):
         pg.click("[data-view=board]"); pg.click(".card >> text=Initech")
         pg.click("[data-del-interview]")
         pg.wait_for_selector("text=No interviews scheduled yet.")
+        self.assertEqual(self.errors, [])
+
+    def test_edit_interview_keeps_stored_length_and_moved_details(self):
+        # Issue #467: a moved interview is edited in place, not removed and retyped — its timeline
+        # entry survives and its calendar UID is never reset. The form is the same one Add uses,
+        # prefilled with that interview's own values, and a length that is not one of the offered
+        # steps (an import or the API leaves a 75-minute interview) stays selectable instead of
+        # silently becoming 45.
+        pg = self.page(w=390, h=844)
+        self.add(pg, "Moved Co", "Analyst")
+        job_id = self.listed("Moved Co")["id"]
+        status, raw = self.s.call("POST", "/api/jobs/%d/interviews" % job_id,
+                                  {"starts_at": "2031-05-06T14:30", "minutes": 75,
+                                   "label": "Panel", "place": "https://meet.example/old"})
+        self.assertEqual(status, 201)
+        iid = json.loads(raw)["interviews"][0]["id"]
+        pg.reload(); pg.wait_for_selector(".board")
+        pg.click(".card >> text=Moved Co")
+        pg.wait_for_selector("[data-edit-interview]")
+        # the Add form still offers exactly the five steps it always did
+        self.assertEqual(pg.locator("[data-interview-form] select[name=minutes] option").count(), 5)
+        self.assert_touch_targets(pg, ["[data-edit-interview]"], "interview row")
+        pg.click("[data-edit-interview]")
+        form = pg.locator("[data-interview-edit]")
+        form.wait_for()
+        # prefilled from the stored interview, 75 minutes included as a sixth option
+        self.assertEqual(form.locator("input[name=starts_at]").input_value(), "2031-05-06T14:30")
+        self.assertEqual(form.locator("input[name=label]").input_value(), "Panel")
+        self.assertEqual(form.locator("input[name=place]").input_value(), "https://meet.example/old")
+        self.assertEqual(form.locator("select[name=minutes]").input_value(), "75")
+        self.assertEqual(form.locator("select[name=minutes] option").count(), 6)
+        # the row's own form stands in for the Add form, so exactly one form can be submitted
+        self.assertEqual(pg.locator("[data-interview-form]").count(), 1)
+        form.locator("input[name=starts_at]").fill("2031-05-07T09:15")
+        form.locator("input[name=place]").fill("Room 4, 2nd floor")
+        pg.evaluate("""() => { window.__vibes = [];
+            Object.defineProperty(navigator, 'vibrate', {configurable: true, value: p => { window.__vibes.push(p); return true; }}); }""")
+        form.locator("button[type=submit]").click()
+        pg.wait_for_selector("#toast >> text=Interview updated.")
+        self.assertEqual(pg.evaluate("window.__vibes"), [20])  # H-2: one confirm haptic on Save
+        pg.wait_for_selector("[data-interview-edit]", state="detached")
+        # focus hands back to that interview's Edit button, not to <body>
+        self.assertTrue(pg.evaluate("document.activeElement.matches('[data-edit-interview]')"))
+        _, raw = self.s.call("GET", "/api/jobs/%d" % job_id)
+        stored = json.loads(raw)["interviews"]
+        self.assertEqual(len(stored), 1)  # PATCH, not a delete and a re-add
+        self.assertEqual(stored[0]["id"], iid)  # the calendar UID's interview is the same record
+        self.assertEqual(stored[0]["starts_at"], "2031-05-07T09:15")
+        self.assertEqual(stored[0]["place"], "Room 4, 2nd floor")
+        self.assertEqual(stored[0]["minutes"], 75)
+        self.assertIn("Interview moved to", pg.inner_text(".tl"))
+        self.assertNotIn("removed", pg.inner_text(".tl").lower())
+        # Cancel leaves the interview exactly as it was and closes the form
+        pg.click("[data-edit-interview]")
+        pg.wait_for_selector("[data-interview-edit]")
+        pg.click("[data-cancel-interview]")
+        pg.wait_for_selector("[data-interview-edit]", state="detached")
+        self.assertTrue(pg.evaluate("document.activeElement.matches('[data-edit-interview]')"))
+        _, raw = self.s.call("GET", "/api/jobs/%d" % job_id)
+        self.assertEqual(json.loads(raw)["interviews"][0]["starts_at"], "2031-05-07T09:15")
         self.assertEqual(self.errors, [])
 
     def test_pulse_weekly_comparison_line(self):
@@ -794,6 +937,12 @@ class UI(unittest.TestCase):
         self.add_with_follow_up(pg, "Overdue Co", "Analyst", "2020-01-01")
         self.assertEqual(badge().inner_text(), "2")
         self.assertEqual(pg.get_attribute(tab, "aria-label"), "Pulse, 2 follow-ups due")
+        # the visible badge is hidden from assistive tech: the tab's name already says the count
+        self.assertEqual(badge().get_attribute("aria-hidden"), "true")
+        # each stage strip tile's name carries the count it shows
+        for tile in pg.locator("[data-jump]").all():
+            stage, count = tile.locator("span").inner_text(), int(tile.locator("b").inner_text())
+            self.assertEqual(tile.get_attribute("aria-label").lower(), f"{stage}, {count} job{'' if count == 1 else 's'}".lower())
         # the badge is the engine's due list, not a second calculation: /api/pulse and the Pulse
         # view's Follow-ups due panel both say the same number
         self.assertEqual(len(json.loads(self.s.call("GET", "/api/pulse")[1])["follow_ups_due"]), 2)
@@ -815,6 +964,45 @@ class UI(unittest.TestCase):
         pg.wait_for_function("!document.querySelector('[data-view=pulse]').hasAttribute('aria-label')")
         self.assertEqual(badge().count(), 0)
         self.assertEqual(self.errors, [])
+
+    def test_offer_follow_up_reads_reply_due_on_card_and_pulse(self):
+        # Issue #1042: an Offer's follow-up date is the day its reply is due, so its card and its Pulse
+        # row say "Reply due today" on the day and "Reply due <Day> <n> <Mon>" otherwise. Other stages
+        # keep the follow-up wording, and an Offer whose reply is due counts in the Pulse follow-ups due.
+        pg = self.page()
+        today = dt.date.today()
+        later = today + dt.timedelta(days=30)
+        later_label = f"Reply due {later:%a} {later.day} {later:%b}"
+        self.add(pg, "Offer Co", "Analyst")  # Applied = stage 1
+        pg.click(".card:has-text('Offer Co') [data-move]")
+        pg.wait_for_selector(".movemenu")
+        pg.click("[data-move-to='4']")
+        pg.wait_for_selector("[data-col='4'] .card >> text=Offer Co")
+        self.set_follow_up(pg, "Offer Co", today.isoformat())
+        self.assertIn("Reply due today", pg.locator(".card", has_text="Offer Co").inner_text())
+        self.add_with_follow_up(pg, "Applied Co", "Analyst", today.isoformat())
+        self.assertIn("Follow-up due", pg.locator(".card", has_text="Applied Co").inner_text())
+        self.assertNotIn("Reply due", pg.locator(".card", has_text="Applied Co").inner_text())
+        pg.click("[data-view=pulse]")
+        pg.wait_for_selector("text=Applications per week")
+        rows = pg.locator("section:has(h3:text('Follow-ups due')) .fu")
+        self.assertEqual(rows.count(), 2)
+        self.assertIn("Reply due today", rows.filter(has_text="Offer Co").inner_text())
+        self.assertIn("follow-up", rows.filter(has_text="Applied Co").inner_text())
+        self.assertNotIn("Reply due", rows.filter(has_text="Applied Co").inner_text())
+        # a reply date still ahead is not due, so it leaves the Pulse list but reads on the card
+        pg.click("[data-view=board]")
+        self.set_follow_up(pg, "Offer Co", later.isoformat())
+        self.assertIn(later_label, pg.locator(".card", has_text="Offer Co").inner_text())
+        self.assertEqual(self.errors, [])
+
+    def set_follow_up(self, pg, company, when):
+        pg.click(".card >> text=%s" % company)
+        pg.wait_for_selector("[data-fu]")
+        pg.fill("[data-fu]", when)
+        pg.dispatch_event("[data-fu]", "change")
+        pg.wait_for_selector("#toast >> text=Follow-up date set.")
+        pg.click("[data-go=board]")
 
     def test_board_columns_lead_with_overdue_follow_ups(self):
         # Issue #238: the board is ordered by stage_changed_at, so a follow-up three weeks overdue
@@ -1105,6 +1293,40 @@ class UI(unittest.TestCase):
         pg.click("[data-view=data]"); pg.select_option("[data-theme]", "light")
         self.assertEqual(pg.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--bg').trim()"), "#e9edf4")
 
+    def test_theme_color_metas_follow_the_theme(self):
+        # Issue #512: a static indigo theme-color held the Android status bar and the installed-app
+        # title bar light over a dark app. There are now two metas, one per OS setting, each the
+        # flat --bg surface of its theme; the in-app pick rewrites both (a browser picks a meta by
+        # the OS setting, not by data-theme), and System hands each meta its own theme back.
+        pg = self.page(scheme="light")
+        light_bg = pg.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--bg').trim()")
+        dark_bg = pg.evaluate("""() => {
+          const r = document.documentElement;
+          r.setAttribute('data-theme', 'dark');
+          const v = getComputedStyle(r).getPropertyValue('--bg').trim();
+          r.removeAttribute('data-theme');
+          return v;
+        }""")
+        self.assertNotEqual(light_bg, dark_bg, "the two themes must paint different surfaces")
+        # both metas exist, each naming its own OS setting and that theme's flat surface
+        self.assertEqual(self.theme_colors(pg),
+                         {"(prefers-color-scheme: light)": light_bg,
+                          "(prefers-color-scheme: dark)": dark_bg})
+        self.assertEqual(len(pg.evaluate(THEME_COLORS)), 2, "exactly one meta per OS setting")
+        # a manual pick rewrites the live content of both, whichever way it goes
+        pg.click("[data-view=data]")
+        pg.select_option("select[data-theme]", "dark")  # <html> carries data-theme too once a theme is picked
+        self.assertEqual([m["content"] for m in pg.evaluate(THEME_COLORS)], [dark_bg, dark_bg])
+        pg.select_option("select[data-theme]", "light")
+        self.assertEqual([m["content"] for m in pg.evaluate(THEME_COLORS)], [light_bg, light_bg])
+        # System removes data-theme and gives each meta its own theme's surface back
+        pg.select_option("select[data-theme]", "system")
+        self.assertEqual(pg.get_attribute("html", "data-theme"), None)
+        self.assertEqual(self.theme_colors(pg),
+                         {"(prefers-color-scheme: light)": light_bg,
+                          "(prefers-color-scheme: dark)": dark_bg})
+        self.assertEqual(self.errors, [])
+
     def test_token_gate(self):
         self.s.stop()
         self.s = Server(token="pw")
@@ -1271,6 +1493,27 @@ class UI(unittest.TestCase):
         pg.click("[data-close=ghosted]")
         pg.wait_for_selector(".banner")
         self.assertEqual(pg.locator("[data-next]").count(), 0)
+        self.assertEqual(self.errors, [])
+        pg.context.close()
+
+    def test_close_as_row_is_a_named_group_at_360px(self):
+        # Item #1163: the "Close as:" row is a group named by its label, so the accessibility tree
+        # announces what the three buttons do. Each button keeps its data-close hook and 48px height
+        # at a 360px phone width, and the label's size comes from the .close-label class.
+        pg = self.page(w=360, h=800)
+        self.add(pg, "Group Co", "Analyst")
+        pg.click(".card >> text=Group Co")
+        pg.wait_for_selector(".hero")
+        group = pg.get_by_role("group", name="Close as")
+        self.assertEqual(group.count(), 1)
+        buttons = group.get_by_role("button")
+        self.assertEqual(buttons.count(), 3)
+        self.assertEqual(pg.locator(".btns[role=group] [data-close]").count(), 3)
+        for r in ["rejected", "withdrawn", "ghosted"]:
+            box = pg.locator(f"[data-close={r}]").bounding_box()
+            self.assertGreaterEqual(box["height"], 48, r)
+        self.assertEqual(pg.locator(".close-label").inner_text(), "Close as:")
+        self.assertEqual(pg.locator(".close-label").evaluate("e => getComputedStyle(e).fontSize"), "13px")
         self.assertEqual(self.errors, [])
         pg.context.close()
 
@@ -1920,6 +2163,67 @@ class UI(unittest.TestCase):
                         "an earlier message's timer cut the newer one short")
         self.assertEqual(pg.inner_text("#toast"), "Resume saved.")
         self.assertEqual(self.errors, [])
+
+    def test_action_toasts_last_longer_and_hold_while_touched(self):
+        # Issue #446: a toast with a button stays 6 s and a delete toast 8 s, so the button can be
+        # reached. Its dismiss timer pauses while the pointer is on it or pressing it, or focus is
+        # inside it, and resumes with the time left. The page clock is faked before the app loads and
+        # paused, so the durations are exact (run_for) rather than slept.
+        ctx = self.browser.new_context(viewport={"width": 390, "height": 844})
+        ctx.clock.install()
+        pg = ctx.new_page()
+        pg.on("pageerror", lambda e: self.errors.append(str(e)))
+        pg.goto(self.s.base + "/")
+        pg.wait_for_selector(".board")
+        pg.clock.pause_at(pg.evaluate("Date.now()") + 1000)
+        on = lambda: pg.evaluate("document.getElementById('toast').classList.contains('on')")
+        def show(msg, kind=None):
+            pg.evaluate("([m, k]) => window.__jlToast(m, k)", [msg, kind])
+            pg.clock.run_for(16)  # the message lands on the next animation frame
+        def aim(x_frac=0.5, y_frac=0.5):
+            box = pg.locator("#toast").bounding_box()
+            return box["x"] + box["width"] * x_frac, box["y"] + box["height"] * y_frac
+        def leave():
+            pg.mouse.move(0, 0)
+
+        show("Saved.")  # a plain toast keeps its 2.2 s
+        pg.clock.run_for(2000); self.assertTrue(on(), "a plain toast left before 2.2 s")
+        pg.clock.run_for(500); self.assertFalse(on(), "a plain toast outlived 2.2 s")
+
+        show("Undo me", "button")
+        pg.clock.run_for(5000); self.assertTrue(on(), "a button toast left before 6 s")
+        pg.clock.run_for(1500); self.assertFalse(on(), "a button toast outlived 6 s")
+
+        show("Job deleted.", "delete")
+        pg.clock.run_for(7000); self.assertTrue(on(), "a delete toast left before 8 s")
+        pg.clock.run_for(1500); self.assertFalse(on(), "a delete toast outlived 8 s")
+
+        show("Undo me", "button")
+        pg.clock.run_for(2000)
+        pg.mouse.move(*aim())  # hover pauses the timer with about 4 s left
+        pg.clock.run_for(10000); self.assertTrue(on(), "hover did not pause the timer")
+        leave()
+        pg.clock.run_for(3000); self.assertTrue(on(), "the timer did not resume after the pointer left")
+        pg.clock.run_for(2000); self.assertFalse(on(), "the resumed timer ran past its time left")
+
+        show("Undo me", "button")
+        pg.clock.run_for(1000)
+        pg.mouse.move(*aim())
+        pg.mouse.down()  # pointerdown holds it while the pointer stays on the toast
+        pg.clock.run_for(10000); self.assertTrue(on(), "pointerdown did not pause the timer")
+        pg.mouse.up()
+        leave()
+        pg.clock.run_for(4000); self.assertTrue(on(), "the timer did not resume after the press ended")
+        pg.clock.run_for(2000); self.assertFalse(on(), "the press-resumed timer ran past its time left")
+
+        show("Undo me", "button")
+        pg.evaluate("() => { const el = document.getElementById('toast'); el.tabIndex = -1; el.focus(); }")
+        pg.clock.run_for(10000); self.assertTrue(on(), "focus did not pause the timer")
+        pg.evaluate("() => document.getElementById('toast').blur()")
+        pg.clock.run_for(5000); self.assertTrue(on(), "the timer did not resume after focus left")
+        pg.clock.run_for(1500); self.assertFalse(on(), "the focus-resumed timer ran past its time left")
+        self.assertEqual(self.errors, [])
+        ctx.close()
 
     @unittest.skipUnless(SHOTS, "set JL_SHOTS=dir to save screenshots")
     def test_screenshots(self):

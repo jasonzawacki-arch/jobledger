@@ -473,3 +473,98 @@ class PrivacyPage(unittest.TestCase):
         ]:
             self.assertIn(claim, text, f"privacy page must state: {claim}")
         self.assertNotIn("AI-powered", text)
+
+
+# Drive sync is not in v1 (docs/DESIGN.md decision log, 2026-12-02): the sync code stays in the
+# bundle behind an empty GSYNC_CLIENT_ID, so no screen of the Play build may show sign-in or sync wording.
+SYNC_WORDING_RE = re.compile(r"drive|google|sign.?in|sync|server|tailscale", re.IGNORECASE)
+# The one Google mention allowed: the calendar link on an interview, which opens the user's own calendar.
+CALENDAR_LINK_TEXT = "Add to Google Calendar"
+
+
+def visible_copy(pg):
+    """Every visible line of text on the page, then every aria-label in the DOM, each tagged with its source."""
+    lines = pg.evaluate("document.body.innerText").split("\n")
+    labels = pg.evaluate("Array.from(document.querySelectorAll('[aria-label]')).map(e => e.getAttribute('aria-label'))")
+    return [("text", line) for line in lines] + [("aria-label", label) for label in labels]
+
+
+@browser_required(PLAY / "index.html")
+class PlayVisibleCopy(unittest.TestCase):
+    """Every visible string on the Play build's main screens (Board, empty Board, Pulse, empty and filled Data, Add job, Pro gate)
+    and every aria-label stays free of Drive, sign-in and sync wording (Play review reads these screens)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.pw = sync_playwright().start()
+        cls.browser = cls.pw.chromium.launch(executable_path=__import__("os").environ.get("CHROMIUM") or None)
+        cls.site = Static(PLAY)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.site.stop(); cls.browser.close(); cls.pw.stop()
+
+    def setUp(self):
+        self.errors = []
+        self.ctx = self.browser.new_context(viewport={"width": 390, "height": 844})
+        self.ctx.add_init_script("window.GSYNC_CLIENT_ID='';")  # sync is off: the client ID is empty
+        self.pg = self.ctx.new_page()
+        self.pg.on("pageerror", lambda e: self.errors.append(str(e)))
+        self.pg.goto(self.site.base)
+        self.pg.wait_for_selector(".board")
+
+    def tearDown(self):
+        self.ctx.close()
+
+    def test_every_visible_string_is_free_of_sync_wording(self):
+        pg = self.pg
+        screens = []
+
+        def scan(name):
+            screens.append((name, visible_copy(pg)))
+
+        # Empty Data tab first, before any job exists.
+        pg.click("[data-view=data]")
+        pg.wait_for_selector("text=Your data")
+        scan("Data (empty)")
+        pg.click("[data-view=board]")
+        pg.wait_for_selector(".board")
+
+        # Empty Board, then the Add job form opened from its first-run button.
+        scan("Board (empty)")
+        pg.click("[data-add]")
+        pg.wait_for_selector("form[data-form=add]")
+        scan("Add job form")
+        # Add one job through the form, then the populated Board.
+        pg.fill("input[name=company]", "Acme"); pg.fill("input[name=title]", "Analyst")
+        pg.click("form[data-form=add] button[type=submit]")
+        pg.wait_for_selector(".hero h2")
+        pg.click("[data-go=board]")
+        pg.wait_for_selector(".board")
+        scan("Board")
+        pg.click("[data-view=pulse]")
+        pg.wait_for_timeout(300)
+        scan("Pulse")
+        pg.click("[data-view=data]")
+        pg.wait_for_selector("text=Your data")
+        scan("Data")
+
+        # Fill the free tier (one job is already in), then try one more: the Pro gate.
+        self.assertTrue(all(r["status"] == 201 for r in add_jobs(pg, 19)))
+        pg.reload()
+        pg.wait_for_selector(".board")
+        pg.click("[data-add]")
+        pg.fill("input[name=company]", "Over Cap"); pg.fill("input[name=title]", "Analyst")
+        pg.click("form[data-form=add] button[type=submit]")
+        pg.wait_for_selector("text=Go Pro")
+        scan("Pro gate")
+
+        hits = []
+        for screen, items in screens:
+            for source, text in items:
+                # the calendar link is the only exempt text: strip it, then judge what remains
+                m = SYNC_WORDING_RE.search(text.replace(CALENDAR_LINK_TEXT, ""))
+                if m:
+                    hits.append(f"{screen} [{source}] {text.strip()!r} matches {m.group(0)!r}")
+        self.assertFalse(hits, "Play build shows Drive/sign-in/sync wording (Drive sync is not in v1):\n  " + "\n  ".join(hits))
+        self.assertFalse(self.errors, self.errors)
