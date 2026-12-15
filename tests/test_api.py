@@ -151,6 +151,15 @@ class Api(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as cm: urllib.request.urlopen(req)
         self.assertEqual(cm.exception.code, 400)
 
+    def test_every_response_carries_the_security_headers(self):
+        # Issue #688: the page, /api JSON, an error and a download all refuse framing and sniffing.
+        want = {"X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
+                "X-Frame-Options": "DENY", "Content-Security-Policy": "frame-ancestors 'none'"}
+        self.assertEqual(self.s.call("GET", "/api/jobs/999999")[0], 404)
+        for path in ("/", "/api/jobs", "/api/jobs/999999", "/api/export.csv"):
+            for name, value in want.items():
+                self.assertEqual(self.s.header(path, name), value, f"{name} on {path}")
+
     def test_ui_missing_is_clear(self):
         st, raw = self.s.call("GET", "/")
         self.assertIn(st, (200, 404))
@@ -437,6 +446,8 @@ class PhoneAppOrigins(unittest.TestCase):
                 self.assertEqual(r.status, 204)
                 self.assertEqual(r.headers["Access-Control-Allow-Origin"], app_site)
                 self.assertIn("authorization", r.headers["Access-Control-Allow-Headers"])
+                self.assertEqual(r.headers["X-Content-Type-Options"], "nosniff")  # #688: preflights too
+                self.assertEqual(r.headers["X-Frame-Options"], "DENY")
             st, _ = s.call("POST", "/api/jobs", {"company": "A", "title": "x"}, token="pw", headers={**h, "Sec-Fetch-Site": "cross-site"})
             self.assertEqual(st, 201)
             self.assertEqual(s.call("GET", "/api/jobs", headers=h)[0], 401)  # still needs the password
