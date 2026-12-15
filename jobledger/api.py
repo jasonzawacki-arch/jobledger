@@ -387,7 +387,32 @@ def make_app(db_path: str = ":memory:", token: Optional[str] = None, static_dir:
     app = Starlette(routes=routes, lifespan=lifespan)
     app.state.tracker = tracker
     app.state.db = db
-    return _Cors(app, allowed_origins) if allowed_origins else app
+    return _SecurityHeaders(_Cors(app, allowed_origins) if allowed_origins else app)
+
+
+class _SecurityHeaders:
+    """Adds the browser security headers to every response, errors and CORS preflights included (#688):
+    no page or download may be sniffed as another type, framed by another site, or leak its address."""
+
+    HEADERS = [(b"x-content-type-options", b"nosniff"), (b"referrer-policy", b"no-referrer"),
+               (b"x-frame-options", b"DENY"), (b"content-security-policy", b"frame-ancestors 'none'")]
+
+    def __init__(self, app):
+        self.app = app
+
+    def __getattr__(self, name):  # state, routes and the rest stay reachable on the wrapped app
+        return getattr(self.app, name)
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+
+        async def with_headers(msg):
+            if msg["type"] == "http.response.start":
+                names = {name.lower() for name, _ in msg.get("headers", [])}
+                msg = {**msg, "headers": list(msg.get("headers", [])) + [h for h in self.HEADERS if h[0] not in names]}
+            await send(msg)
+        return await self.app(scope, receive, with_headers)
 
 
 class _Cors:
